@@ -1,0 +1,39 @@
+name: FLUX.2 exact template weight sources
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: [".github/workflows/flux-source-lock-v11.yml"]
+permissions: {}
+jobs:
+  metadata:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'm3-flux-source-lock-v11' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Match upstream template sources and candidate alternatives, no weights
+        run: |
+          python3 - <<'PY'
+          import json,re,urllib.request
+          targets={
+            "black-forest-labs/FLUX.2-klein-4b-fp8":["flux-2-klein-4b-fp8.safetensors"],
+            "Comfy-Org/z_image_turbo":["split_files/text_encoders/qwen_3_4b.safetensors"],
+            "Comfy-Org/flux2-dev":["split_files/vae/flux2-vae.safetensors"],
+            "Comfy-Org/Flux-2-Klein-4B":["split_files/diffusion_models/flux-2-klein-4b.safetensors","split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors"]
+          }
+          files={}
+          for repo,paths in targets.items():
+              with urllib.request.urlopen("https://huggingface.co/api/models/"+repo+"?blobs=true",timeout=25) as r:
+                  b=r.read(2000001)
+              assert len(b)<=2000000
+              m=json.loads(b)
+              assert m.get("private") is False and m.get("gated") is False
+              assert re.fullmatch("[0-9a-f]{40}",m["sha"])
+              found={f["rfilename"]:f for f in m["siblings"]}
+              for p in paths:
+                  f=found[p]; lfs=f.get("lfs") or {}
+                  s=f.get("size",lfs.get("size")); h=lfs.get("sha256")
+                  assert type(s) is int and s>0 and isinstance(h,str) and re.fullmatch("[0-9a-f]{64}",h)
+                  files[p.rsplit("/",1)[-1]]={"repo":repo,"revision":m["sha"],"path":p,"bytes":s,"sha256":h,"repo_license":(m.get("cardData") or {}).get("license")}
+          print("FLUX_SOURCE_LOCK="+json.dumps({"files":files,"inference_requests":0,"production_authorized":False},sort_keys=True))
+          PY
