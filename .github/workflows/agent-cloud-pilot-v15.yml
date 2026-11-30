@@ -24,6 +24,15 @@ jobs:
           import sys,tempfile,pathlib,threading,http.client,urllib.parse,json,time
           sys.path.insert(0,'.devcontainer')
           import flex_dashboard as ui, text_tasks as t, flexible as f, live_flexible as live
+          import hermes_price_policy as policy
+          meta={'limit':0,'limit_remaining':0,'limit_reset':None,'include_byok_in_limit':True}
+          body=policy.request_body([{'role':'user','content':'synthetic'}],meta)
+          assert body['model'].endswith(':free') and not body['provider']['allow_fallbacks'] and all(v==0 for v in body['provider']['max_price'].values())
+          for bad in [{}, {**meta,'limit':1}, {**meta,'limit_remaining':False}, {**meta,'include_byok_in_limit':False}]:
+              try:policy.check_key(bad)
+              except ValueError:pass
+              else:raise AssertionError('unverified key accepted')
+          print('OFFLINE_OPENROUTER_ZERO_PRICE_POLICY_PASS')
           with tempfile.TemporaryDirectory() as d:
               root=pathlib.Path(d)
               class Mock:
