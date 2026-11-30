@@ -1,0 +1,74 @@
+name: BlueV3 bounded CPU speech integration test
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: [".github/workflows/bluev3-cpu-smoke.yml"]
+permissions: {}
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'm3-blue-cpu-smoke-v7' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      UV_NO_PROGRESS: "1"
+      CODE_REV: "5a9d9a04df559499b9c12715ebe1780b0f7d588c"
+      MODEL_REV: "8410bbfe508a9b84a967324ecf3caf5f655326c9"
+    steps:
+      - name: Install pinned upstream package and public model for one software test
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init --quiet bluetest
+          cd bluetest
+          git remote add origin https://github.com/maxmelichov/BlueTTS.git
+          timeout 60 git fetch --depth 1 origin "$CODE_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$CODE_REV"
+          if ! command -v uv >/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/uv-tool"
+            "$RUNNER_TEMP/uv-tool/bin/pip" install --disable-pip-version-check uv==0.9.18
+            export PATH="$RUNNER_TEMP/uv-tool/bin:$PATH"
+          fi
+          timeout 180 uv sync --locked --no-dev
+          timeout 160 .venv/bin/hf download notmax123/BlueV3-onnx --revision "$MODEL_REV" --include "onnx/*" --include "voices/daniel.json" --include "frontend/renikud/*" --include "LICENSE*" --local-dir "$RUNNER_TEMP/model"
+          test -s "$RUNNER_TEMP/model/LICENSES.md"
+          test -s "$RUNNER_TEMP/model/LICENSE.OpenRAIL-M"
+          test -s "$RUNNER_TEMP/model/frontend/renikud/model.onnx"
+          test -s "$RUNNER_TEMP/model/onnx/duration_predictor_style.onnx"
+          echo "LICENSES_MANIFEST_SHA256:"
+          sha256sum "$RUNNER_TEMP/model/LICENSES.md"
+          cat "$RUNNER_TEMP/model/LICENSES.md"
+          .venv/bin/python - <<'PY'
+          import onnxruntime as ort
+          print("Installed ONNX Runtime", ort.__version__, ort.get_available_providers())
+          assert "CPUExecutionProvider" in ort.get_available_providers()
+          PY
+      - name: Run fixed non-private Hebrew smoke test without network
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/bluetest"
+          cat > "$RUNNER_TEMP/voice_test.py" <<'PY'
+          import hashlib, json, time, pathlib
+          import numpy as np
+          import soundfile as sf
+          from blue_onnx import BlueTTS
+          root=pathlib.Path(__import__("sys").argv[1])
+          out=pathlib.Path(__import__("sys").argv[2])
+          t=time.monotonic()
+          tts=BlueTTS(onnx_dir=str(root/"onnx"),style_json=str(root/"voices/daniel.json"),renikud_path=str(root/"frontend/renikud/model.onnx"),providers=["CPUExecutionProvider"])
+          a,sr=tts.synthesize("\u05e9\u05dc\u05d5\u05dd, \u05d1\u05d5\u05e7\u05e8 \u05d8\u05d5\u05d1.",lang="he")
+          a=np.asarray(a).squeeze()
+          assert a.ndim==1 and sr==44100 and 0<len(a)<sr*15
+          assert np.isfinite(a).all() and np.max(np.abs(a))<0.999
+          rms=float(np.sqrt(np.mean(a.astype(np.float64)**2)))
+          assert rms>0.001
+          sf.write(out,a,sr,subtype="PCM_16")
+          print("SPEECH_TEST="+json.dumps({"rate":int(sr),"samples":len(a),"duration":len(a)/sr,"peak":float(np.max(np.abs(a))),"rms":rms,"runtime_seconds":round(time.monotonic()-t,3),"sha256":hashlib.sha256(out.read_bytes()).hexdigest(),"voice":"daniel","production_authorized":False,"naturalness_verified":False}))
+          PY
+          timeout 90 sudo unshare --net --fork --kill-child -- runuser -u "$(id -un)" -- env HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 "$RUNNER_TEMP/bluetest/.venv/bin/python" "$RUNNER_TEMP/voice_test.py" "$RUNNER_TEMP/model" "$RUNNER_TEMP/voice.wav"
+          ffmpeg -v error -i "$RUNNER_TEMP/voice.wav" -f null -
+          echo "DECODE_OK"
+          rm "$RUNNER_TEMP/voice.wav"
