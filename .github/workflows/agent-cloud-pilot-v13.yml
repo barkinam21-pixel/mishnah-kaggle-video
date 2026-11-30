@@ -1,0 +1,46 @@
+name: Agent Cloud Pilot V13 - flexible task tests
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v12]
+    paths: ['.devcontainer/flexible.py','.github/workflows/agent-cloud-pilot-v13.yml']
+permissions:
+  contents: read
+jobs:
+  bounded-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify variable goals, repair, persistence and restricted interpreter
+        run: |
+          python3 - <<'PY'
+          import sys,tempfile,pathlib
+          sys.path.insert(0,'.devcontainer')
+          import flexible as f
+          with tempfile.TemporaryDirectory() as d:
+              path=pathlib.Path(d)/'test.db'
+              db=f.connect(path)
+              a=f.submit(db,'square each number',[[-3,9],[0,0],[4,16]])
+              b=f.submit(db,'absolute value',[[-3,3],[0,0],[4,4]])
+              replies=iter(['multiply input by itself','x+1','x*x'])
+              r=f.run(db,a,lambda phase,data:next(replies))
+              assert r['phase']=='passed' and len(r['history'])==3 and r['history'][1]['failures']
+              replies=iter(['choose sign','-x if x<0 else x'])
+              assert f.run(db,b,lambda phase,data:next(replies))['phase']=='passed'
+              db.close();db=f.connect(path)
+              assert f.status(db,a)['phase']=='passed'
+              try:f.run(db,a,lambda *_:None)
+              except RuntimeError:pass
+              else:raise AssertionError('replay')
+              for expr in ['__import__("os")','x.__class__','[x][0]','0 if x==0 else open("file")','x**1000']:
+                  try:f.validate_expression(expr,[[0,0],[1,1]])
+                  except ValueError:pass
+                  else:raise AssertionError(expr)
+              c=f.submit(db,'double',[[-2,-4],[2,4]])
+              replies=iter(['double','x','x+1'])
+              assert f.run(db,c,lambda *_:next(replies))['phase']=='failed'
+              print('FLEXIBLE_TWO_GOALS_REPAIR_PERSISTENCE_REPLAY_AND_REJECTION_PASS')
+              print('SCRIPTED_MODEL_RESPONSES_ONLY_NO_INFERENCE')
+          PY
