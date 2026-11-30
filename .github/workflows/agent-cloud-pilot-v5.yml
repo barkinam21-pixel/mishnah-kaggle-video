@@ -1,0 +1,85 @@
+name: Agent Cloud Pilot V5 - guarded synthetic programming test
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v5.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v5
+  cancel-in-progress: true
+jobs:
+  guarded-opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check public prices, anonymous model catalog and synthetic response
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sandbox="$(mktemp -d)"
+          export HOME="$sandbox/home"
+          mkdir -p "$HOME" "$sandbox/work"
+          clean=(env -i "HOME=$HOME" "PATH=$PATH" "LANG=C.UTF-8" "XDG_CONFIG_HOME=$HOME/config" "XDG_DATA_HOME=$HOME/data" "XDG_CACHE_HOME=$HOME/cache" "OPENCODE_DISABLE_DEFAULT_PLUGINS=1" "OPENCODE_DISABLE_AUTOUPDATE=1" "OPENCODE_DISABLE_PROJECT_CONFIG=1")
+          "${clean[@]}" npm install --prefix "$sandbox/bin" --no-audit --no-fund @opencode/cli@2.4.3
+          cli="$sandbox/bin/node_modules/.bin/opencode"
+          cd "$sandbox/work"
+          timeout 45 "${clean[@]}" "$cli" models > "$sandbox/models.txt"
+          python3 - "$sandbox/models.txt" "$sandbox/choice.txt" <<'PY'
+          import json, sys, urllib.request
+          from decimal import Decimal
+          from pathlib import Path
+          # Independently confirmed in the official Console price table on 2026-12-01.
+          allow = ["deepseek-v4.1-flash-free", "hy4-flash-free", "mimo-v2.6-flash-free", "nemotron-3.5-lightning-free"]
+          def eligible(row):
+              if not isinstance(row, dict) or row.get("status") == "deprecated":
+                  return False
+              c = row.get("cost")
+              if not isinstance(c, dict):
+                  return False
+              if not {"input", "output"} <= set(c) <= {"input","output","reasoning","cache_read","cache_write","input_audio","output_audio"}:
+                  return False
+              return all(type(v) in (int, Decimal) and v == 0 for v in c.values())
+          assert eligible({"cost":{"input":0,"output":0}})
+          for x in [{"input":0,"output":1},{"input":0},{"input":False,"output":0},{"input":0,"output":0,"cache_read":1},{"input":0,"output":0,"tier":{}},{"input":"0","output":0}]:
+              assert not eligible({"cost":x})
+          print("7 guard assertions passed")
+          with urllib.request.urlopen("https://models.dev/api.json",timeout=25) as r:
+              catalog=json.load(r,parse_float=Decimal)
+          provider=catalog["opencode"]["models"]
+          cli_models=set(Path(sys.argv[1]).read_text().splitlines())
+          candidates=[m for m in allow if "opencode/"+m in cli_models and eligible(provider.get(m))]
+          print("VERIFIED_ANONYMOUS_CANDIDATES:",json.dumps(candidates))
+          if not candidates:
+              raise SystemExit("No independently verified free model; refusing inference.")
+          Path(sys.argv[2]).write_text("opencode/"+candidates[0])
+          PY
+          model="$(cat "$sandbox/choice.txt")"
+          # Fresh environment with no account, paid credentials, or repository secrets.
+          python3 - "$model" > "$sandbox/work/opencode.json" <<'PY'
+          import json,sys
+          print(json.dumps({"model":sys.argv[1],"small_model":sys.argv[1],"enabled_providers":["opencode"],"permission":{"*":"deny"},"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}))
+          PY
+          echo "Selected verified free model: $model"
+          timeout 120 "${clean[@]}" "OPENCODE_CONFIG=$sandbox/work/opencode.json" "$cli" run --model "$model" --agent plan --format json 'Synthetic Python coding test. Do not use any tools. Return ONLY valid JSON with key code whose string value is a two-line Python function named total, accepting values, and returning sum(x for x in values if x > 0). No markdown.' > "$sandbox/response.jsonl"
+          python3 - "$sandbox/response.jsonl" <<'PY'
+          import ast,json,sys
+          from pathlib import Path
+          events=[json.loads(l) for l in Path(sys.argv[1]).read_text().splitlines() if l.strip()]
+          if any(e.get("type") in ("error","tool_use") for e in events):
+              raise SystemExit("Unexpected tool call or model error")
+          text="".join(e.get("part",{}).get("text","") for e in events if e.get("type")=="text")
+          if not text.strip():
+              raise SystemExit("No recognized response text event")
+          value=json.loads(text)
+          expected=ast.parse("def total(values):\n    return sum(x for x in values if x > 0)")
+          received=ast.parse(value["code"])
+          if ast.dump(received)!=ast.dump(expected):
+              raise SystemExit("Response did not match the constrained synthetic coding contract")
+          # Execute only our own known reference code after identical AST verification.
+          scope={}
+          exec(compile(expected,"<known-reference>","exec"),scope)
+          for values,want in [([],0),([-2,0,3,4],7),([-1,-4],0),([10,1],11)]:
+              assert scope["total"](values)==want
+          print("SYNTHETIC_PROGRAMMING_TEST_PASS: 4 cases; exact AST verified")
+          PY
