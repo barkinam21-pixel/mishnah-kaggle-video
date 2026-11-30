@@ -1,0 +1,62 @@
+name: Agent Cloud Pilot V11 - durable task queue tests
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.devcontainer/**', '.github/workflows/agent-cloud-pilot-v11.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v11
+  cancel-in-progress: true
+jobs:
+  state-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test persistent queue, reservation and fail closed offline
+        run: |
+          set -euo pipefail
+          bash -n .devcontainer/bootstrap.sh
+          python3 -m json.tool .devcontainer/devcontainer.json >/dev/null
+          python3 - <<'PY'
+          import sys,tempfile,pathlib,concurrent.futures
+          sys.path.insert(0,'.devcontainer')
+          import pilot
+          with tempfile.TemporaryDirectory() as d:
+              root=pathlib.Path(d)
+              db=pilot.open_db(root)
+              task=pilot.create(db)
+              db.close()
+              db=pilot.open_db(root)
+              assert pilot.rows(db)[0]['state']=='queued'
+              def claim(_):
+                  c=pilot.open_db(root)
+                  try: return pilot.reserve(c,task)
+                  finally: c.close()
+              with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+                  assert sum(ex.map(claim,range(8)))==1
+              print('ATOMIC_RESERVATION_PASS')
+              assert not pilot.reserve(db,task)
+              pilot.finish(db,task,'passed',{'synthetic':True})
+              t2=pilot.create(db)
+              def fake(_): raise ValueError('synthetic failure')
+              try: pilot.run(db,root,t2,executor=fake)
+              except ValueError: pass
+              else: raise AssertionError('failure was swallowed')
+              assert not pilot.reserve(db,t2)
+              db.close()
+              db=pilot.open_db(root)
+              assert [r['state'] for r in pilot.rows(db)]==['passed','failed']
+              try: pilot.validate_price(b'changed or missing price')
+              except ValueError: pass
+              else: raise AssertionError('price guard did not refuse')
+              try: pilot.invoke(root)
+              except RuntimeError: pass
+              else: raise AssertionError('unexpected live dispatch')
+              db.close()
+              print('PERSISTENCE_REPLAY_FAILURE_PRICE_AND_ENV_GATES_PASS')
+          PY
+          echo NO_INFERENCE_PERFORMED
