@@ -3,6 +3,9 @@ on:
   push:
     branches: [agent-cloud-pilot-v2]
     paths: ['.github/workflows/agent-cloud-pilot.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot.yml', '.devcontainer/**']
 permissions: {}
 concurrency:
   group: agent-cloud-pilot
