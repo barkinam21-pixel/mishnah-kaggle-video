@@ -1,0 +1,108 @@
+name: Agent Cloud Pilot V15 - text and phone tests
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v14]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v15.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v15
+  cancel-in-progress: true
+jobs:
+  mobile-and-text:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test flexible form and safe text pipeline without inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys,tempfile,pathlib,threading,http.client,urllib.parse,json,time
+          sys.path.insert(0,'.devcontainer')
+          import flex_dashboard as ui, text_tasks as t, flexible as f, live_flexible as live
+          with tempfile.TemporaryDirectory() as d:
+              root=pathlib.Path(d)
+              class Mock:
+                  def ask(self,phase,data):
+                      if phase=="plan":return "normalize synthetic text"
+                      if data.get("kind")=="text":
+                          return '[{"op":"strip"}]' if phase=="implement" else '[{"op":"strip"},{"op":"lower"},{"op":"replace","old":" ","new":"-"}]'
+                      return "x*3"
+              s=ui.Server(("127.0.0.1",0),root,("pilot.test",),planner_factory=Mock)
+              thread=threading.Thread(target=s.serve_forever,daemon=True);thread.start()
+              def req(method="GET",data=None,host="pilot.test"):
+                  c=http.client.HTTPConnection("127.0.0.1",s.server_port,timeout=5)
+                  c.request(method,"/",urllib.parse.urlencode(data) if data else None,{"Host":host,"Content-Type":"application/x-www-form-urlencoded"})
+                  r=c.getresponse();out=(r.status,r.read().decode());c.close();return out
+              def idle():
+                  for _ in range(200):
+                      if not s.worker.locked():return
+                      time.sleep(.01)
+                  raise AssertionError("worker stuck")
+              try:
+                  assert req(host="evil.test")[0]==403
+                  status,page=req();assert status==200 and 'name="kind"' in page and "עיבוד טקסט" in page
+                  body={"csrf":s.csrf,"nonce":s.nonce,"goal":"Normalize text","cases":json.dumps([[" A B ","a-b"],["C D","c-d"]]),"synthetic":"yes","kind":"text"}
+                  assert req("POST",{**body,"csrf":"wrong"})[0]==403
+                  assert req("POST",{**body,"synthetic":"no"})[0]==403
+                  assert req("POST",{**body,"cases":"{}"})[0]==400
+                  assert req("POST",body)[0]==303
+                  idle()
+                  assert req("POST",body)[0]==409
+                  db=live.open_queue(root)
+                  rows=db.execute("SELECT id FROM flexible").fetchall();assert len(rows)==1
+                  result=f.status(db,rows[0][0]);assert result["phase"]=="passed" and result["history"][1]["failures"] and len(result["history"])==3
+                  db.close()
+                  body.update(nonce=s.nonce,goal="triple",kind="integer",cases=json.dumps([[2,6],[-2,-6]]))
+                  assert req("POST",body)[0]==303;idle()
+                  db=live.open_queue(root)
+                  assert db.execute("SELECT count(*) FROM flexible WHERE phase='passed'").fetchone()[0]==2
+                  db.close()
+                  for raw in ['[{"op":"shell","cmd":"echo hi"}]','[{"op":"replace","old":"","new":"x"}]','[{"op":"strip","extra":true}]','{"op":"lower"}']:
+                      try:t.parse(raw)
+                      except ValueError:pass
+                      else:raise AssertionError("invalid operation accepted")
+                  assert t.apply(t.parse('[{"op":"strip"},{"op":"upper"}]')," abc ")=="ABC"
+                  print("MOBILE_TEXT_AND_INTEGER_REPAIR_REPLAY_AND_CONSENT_PASS")
+                  print("SCRIPTED_RESPONSES_ONLY_NO_INFERENCE")
+              finally:s.shutdown();s.server_close();thread.join(timeout=3)
+          PY
+  live-text:
+    needs: mobile-and-text
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: New text transformation with real model and hidden cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          mkdir -p "$root/home"
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 npm install --prefix "$root/runtime" --no-audit --no-fund @opencode/cli@2.4.3
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 GITHUB_ACTIONS=true python3 - "$root" <<'PY'
+          import sys,pathlib,json
+          sys.path.insert(0,'.devcontainer')
+          import text_tasks as t,live_flexible as live
+          root=pathlib.Path(sys.argv[1])
+          db=live.open_queue(root)
+          visible=[["  Alpha BETA ","alpha-beta"],["Gamma","gamma"]]
+          hidden=[[" A   B ","a-b"],["  C D E  ","c-d-e"],["",""]]
+          tid=t.submit(db,"Normalize labels into lowercase hyphen-separated words, infer details from examples and repair counterexamples.",visible+hidden)
+          planner=live.FreePlanner(root,root/"runtime/node_modules/.bin/opencode",synthetic_confirmed=True,ci_fixture=True)
+          def ask(phase,data):
+              if phase!="repair":data={**data,"cases":visible}
+              return planner.ask(phase,data)
+          r=t.run(db,tid,ask)
+          db.close()
+          print("LIVE_TEXT_RESULT",json.dumps({"phase":r["phase"],"history":r["history"],"calls":planner.calls}))
+          assert r["phase"]=="passed"
+          print("LIVE_TEXT_TRANSFORMATION_PASS")
+          PY
