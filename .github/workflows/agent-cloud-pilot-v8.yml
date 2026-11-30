@@ -1,0 +1,94 @@
+name: Agent Cloud Pilot V8 - ARM64 Hermes OpenCode bridge
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v8.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v8
+  cancel-in-progress: true
+jobs:
+  arm-bridge:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Native ARM64 binaries and bounded Hermes MCP integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          echo NATIVE_ARM64_VERIFIED
+          umask 077
+          root="$(mktemp -d)"
+          export HOME="$root/home" HERMES_HOME="$root/hermes-data"
+          mkdir -p "$HOME" "$root/work"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
+          unset OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY NOUS_API_KEY
+          pin=1c995639c17da957365945abb9967d30c7cc0cca
+          curl -fsSL --max-time 45 "https://raw.githubusercontent.com/nousresearch/hermes-agent/$pin/scripts/install.sh" -o "$root/install.sh"
+          timeout 650 bash "$root/install.sh" --commit "$pin" --dir "$root/hermes-source" --hermes-home "$HERMES_HOME" --non-interactive --skip-browser --skip-computer-use
+          test "$(git -C "$root/hermes-source" rev-parse HEAD)" = "$pin"
+          hermes="$root/hermes-source/.hermes/bin/hermes"
+          "$hermes" --version
+          npm install --prefix "$root/oc" --no-audit --no-fund @opencode/cli@2.4.3
+          cli="$root/oc/node_modules/.bin/opencode"
+          "$cli" --version
+          cd "$root/work"
+          # Narrow stdio MCP bridge; no generic shell, user paths, or inference.
+          python3 - "$cli" > "$root/bridge.py" <<'PY'
+          import sys
+          print("CLI="+repr(sys.argv[1]))
+          print(r'''
+          import json, subprocess, sys, os
+          def send(i,result):
+              print(json.dumps({"jsonrpc":"2.0","id":i,"result":result}),flush=True)
+          def error(i,code,message):
+              print(json.dumps({"jsonrpc":"2.0","id":i,"error":{"code":code,"message":message}}),flush=True)
+          for line in sys.stdin:
+              try:
+                  q=json.loads(line); i=q.get("id"); m=q.get("method")
+                  if i is None: continue
+                  if m=="initialize":
+                      send(i,{"protocolVersion":q["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"opencode-pilot","version":"1.0"}})
+                  elif m=="ping": send(i,{})
+                  elif m=="tools/list":
+                      send(i,{"tools":[{"name":"opencode_health","description":"Return installed OpenCode version. No inference.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}}]})
+                  elif m in ("resources/list","prompts/list","resources/templates/list"):
+                      send(i,{ {"resources/list":"resources","prompts/list":"prompts","resources/templates/list":"resourceTemplates"}[m]:[]})
+                  elif m=="tools/call":
+                      p=q.get("params",{})
+                      if p.get("name")!="opencode_health" or p.get("arguments",{}):
+                          error(i,-32602,"Only zero-argument health check allowed"); continue
+                      env={"HOME":os.environ["HOME"],"PATH":os.environ["PATH"],"LANG":"C.UTF-8","OPENCODE_DISABLE_AUTOUPDATE":"1","OPENCODE_DISABLE_DEFAULT_PLUGINS":"1"}
+                      result=subprocess.run([CLI,"--version"],env=env,capture_output=True,text=True,timeout=20,check=True)
+                      send(i,{"content":[{"type":"text","text":result.stdout.strip()}],"isError":False})
+                  else: error(i,-32601,"Method not found")
+              except Exception:
+                  if "i" in locals() and i is not None:error(i,-32603,"Bridge failed")
+          ''')
+          PY
+          python="$(command -v python3)"
+          # Hermes itself must discover the real bridge over MCP stdio.
+          timeout 60 "$hermes" mcp add opencode-pilot --command "$python" --args "$root/bridge.py"
+          timeout 60 "$hermes" mcp test opencode-pilot | tee "$root/hermes-mcp.log"
+          grep -F opencode_health "$root/hermes-mcp.log"
+          echo HERMES_NATIVE_MCP_DISCOVERY_PASS
+          # Independent protocol test verifies the callable tool launches real OpenCode.
+          python3 - "$root/bridge.py" <<'PY'
+          import json,subprocess,sys
+          p=subprocess.Popen([sys.executable,sys.argv[1]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+          try:
+              def call(i,m,params):
+                  p.stdin.write(json.dumps({"jsonrpc":"2.0","id":i,"method":m,"params":params})+"\n");p.stdin.flush()
+                  r=json.loads(p.stdout.readline()); assert r["id"]==i; return r
+              assert "result" in call(1,"initialize",{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
+              assert call(2,"tools/list",{})["result"]["tools"][0]["name"]=="opencode_health"
+              r=call(3,"tools/call",{"name":"opencode_health","arguments":{}})
+              assert "2.4.3" in r["result"]["content"][0]["text"],r
+              assert "error" in call(4,"tools/call",{"name":"shell","arguments":{}})
+              assert "error" in call(5,"tools/call",{"name":"opencode_health","arguments":{"command":"anything"}})
+              print("ARM64_BRIDGE_TOOL_CALL_AND_DENIALS_PASS")
+          finally:
+              p.terminate();p.wait(timeout=5)
+          PY
+          echo NO_MODEL_INFERENCE_OR_PRODUCTION_ACCESS
