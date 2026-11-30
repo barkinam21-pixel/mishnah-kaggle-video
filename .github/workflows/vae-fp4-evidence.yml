@@ -1,0 +1,51 @@
+name: FLUX VAE provenance and FP4 header compatibility
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: [".github/workflows/vae-fp4-evidence.yml"]
+permissions: {}
+jobs:
+  inspect:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'm3-vae-fp4-evidence-v12' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Verify public VAE mirror identity and inspect bounded safetensors header
+        run: |
+          python3 - <<'PY'
+          import json, re, struct, urllib.request
+          def get(url, limit, headers=None):
+              req=urllib.request.Request(url, headers=headers or {})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  if headers:
+                      assert r.status==206, "server did not honor range"
+                  b=r.read(limit+1)
+                  assert len(b)<=limit
+                  return b
+          base="https://huggingface.co"
+          expected="d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"
+          m=json.loads(get(base+"/api/models/unsloth/FLUX.2-VAE?blobs=true",2000000))
+          assert m.get("private") is False and m.get("gated") is False
+          assert re.fullmatch("[0-9a-f]{40}",m["sha"])
+          matches=[f for f in m["siblings"] if f["rfilename"].endswith("flux2-vae.safetensors")]
+          assert len(matches)==1
+          f=matches[0]; digest=f["lfs"]["sha256"]
+          print("VAE_MIRROR="+json.dumps({"revision":m["sha"],"path":f["rfilename"],"sha256":digest,"size":f.get("size",f["lfs"].get("size")),"license":(m.get("cardData") or {}).get("license"),"same_as_template":digest==expected}))
+          assert digest==expected and (m.get("cardData") or {}).get("license")=="apache-2.0"
+          url=base+"/Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files/text_encoders/qwen_3_4b_fp4_flux2.safetensors"
+          # Request ONLY header bytes, never tensor payload. Abort on a full-file response.
+          n=struct.unpack("<Q",get(url,8,{"Range":"bytes=0-7"}))[0]
+          assert 2<=n<=2_000_000
+          raw=get(url,n,{"Range":"bytes=8-"+str(7+n)})
+          assert len(raw)==n
+          h=json.loads(raw)
+          keys=[k for k in h if k!="__metadata__"]
+          markers=[k for k in keys if k.endswith(".comfy_quant")]
+          scales=[k for k in keys if k.endswith(".weight_scale_2")]
+          dtypes={}
+          for k in keys:
+              d=h[k]["dtype"]; dtypes[d]=dtypes.get(d,0)+1
+          print("FP4_HEADER="+json.dumps({"header_bytes":n,"tensor_entries":len(keys),"comfy_quant_entries":len(markers),"global_scale_entries":len(scales),"dtypes":dtypes,"metadata_keys":sorted((h.get("__metadata__") or {}).keys()),"inference_requests":0,"production_authorized":False}))
+          assert keys and markers and scales, "quantization structure not recognized"
+          PY
