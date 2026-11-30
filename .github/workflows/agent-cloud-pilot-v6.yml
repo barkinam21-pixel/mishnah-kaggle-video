@@ -1,0 +1,117 @@
+name: Agent Cloud Pilot V6 - resumable repair and guarded model
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v6.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v6
+  cancel-in-progress: true
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Test atomic checkpoints, failed case, restart and deterministic repair (no AI)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          cat > runner.py <<'PY'
+          import json, os, sys, pathlib
+          p=pathlib.Path("checkpoint.json")
+          cases=[([],0),([-3,0,2,5],7),([-1,-2],0),([3,4],7)]
+          def save(x):
+              with open("checkpoint.tmp","w") as f:
+                  json.dump(x,f); f.flush(); os.fsync(f.fileno())
+              os.replace("checkpoint.tmp",p)
+          def run(repaired):
+              return [i for i,(v,w) in enumerate(cases) if (sum(x for x in v if x>0) if repaired else sum(v))!=w]
+          if sys.argv[1]=="init":
+              assert not p.exists()
+              failed=run(False); assert failed
+              save({"phase":"failed","failed":failed,"attempt":1})
+              print("CHECKPOINT_FAILED_CASES",failed)
+          elif sys.argv[1]=="resume":
+              s=json.loads(p.read_text())
+              assert s["phase"]=="failed" and s["attempt"]==1 and s["failed"]==run(False)
+              assert run(True)==[]
+              save({"phase":"passed","failed":[],"attempt":2})
+              print("RESUME_REPAIR_PASS 4 cases; deterministic fixture only")
+          else:
+              assert json.loads(p.read_text())=={"phase":"passed","failed":[],"attempt":2}
+              print("CHECKPOINT_VERIFIED")
+          PY
+          python3 runner.py init
+          python3 runner.py resume
+          python3 runner.py verify
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify upstream source before one anonymous synthetic request
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          export HOME="$root/home"
+          mkdir -p "$HOME" "$root/work"
+          clean=(env -i "HOME=$HOME" "PATH=$PATH" "LANG=C.UTF-8" "XDG_CONFIG_HOME=$HOME/config" "XDG_DATA_HOME=$HOME/data" "XDG_CACHE_HOME=$HOME/cache" "OPENCODE_DISABLE_DEFAULT_PLUGINS=1" "OPENCODE_DISABLE_AUTOUPDATE=1" "OPENCODE_DISABLE_PROJECT_CONFIG=1")
+          # Public source repository, not the two unavailable API endpoints.
+          curl -fsSL --max-time 30 https://raw.githubusercontent.com/anomalyco/models.dev/dev/providers/opencode/models/deepseek-v4.1-flash-free.toml -o "$root/price.toml"
+          python3 - "$root/price.toml" <<'PY'
+          import tomllib,hashlib,sys
+          from pathlib import Path
+          b=Path(sys.argv[1]).read_bytes()
+          digest=hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+          assert digest=="52b5ae61d0617d1125e30e7ea16328800667fe96","Price metadata changed; manual review required"
+          d=tomllib.loads(b.decode())
+          assert d["schema"]==2 and d.get("status")!="deprecated"
+          assert d["cost"]=={"text":{"input":{"price":0,"cache":{"read":0}},"output":{"price":0}}}
+          print("PRICE_SOURCE_VERIFIED",digest)
+          PY
+          # Ephemeral runners require fresh binaries; no repeated Hermes installation.
+          "${clean[@]}" npm install --prefix "$root/bin" --no-audit --no-fund @opencode/cli@2.4.3
+          cli="$root/bin/node_modules/.bin/opencode"
+          cd "$root/work"
+          model=opencode/deepseek-v4.1-flash-free
+          timeout 45 "${clean[@]}" "$cli" models > "$root/models.txt"
+          grep -Fx "$model" "$root/models.txt"
+          # No paid account or credentials; explicit model and title model; no tools.
+          python3 - "$model" > "$root/config.json" <<'PY'
+          import json,sys
+          print(json.dumps({"model":sys.argv[1],"agents":{"title":{"model":sys.argv[1]}},"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"opencode","effect":"allow"},{"action":"tool.use","resource":"*","effect":"deny"}]}))
+          PY
+          # Save first checkpoint from a known buggy synthetic function.
+          python3 -c 'import json; json.dump({"phase":"failed","code":"sum(values)","case":[-3,2,5],"expected":7,"actual":4},open("checkpoint.json","w"))'
+          echo "SYNTHETIC_CHECKPOINT_CREATED"
+          timeout 120 "${clean[@]}" "OPENCODE_CONFIG=$root/config.json" "$cli" run --model "$model" --agent plan --format json 'Synthetic repair test: function total(values) currently returns sum(values). For input [-3,2,5] it returns 4; expected 7. It must sum strictly positive numbers only. Do not use any tools or files. Return just one Python expression, no markdown or explanation.' > "$root/response.jsonl"
+          python3 - "$root/response.jsonl" <<'PY'
+          import json,ast,sys,os
+          from pathlib import Path
+          p=Path("checkpoint.json")
+          s=json.loads(p.read_text()); assert s["phase"]=="failed"
+          events=[json.loads(x) for x in Path(sys.argv[1]).read_text().splitlines() if x.strip()]
+          print("EVENT_TYPES", sorted({str(e.get("type")) for e in events}))
+          assert not any(e.get("type") in ("error","tool_use","tool_call") for e in events)
+          response="".join(e.get("part",{}).get("text","") for e in events if e.get("type")=="text").strip()
+          assert response and len(response)<300, "Unexpected response format"
+          expected=ast.parse("sum(x for x in values if x > 0)",mode="eval")
+          # Accept only a known-safe AST, with a single alpha-renamed generator variable.
+          received=ast.parse(response,mode="eval")
+          if isinstance(received.body,ast.Call) and len(received.body.args)==1 and isinstance(received.body.args[0],ast.GeneratorExp):
+              g=received.body.args[0]
+              if len(g.generators)==1 and isinstance(g.generators[0].target,ast.Name):
+                  name=g.generators[0].target.id
+                  for n in ast.walk(g):
+                      if isinstance(n,ast.Name) and n.id==name: n.id="x"
+          assert ast.dump(received)==ast.dump(expected),"Candidate not the expected safe repair"
+          for v,w in [([],0),([-3,2,5],7),([-1,-2],0),([3,4],7)]:
+              assert sum(x for x in v if x>0)==w
+          with open("checkpoint.tmp","w") as f:
+              json.dump({"phase":"passed","source":"model_response_ast_verified","cases":4},f);f.flush();os.fsync(f.fileno())
+          os.replace("checkpoint.tmp",p)
+          print("MODEL_REPAIR_PASS 4 cases")
+          PY
+          python3 -c 'import json; assert json.load(open("checkpoint.json"))["phase"]=="passed"; print("MODEL_CHECKPOINT_RELOAD_PASS")'
