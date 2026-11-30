@@ -1,0 +1,128 @@
+name: Agent Cloud Pilot V9 - guarded task bridge
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v9.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v9
+  cancel-in-progress: true
+jobs:
+  guarded-bridge:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Fresh isolated runtime and guarded task bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          echo NATIVE_ARM64_VERIFIED
+          umask 077
+          root="$(mktemp -d)"
+          export HOME="$root/home" HERMES_HOME="$root/hermes-data"
+          mkdir -p "$HOME" "$root/work"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
+          unset OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY NOUS_API_KEY
+          pin=1c995639c17da957365945abb9967d30c7cc0cca
+          curl -fsSL --max-time 45 "https://raw.githubusercontent.com/nousresearch/hermes-agent/$pin/scripts/install.sh" -o "$root/install.sh"
+          timeout 650 bash "$root/install.sh" --commit "$pin" --dir "$root/hermes-source" --hermes-home "$HERMES_HOME" --non-interactive --skip-browser --skip-computer-use
+          test "$(git -C "$root/hermes-source" rev-parse HEAD)" = "$pin"
+          hermes="$root/hermes-source/.hermes/bin/hermes"
+          "$hermes" --version
+          npm install --prefix "$root/oc" --no-audit --no-fund @opencode/cli@2.4.3
+          cli="$root/oc/node_modules/.bin/opencode"
+          "$cli" --version
+          cd "$root/work"
+          # Narrow stdio MCP bridge; one fixed synthetic inference only.
+          python3 - "$cli" > "$root/bridge.py" <<'PY'
+          import sys
+          print("CLI="+repr(sys.argv[1]))
+          print(r'''
+          import json, subprocess, sys, os, hashlib, tomllib, ast
+          from pathlib import Path
+          ROOT=Path(__file__).parent
+          MODEL='opencode/deepseek-v4.1-flash-free'
+          def repair():
+              env={'HOME':str(ROOT/'oc-home'),'PATH':os.environ['PATH'],'LANG':'C.UTF-8','OPENCODE_DISABLE_AUTOUPDATE':'1','OPENCODE_DISABLE_DEFAULT_PLUGINS':'1','OPENCODE_DISABLE_PROJECT_CONFIG':'1'}
+              Path(env['HOME']).mkdir(exist_ok=True)
+              b=subprocess.check_output(['curl','-fsSL','--max-time','25','https://raw.githubusercontent.com/anomalyco/models.dev/dev/providers/opencode/models/deepseek-v4.1-flash-free.toml'],env=env,timeout=30)
+              assert hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()=='52b5ae61d0617d1125e30e7ea16328800667fe96'
+              d=tomllib.loads(b.decode()); assert d['schema']==2 and d.get('status')!='deprecated'
+              assert d['cost']=={'text':{'input':{'price':0,'cache':{'read':0}},'output':{'price':0}}}
+              assert MODEL in subprocess.check_output([CLI,'models'],env=env,text=True,timeout=45).splitlines()
+              cfg=ROOT/'oc-config.json'
+              cfg.write_text(json.dumps({'model':MODEL,'agents':{'title':{'model':MODEL}},'policies':[{'action':'provider.use','resource':'*','effect':'deny'},{'action':'provider.use','resource':'opencode','effect':'allow'},{'action':'tool.use','resource':'*','effect':'deny'}]}))
+              env['OPENCODE_CONFIG']=str(cfg)
+              # Exclusive marker: no second dispatch even after failure.
+              with (ROOT/'dispatched').open('x') as f: f.write(MODEL)
+              out=subprocess.check_output([CLI,'run','--model',MODEL,'--agent','plan','--format','json','Synthetic task: fix sum(values) to add strictly positive numbers only. Return exactly the Python expression sum(x for x in values if x > 0). No tools, markdown or explanation.'],env=env,cwd=ROOT/'work',text=True,timeout=90)
+              events=[json.loads(x) for x in out.splitlines() if x.strip()]
+              assert not any(e.get('type') in ('error','tool_use','tool_call') for e in events)
+              answer=''.join(e.get('part',{}).get('text','') for e in events if e.get('type')=='text').strip()
+              assert len(answer)<300 and ast.dump(ast.parse(answer,mode='eval'))==ast.dump(ast.parse('sum(x for x in values if x > 0)',mode='eval'))
+              for v,w in [([],0),([-3,2,5],7),([-1,-2],0),([4,1],5)]: assert sum(x for x in v if x>0)==w
+              p=ROOT/'result.json'; tmp=p.with_suffix('.tmp'); tmp.write_text(json.dumps({'model':MODEL,'cases_passed':4,'source':'verified_model_response'})); os.replace(tmp,p)
+              return p.read_text()
+          def send(i,result):
+              print(json.dumps({"jsonrpc":"2.0","id":i,"result":result}),flush=True)
+          def error(i,code,message):
+              print(json.dumps({"jsonrpc":"2.0","id":i,"error":{"code":code,"message":message}}),flush=True)
+          for line in sys.stdin:
+              try:
+                  q=json.loads(line); i=q.get("id"); m=q.get("method")
+                  if i is None: continue
+                  if m=="initialize":
+                      send(i,{"protocolVersion":q["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"opencode-pilot","version":"1.0"}})
+                  elif m=="ping": send(i,{})
+                  elif m=="tools/list":
+                      send(i,{"tools":[{"name":"opencode_health","description":"Return installed OpenCode version. No inference.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}},{"name":"opencode_repair_fixture","description":"One guarded synthetic task; no user inputs.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}}]})
+                  elif m in ("resources/list","prompts/list","resources/templates/list"):
+                      send(i,{ {"resources/list":"resources","prompts/list":"prompts","resources/templates/list":"resourceTemplates"}[m]:[]})
+                  elif m=="tools/call":
+                      p=q.get("params",{})
+                      if p.get("name") not in ("opencode_health","opencode_repair_fixture") or p.get("arguments",{}):
+                          error(i,-32602,"Only allowlisted zero-argument tools"); continue
+                      if p["name"]=="opencode_repair_fixture":
+                          send(i,{"content":[{"type":"text","text":repair()}],"isError":False}); continue
+                      env={"HOME":os.environ["HOME"],"PATH":os.environ["PATH"],"LANG":"C.UTF-8","OPENCODE_DISABLE_AUTOUPDATE":"1","OPENCODE_DISABLE_DEFAULT_PLUGINS":"1"}
+                      result=subprocess.run([CLI,"--version"],env=env,capture_output=True,text=True,timeout=20,check=True)
+                      send(i,{"content":[{"type":"text","text":result.stdout.strip()}],"isError":False})
+                  else: error(i,-32601,"Method not found")
+              except Exception:
+                  if "i" in locals() and i is not None:error(i,-32603,"Bridge failed")
+          ''')
+          PY
+          python="$(command -v python3)"
+          # Hermes itself must discover the real bridge over MCP stdio.
+          python3 - "$python" "$root/bridge.py" "$HERMES_HOME/config.yaml" <<'PY'
+          import json,sys
+          from pathlib import Path
+          Path(sys.argv[3]).write_text(json.dumps({"mcp_servers":{"opencode-pilot":{"command":sys.argv[1],"args":[sys.argv[2]],"enabled":True,"timeout":150}}}))
+          PY
+          timeout 60 "$hermes" mcp test opencode-pilot | tee "$root/hermes-mcp.log"
+          grep -F opencode_health "$root/hermes-mcp.log"
+          grep -F opencode_repair_fixture "$root/hermes-mcp.log"
+          echo HERMES_NATIVE_MCP_DISCOVERY_PASS
+          # Independent protocol test verifies the callable tool launches real OpenCode.
+          python3 - "$root/bridge.py" <<'PY'
+          import json,subprocess,sys
+          p=subprocess.Popen([sys.executable,sys.argv[1]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+          try:
+              def call(i,m,params):
+                  p.stdin.write(json.dumps({"jsonrpc":"2.0","id":i,"method":m,"params":params})+"\n");p.stdin.flush()
+                  r=json.loads(p.stdout.readline()); assert r["id"]==i; return r
+              assert "result" in call(1,"initialize",{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
+              assert call(2,"tools/list",{})["result"]["tools"][0]["name"]=="opencode_health"
+              r=call(3,"tools/call",{"name":"opencode_health","arguments":{}})
+              assert "2.4.3" in r["result"]["content"][0]["text"],r
+              assert "error" in call(4,"tools/call",{"name":"shell","arguments":{}})
+              assert "error" in call(5,"tools/call",{"name":"opencode_health","arguments":{"command":"anything"}})
+              r=call(6,"tools/call",{"name":"opencode_repair_fixture","arguments":{}})
+              assert json.loads(r["result"]["content"][0]["text"])["cases_passed"]==4,r
+              assert "error" in call(7,"tools/call",{"name":"opencode_repair_fixture","arguments":{}})
+              print("GUARDED_BRIDGE_TASK_AND_DUPLICATE_DENIAL_PASS")
+          finally:
+              p.terminate();p.wait(timeout=5)
+          PY
+          echo SYNTHETIC_MODEL_TASK_ONLY_NO_PRODUCTION_ACCESS
