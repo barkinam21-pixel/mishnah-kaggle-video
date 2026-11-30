@@ -1,0 +1,41 @@
+name: Agent cloud pilot - installation smoke test
+on:
+  push:
+    branches: [agent-cloud-pilot-v2]
+    paths: ['.github/workflows/agent-cloud-pilot.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot.yml', '.devcontainer/**']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot
+  cancel-in-progress: true
+jobs:
+  opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Isolated CLI install and catalog check (no inference)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
+          unset OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY
+          npm install --prefix "$HOME/pilot" --no-audit --no-fund @opencode/cli
+          "$HOME/pilot/node_modules/.bin/opencode" --version
+          timeout 60 "$HOME/pilot/node_modules/.bin/opencode" models
+  hermes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Inspect official installer options without running installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          curl --fail --silent --show-error --location --max-time 40 https://raw.githubusercontent.com/nousresearch/hermes-agent/main/scripts/install.sh -o "$tmp/install.sh"
+          bash -n "$tmp/install.sh"
+          grep -F -- '--skip-browser' "$tmp/install.sh" | head -n 3
+          grep -F -- '--skip-setup' "$tmp/install.sh" | head -n 3
+          echo 'Installer syntax checked; Hermes not installed; no model requests.'

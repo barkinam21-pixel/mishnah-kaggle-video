@@ -1,0 +1,89 @@
+name: Agent cloud pilot V4 - Hermes install and price guard
+on:
+  push:
+    branches: [agent-cloud-pilot-v2]
+    paths: ['.github/workflows/agent-cloud-pilot-v4.yml']
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v4.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v4
+  cancel-in-progress: true
+jobs:
+  hermes-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Install pinned Hermes in disposable home, without setup or inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache" XDG_DATA_HOME="$HOME/data"
+          export HERMES_HOME="$HOME/hermes-data"
+          unset OPENAI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY NOUS_API_KEY
+          pin=1c995639c17da957365945abb9967d30c7cc0cca
+          curl -fsSL --max-time 45 "https://raw.githubusercontent.com/nousresearch/hermes-agent/$pin/scripts/install.sh" -o "$HOME/install.sh"
+          bash -n "$HOME/install.sh"
+          timeout 570 bash "$HOME/install.sh" --commit "$pin" --dir "$HOME/hermes-source" --hermes-home "$HERMES_HOME" --non-interactive --skip-browser --skip-computer-use
+          test "$(git -C "$HOME/hermes-source" rev-parse HEAD)" = "$pin"
+          timeout 30 "$HOME/hermes-source/.hermes/bin/hermes" --version
+          echo HERMES_INSTALL_VERIFIED_NO_INFERENCE
+  price-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify zero price against current public catalog, fail closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, urllib.request
+          from decimal import Decimal
+          def zero(n):
+              return type(n) in (int, Decimal) and n == 0
+          def eligible(row):
+              try:
+                  if row["type"] != "chat" or row["owned_by"] != "opencode":
+                      return False
+                  name = row["id"]
+                  if not isinstance(name, str) or not (name.endswith("-free") or name == "big-pickle"):
+                      return False
+                  cost = row["cost"]
+                  if set(cost) != {"text"}:
+                      return False
+                  t = cost["text"]
+                  if set(t) != {"input", "output"}:
+                      return False
+                  i, o = t["input"], t["output"]
+                  if not ({"price"} <= set(i) <= {"price", "cache"} and set(o) == {"price"}):
+                      return False
+                  if not (zero(i["price"]) and zero(o["price"])):
+                      return False
+                  if "cache" in i:
+                      c = i["cache"]
+                      if not isinstance(c, dict) or not set(c) <= {"read", "write"} or not all(zero(v) for v in c.values()):
+                          return False
+                  return True
+              except (KeyError, TypeError, AttributeError):
+                  return False
+          sample = {"id":"test-free","type":"chat","owned_by":"opencode","cost":{"text":{"input":{"price":0},"output":{"price":0}}}}
+          import copy
+          assert eligible(sample)
+          for field,value in [("price",1),("price",False),("price",None),("price","0")]:
+              x=copy.deepcopy(sample); x["cost"]["text"]["input"][field]=value; assert not eligible(x)
+          x=copy.deepcopy(sample); x["cost"]["text"]["input"]["cache"]={"read":1}; assert not eligible(x)
+          x=copy.deepcopy(sample); x["cost"]["multipliers"]=[]; assert not eligible(x)
+          x=copy.deepcopy(sample); del x["cost"]["text"]["output"]; assert not eligible(x)
+          x=copy.deepcopy(sample); x["id"]="paid"; assert not eligible(x)
+          print("PRICE_GUARD: 9 assertions passed")
+          url="https://opencode.ai/inference/v1/models"
+          with urllib.request.urlopen(url,timeout=25) as response:
+              raw=json.load(response,parse_float=Decimal)
+          verified=sorted(r["id"] for r in raw["data"] if eligible(r))
+          print("VERIFIED_ZERO_PRICE_MODELS:",json.dumps(verified))
+          if not verified:
+              raise SystemExit("No verified zero price models; refuse all model calls")
+          print("CATALOG_CHECK_ONLY_NO_INFERENCE")
+          PY
