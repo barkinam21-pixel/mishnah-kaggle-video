@@ -1,0 +1,49 @@
+name: Agent Cloud Pilot V14 - live flexible planning
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v13]
+    paths: ['.devcontainer/live_flexible.py','.devcontainer/flex_dashboard.py','.github/workflows/agent-cloud-pilot-v14.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v14
+  cancel-in-progress: true
+jobs:
+  live-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: One new bounded synthetic learning task
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          mkdir -p "$root/home"
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 npm install --prefix "$root/runtime" --no-audit --no-fund @opencode/cli@2.4.3
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 GITHUB_ACTIONS=true python3 - "$root" <<'PY'
+          import sys,pathlib,json
+          sys.path.insert(0,'.devcontainer')
+          import flexible as f, live_flexible as live
+          root=pathlib.Path(sys.argv[1])
+          db=live.open_queue(root)
+          visible=[[-30,-7],[-7,-7],[0,0],[5,5]]
+          holdout=[[12,11],[100,11],[10,10],[11,11],[-8,-7]]
+          task=f.submit(db,"Infer an integer clamping transform from the examples. Training examples may not reveal both bounds; use any later counterexamples to refine the rule.",visible+holdout)
+          planner=live.FreePlanner(root,root/"runtime/node_modules/.bin/opencode",synthetic_confirmed=True,ci_fixture=True)
+          def ask(phase,data):
+              # The independent oracle retains unseen cases until actual failure feedback.
+              if phase!="repair":data={**data,"cases":visible}
+              return planner.ask(phase,data)
+          r=f.run(db,task,ask)
+          db.close()
+          db=live.open_queue(root)
+          assert f.status(db,task)==r
+          print("LIVE_FLEXIBLE_RESULT",json.dumps({"phase":r["phase"],"history":r["history"],"model_calls":planner.calls}))
+          assert r["phase"]=="passed", "Model did not solve the bounded exercise; no fabricated success"
+          assert planner.calls in (2,3)
+          print("LIVE_FLEXIBLE_PERSISTED_PASS")
+          PY
