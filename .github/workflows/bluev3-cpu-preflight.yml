@@ -1,0 +1,47 @@
+name: BlueV3 public CPU compatibility preflight
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: [".github/workflows/bluev3-cpu-preflight.yml"]
+permissions: {}
+jobs:
+  preflight:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'm3-blue-cpu-probe-v7' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check public model metadata and CPU environment (no inference)
+        env:
+          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: |
+          python3 - <<'PY'
+          import json, os, platform, re, shutil, urllib.request
+          base = "https://huggingface.co/api/models/notmax123/BlueV3-onnx"
+          with urllib.request.urlopen(base, timeout=20) as response:
+              data = response.read(2_000_001)
+          assert len(data) <= 2_000_000, "metadata too large"
+          model = json.loads(data)
+          revision = model["sha"]
+          assert re.fullmatch(r"[a-f0-9]{40}", revision)
+          assert model.get("private") is False
+          assert model.get("gated") is False
+          paths = {x["rfilename"] for x in model["siblings"]}
+          required = {"onnx/tts.json", "onnx/text_encoder.onnx", "onnx/vector_estimator.onnx", "onnx/vocoder.onnx", "frontend/renikud/model.onnx", "voices/daniel.json"}
+          duration = {"onnx/duration_predictor_style.onnx", "onnx/duration_predictor.onnx"} & paths
+          result = {
+              "revision": revision,
+              "code_revision_candidate": "5a9d9a04df559499b9c12715ebe1780b0f7d588c",
+              "missing_files": sorted(required-paths),
+              "duration_candidates": sorted(duration),
+              "license_files": sorted(p for p in paths if p.upper().startswith("LICENSE")),
+              "cpu_count": os.cpu_count(),
+              "machine": platform.machine(),
+              "free_disk_bytes": shutil.disk_usage(".").free,
+              "inference_requests": 0,
+              "production_authorized": False
+          }
+          print(json.dumps(result, sort_keys=True))
+          assert required <= paths and duration, "bundle layout mismatch"
+          PY
