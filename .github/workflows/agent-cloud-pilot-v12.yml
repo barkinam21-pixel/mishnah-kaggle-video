@@ -1,0 +1,72 @@
+name: Agent Cloud Pilot V12 - mobile and queue integration
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v11]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v12.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v12
+  cancel-in-progress: true
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: New HTTP and MCP integration checks with fake executor only
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n .devcontainer/setup-hermes.sh
+          python3 - <<'PY'
+          import sys,pathlib,tempfile,threading,http.client,urllib.parse,time
+          sys.path.insert(0,'.devcontainer')
+          import pilot,dashboard,queue_mcp
+          with tempfile.TemporaryDirectory() as d:
+              root=pathlib.Path(d)
+              calls=[]
+              def fake(_):
+                  calls.append(1)
+                  return {"synthetic":True,"cases_passed":4}
+              s=dashboard.Dashboard(("127.0.0.1",0),root,executor=fake,allowed_hosts=("pilot.test",))
+              thread=threading.Thread(target=s.serve_forever,daemon=True);thread.start()
+              def request(method="GET",fields=None,host="pilot.test"):
+                  c=http.client.HTTPConnection("127.0.0.1",s.server_port,timeout=4)
+                  body=urllib.parse.urlencode(fields or {})
+                  c.request(method,"/",body if method=="POST" else None,{"Host":host,"Content-Type":"application/x-www-form-urlencoded"})
+                  r=c.getresponse();result=(r.status,r.read().decode());c.close();return result
+              def tool(name,args):
+                  return queue_mcp.dispatch({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}},root,executor=fake)
+              try:
+                  assert request(host="evil.test")[0]==403
+                  status,page=request()
+                  assert status==200 and "viewport" in page and "צור משימת ניסוי" in page
+                  assert request("POST",{"csrf":"wrong","new":"1"})[0]==403
+                  assert request("POST",{"csrf":s.csrf,"new":"1"})[0]==303
+                  db=pilot.open_db(root);tid=pilot.rows(db)[0]["id"];db.close()
+                  assert "result" in tool("pilot_status",{})
+                  assert "error" in tool("pilot_run_task",{"task_id":"../../escape"})
+                  assert "error" in tool("shell",{})
+                  assert "result" in tool("pilot_run_task",{"task_id":tid})
+                  assert "error" in tool("pilot_run_task",{"task_id":tid})
+                  assert request("POST",{"csrf":s.csrf,"run":tid})[0]==303
+                  for _ in range(100):
+                      if not s.worker.locked(): break
+                      time.sleep(.01)
+                  assert not s.worker.locked() and len(calls)==1
+                  assert "passed" in request()[1]
+                  assert request("POST",{"csrf":s.csrf,"new":"1"})[0]==303
+                  db=pilot.open_db(root);tid2=pilot.rows(db)[-1]["id"];db.close()
+                  assert request("POST",{"csrf":s.csrf,"run":tid2})[0]==303
+                  for _ in range(100):
+                      if not s.worker.locked():break
+                      time.sleep(.01)
+                  assert not s.worker.locked() and len(calls)==2
+                  assert "error" in tool("pilot_run_task",{"task_id":tid2})
+                  print("MOBILE_HTTP_CSRF_HOST_AND_SHARED_MCP_QUEUE_PASS")
+                  print("FAKE_EXECUTOR_ONLY_NO_MODEL_CALLS")
+              finally:s.shutdown();s.server_close();thread.join(timeout=3)
+          PY
