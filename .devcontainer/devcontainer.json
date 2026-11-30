@@ -1,0 +1,16 @@
+{
+  "name": "Agent Cloud Pilot (isolated test)",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "postCreateCommand": "bash .devcontainer/bootstrap-agent-pilot.sh",
+  "forwardPorts": [],
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "customizations": {
+    "codespaces": {
+      "openFiles": [
+        ".devcontainer/AGENT-PILOT.md"
+      ]
+    }
+  }
+}
