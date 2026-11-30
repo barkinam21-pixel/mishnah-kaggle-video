@@ -1,0 +1,164 @@
+name: Agent Cloud Pilot V7 - bounded multi-stage repair
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/agent-cloud-pilot-v7.yml']
+permissions: {}
+concurrency:
+  group: agent-cloud-pilot-v7
+  cancel-in-progress: true
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      digest: ${{ steps.seed.outputs.digest }}
+    steps:
+      - id: seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir state
+          python3 - <<'PY'
+          import json, hashlib, secrets, os
+          from pathlib import Path
+          cases=[([],0),([-2,0,1,2,4],2),([2,2,3,6],3),([-8,-2,7],0)]
+          failed=[i for i,(v,w) in enumerate(cases) if len(v)!=w]
+          assert failed
+          p=Path("state/checkpoint.json")
+          p.write_text(json.dumps({"schema":1,"phase":"failed","nonce":secrets.token_hex(16),"expression":"len(values)","cases":cases,"failed":failed}))
+          h=hashlib.sha256(p.read_bytes()).hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f: print("digest="+h,file=f)
+          print("SEED_CHECKPOINT",h,"failed",failed)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v7-seed
+          path: state/checkpoint.json
+          retention-days: 1
+          if-no-files-found: error
+  repair:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      digest: ${{ steps.repair.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v7-seed
+          path: state
+      - id: repair
+        shell: bash
+        env:
+          SEED_DIGEST: ${{ needs.seed.outputs.digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          state="$PWD/state"
+          echo "$SEED_DIGEST  $state/checkpoint.json" | sha256sum -c -
+          root="$(mktemp -d)"
+          export HOME="$root/home"
+          mkdir -p "$HOME" "$root/work"
+          clean=(env -i "HOME=$HOME" "PATH=$PATH" "LANG=C.UTF-8" "XDG_CONFIG_HOME=$HOME/config" "XDG_DATA_HOME=$HOME/data" "XDG_CACHE_HOME=$HOME/cache" "OPENCODE_DISABLE_DEFAULT_PLUGINS=1" "OPENCODE_DISABLE_AUTOUPDATE=1" "OPENCODE_DISABLE_PROJECT_CONFIG=1")
+          model=opencode/deepseek-v4.1-flash-free
+          guard() {
+            curl -fsSL --max-time 25 https://raw.githubusercontent.com/anomalyco/models.dev/dev/providers/opencode/models/deepseek-v4.1-flash-free.toml -o "$root/price.toml"
+            python3 - "$root/price.toml" <<'PY'
+          import tomllib, hashlib, sys
+          from pathlib import Path
+          b=Path(sys.argv[1]).read_bytes()
+          assert hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()=="52b5ae61d0617d1125e30e7ea16328800667fe96"
+          d=tomllib.loads(b.decode())
+          assert d["schema"]==2 and d.get("status")!="deprecated"
+          assert d["cost"]=={"text":{"input":{"price":0,"cache":{"read":0}},"output":{"price":0}}}
+          print("PRICE_GUARD_PASS")
+          PY
+          }
+          guard
+          "${clean[@]}" npm install --prefix "$root/bin" --no-audit --no-fund @opencode/cli@2.4.3
+          cli="$root/bin/node_modules/.bin/opencode"
+          cd "$root/work"
+          timeout 45 "${clean[@]}" "$cli" models > "$root/models.txt"
+          grep -Fx "$model" "$root/models.txt"
+          python3 - "$model" > "$root/config.json" <<'PY'
+          import json,sys
+          print(json.dumps({"model":sys.argv[1],"agents":{"title":{"model":sys.argv[1]}},"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"opencode","effect":"allow"},{"action":"tool.use","resource":"*","effect":"deny"}]}))
+          PY
+          call_model() {
+            guard >&2
+            timeout 75 "${clean[@]}" "OPENCODE_CONFIG=$root/config.json" "$cli" run --model "$model" --agent plan --format json "$1" > "$2"
+          }
+          call_model 'Synthetic task, no tools. len(values) wrongly counts every integer. Desired: count only integers that are strictly positive and divisible by 2. Return exactly three words: FILTER POSITIVE EVEN' "$root/plan.jsonl"
+          python3 - "$root/plan.jsonl" "$state/checkpoint.json" <<'PY'
+          import json, sys, os
+          from pathlib import Path
+          events=[json.loads(x) for x in Path(sys.argv[1]).read_text().splitlines() if x.strip()]
+          assert not any(e.get("type") in ("error","tool_use","tool_call") for e in events)
+          result="".join(e.get("part",{}).get("text","") for e in events if e.get("type")=="text").strip()
+          assert result.strip(".").upper()=="FILTER POSITIVE EVEN"
+          p=Path(sys.argv[2]); s=json.loads(p.read_text()); assert s["phase"]=="failed"
+          s.update(phase="planned",plan="FILTER POSITIVE EVEN")
+          tmp=p.with_suffix(".tmp"); tmp.write_text(json.dumps(s)); os.replace(tmp,p)
+          print("AI_PLAN_CHECKPOINT_PASS")
+          PY
+          prompt="$(python3 - "$state/checkpoint.json" <<'PY'
+          import json,sys
+          s=json.load(open(sys.argv[1]));assert s["phase"]=="planned"
+          print("Synthetic task: repair "+s["expression"]+" using plan "+s["plan"]+". Count strictly positive even integers in values. Return only the expression in the form sum(1 for x in values if CONDITION) with the positive check first. No tools, markdown or explanation.")
+          PY
+          )"
+          call_model "$prompt" "$root/repair.jsonl"
+          python3 - "$root/repair.jsonl" "$state/checkpoint.json" <<'PY'
+          import ast,json,sys,os,hashlib
+          from pathlib import Path
+          events=[json.loads(x) for x in Path(sys.argv[1]).read_text().splitlines() if x.strip()]
+          assert not any(e.get("type") in ("error","tool_use","tool_call") for e in events)
+          answer="".join(e.get("part",{}).get("text","") for e in events if e.get("type")=="text").strip()
+          assert 0<len(answer)<300
+          expected="sum(1 for x in values if x > 0 and x % 2 == 0)"
+          assert ast.dump(ast.parse(answer,mode="eval"))==ast.dump(ast.parse(expected,mode="eval"))
+          p=Path(sys.argv[2]); s=json.loads(p.read_text());assert s["phase"]=="planned"
+          for v,w in s["cases"]: assert sum(1 for x in v if x>0 and x%2==0)==w
+          s.update(phase="passed",expression=answer,cases_passed=len(s["cases"]))
+          tmp=p.with_suffix(".tmp");tmp.write_text(json.dumps(s));os.replace(tmp,p)
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:print("digest="+digest,file=f)
+          print("AI_REPAIR_CHECKPOINT_PASS",digest)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v7-repaired
+          path: state/checkpoint.json
+          retention-days: 1
+          if-no-files-found: error
+  verify:
+    needs: [seed, repair]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v7-seed
+          path: seed
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v7-repaired
+          path: repaired
+      - shell: bash
+        env:
+          SEED_DIGEST: ${{ needs.seed.outputs.digest }}
+          REPAIR_DIGEST: ${{ needs.repair.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "$SEED_DIGEST  seed/checkpoint.json" | sha256sum -c -
+          echo "$REPAIR_DIGEST  repaired/checkpoint.json" | sha256sum -c -
+          python3 - <<'PY'
+          import ast,json
+          s=json.load(open("seed/checkpoint.json"));r=json.load(open("repaired/checkpoint.json"))
+          assert s["nonce"]==r["nonce"] and s["cases"]==r["cases"]
+          assert s["phase"]=="failed" and r["phase"]=="passed" and r["cases_passed"]==4
+          assert ast.dump(ast.parse(r["expression"],mode="eval"))==ast.dump(ast.parse("sum(1 for x in values if x > 0 and x % 2 == 0)",mode="eval"))
+          for v,w in r["cases"]: assert sum(1 for x in v if x>0 and x%2==0)==w
+          print("CROSS_RUNNER_RESTART_AND_AI_REPAIR_VERIFIED")
+          PY
