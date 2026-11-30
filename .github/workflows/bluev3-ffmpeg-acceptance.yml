@@ -1,0 +1,100 @@
+name: BlueV3 CPU speech and FFmpeg acceptance test
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: [".github/workflows/bluev3-ffmpeg-acceptance.yml"]
+permissions: {}
+jobs:
+  smoke:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'm3-blue-ffmpeg-v7' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      UV_NO_PROGRESS: "1"
+      CODE_REV: "5a9d9a04df559499b9c12715ebe1780b0f7d588c"
+      MODEL_REV: "8410bbfe508a9b84a967324ecf3caf5f655326c9"
+    steps:
+      - name: Ensure FFmpeg is available before synthesis
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            timeout 100 sudo apt-get update -qq
+            timeout 100 sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+      - name: Install pinned upstream package and public model for one software test
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          git init --quiet bluetest
+          cd bluetest
+          git remote add origin https://github.com/maxmelichov/BlueTTS.git
+          timeout 60 git fetch --depth 1 origin "$CODE_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$CODE_REV"
+          if ! command -v uv >/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/uv-tool"
+            "$RUNNER_TEMP/uv-tool/bin/pip" install --disable-pip-version-check uv==0.9.18
+            export PATH="$RUNNER_TEMP/uv-tool/bin:$PATH"
+          fi
+          timeout 180 uv sync --locked --no-dev
+          timeout 160 .venv/bin/hf download notmax123/BlueV3-onnx --revision "$MODEL_REV" --include "onnx/*" --include "voices/daniel.json" --include "frontend/renikud/*" --include "LICENSE*" --local-dir "$RUNNER_TEMP/model"
+          test -s "$RUNNER_TEMP/model/LICENSES.md"
+          test -s "$RUNNER_TEMP/model/LICENSE.OpenRAIL-M"
+          test -s "$RUNNER_TEMP/model/frontend/renikud/model.onnx"
+          test -s "$RUNNER_TEMP/model/onnx/duration_predictor_style.onnx"
+          echo "LICENSES_MANIFEST_SHA256:"
+          sha256sum "$RUNNER_TEMP/model/LICENSES.md"
+          cat "$RUNNER_TEMP/model/LICENSES.md"
+          .venv/bin/python - <<'PY'
+          import onnxruntime as ort
+          print("Installed ONNX Runtime", ort.__version__, ort.get_available_providers())
+          assert "CPUExecutionProvider" in ort.get_available_providers()
+          PY
+      - name: Run fixed non-private Hebrew smoke test without network
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/bluetest"
+          cat > "$RUNNER_TEMP/voice_test.py" <<'PY'
+          import hashlib, json, time, pathlib
+          import numpy as np
+          import soundfile as sf
+          from blue_onnx import BlueTTS
+          root=pathlib.Path(__import__("sys").argv[1])
+          out=pathlib.Path(__import__("sys").argv[2])
+          t=time.monotonic()
+          tts=BlueTTS(onnx_dir=str(root/"onnx"),style_json=str(root/"voices/daniel.json"),renikud_path=str(root/"frontend/renikud/model.onnx"),providers=["CPUExecutionProvider"])
+          a,sr=tts.synthesize("\u05e9\u05dc\u05d5\u05dd, \u05d1\u05d5\u05e7\u05e8 \u05d8\u05d5\u05d1.",lang="he")
+          a=np.asarray(a).squeeze()
+          assert a.ndim==1 and sr==44100 and 0<len(a)<sr*15
+          assert np.isfinite(a).all() and np.max(np.abs(a))<0.999
+          rms=float(np.sqrt(np.mean(a.astype(np.float64)**2)))
+          assert rms>0.001
+          sf.write(out,a,sr,subtype="PCM_16")
+          print("SPEECH_TEST="+json.dumps({"rate":int(sr),"samples":len(a),"duration":len(a)/sr,"peak":float(np.max(np.abs(a))),"rms":rms,"runtime_seconds":round(time.monotonic()-t,3),"sha256":hashlib.sha256(out.read_bytes()).hexdigest(),"voice":"daniel","production_authorized":False,"naturalness_verified":False}))
+          PY
+          timeout 90 sudo unshare --net --fork --kill-child -- runuser -u "$(id -un)" -- env HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 "$RUNNER_TEMP/bluetest/.venv/bin/python" "$RUNNER_TEMP/voice_test.py" "$RUNNER_TEMP/model" "$RUNNER_TEMP/voice.wav"
+          ffmpeg -v error -i "$RUNNER_TEMP/voice.wav" -f null -
+          ffmpeg -v error -y -i "$RUNNER_TEMP/voice.wav" -ac 2 -ar 48000 -c:a pcm_s16le "$RUNNER_TEMP/voice-staged.wav"
+          ffmpeg -v error -i "$RUNNER_TEMP/voice-staged.wav" -f null -
+          ffmpeg -v error -y -i "$RUNNER_TEMP/voice-staged.wav" -ac 1 -ar 48000 -c:a libopus -b:a 20k -vbr off "$RUNNER_TEMP/diagnostic.ogg"
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib, subprocess, os
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])
+          p=root/"voice-staged.wav"
+          probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name,sample_rate,channels,duration","-of","json",str(p)]))
+          s=probe["streams"][0]
+          assert s["codec_name"]=="pcm_s16le" and int(s["sample_rate"])==48000 and s["channels"]==2
+          print("PCM48_TEST="+json.dumps({"codec":s["codec_name"],"rate":int(s["sample_rate"]),"channels":s["channels"],"duration":s.get("duration"),"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"decode_ok":True,"production_authorized":False}))
+          # One tiny diagnostic of a fixed PUBLIC test utterance only, not general artifact storage.
+          b=(root/"diagnostic.ogg").read_bytes()
+          assert 0<len(b)<=12000
+          print("DIAGNOSTIC_AUDIO_SHA256="+hashlib.sha256(b).hexdigest())
+          print("DIAGNOSTIC_AUDIO_BASE64="+base64.b64encode(b).decode("ascii"))
+          print("ATTRIBUTION: BlueTTS by Maxim Melichov; Daniel voice style from LibriTTS-R speaker 6209 (CC BY 4.0); Supertonic-3 derived vocoder, OpenRAIL-M; model revision 8410bbfe508a9b84a967324ecf3caf5f655326c9. Public generic software test only.")
+          PY
+          rm "$RUNNER_TEMP/voice.wav" "$RUNNER_TEMP/voice-staged.wav" "$RUNNER_TEMP/diagnostic.ogg"
