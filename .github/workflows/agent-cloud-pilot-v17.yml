@@ -1,0 +1,20 @@
+name: Agent Cloud Pilot V17 - isolated files and recovery
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v16]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v17.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v17
+  cancel-in-progress: true
+jobs:
+  synthetic-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run deterministic synthetic file workflow
+        run: python3 .devcontainer/test_v17.py
