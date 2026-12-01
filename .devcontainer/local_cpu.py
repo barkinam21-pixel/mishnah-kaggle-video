@@ -1,6 +1,7 @@
 """Prepare and run a local model in the EXISTING Codespace, never on user PC."""
 import argparse, fcntl, hashlib, json, os, pathlib, re, secrets, shutil, signal, subprocess, sys, tarfile, tempfile, time, urllib.request
 import http.client
+from contextlib import contextmanager
 import pilot
 import local_planner
 import flex_dashboard
@@ -73,17 +74,21 @@ def prepare():
             if len(list(stage.rglob("llama-server")))!=1:raise RuntimeError("Server executable missing")
             os.replace(stage,dest)
     print("Pinned runtime and public GGUF prepared; no inference performed.",flush=True)
-def start():
+@contextmanager
+def model_session():
     model=ROOT/"model.gguf";lockfile=ROOT/"model-lock.json";archive=ROOT/"llama.tar.gz"
     if not lockfile.is_file() or not archive.is_file() or digest(archive)!=ARCHIVE_SHA:raise RuntimeError("Prepare and verify files first")
     lock=json.loads(lockfile.read_text())
     if not model.is_file() or model.stat().st_size!=lock["size"] or digest(model)!=lock["sha256"]:raise RuntimeError("Model hash failed")
-    binaries=list((ROOT/"llama").rglob("llama-server"))
-    if len(binaries)!=1 or not binaries[0].is_file():raise RuntimeError("Server missing")
-    exe=binaries[0]
     # No external provider API or credentials are available to this subprocess.
     with tempfile.TemporaryDirectory(dir=ROOT) as d:
-        base=pathlib.Path(d);token=secrets.token_hex(32);keyfile=base/"key";keyfile.write_text(token)
+        base=pathlib.Path(d);token=secrets.token_hex(32);keyfile=base/"key";keyfile.write_text(token+"\n")
+        # Load the executable from the verified archive, not a stale extracted directory.
+        runtime=base/"runtime";runtime.mkdir()
+        with tarfile.open(archive,"r:gz") as tf:tf.extractall(runtime,filter="data")
+        binaries=list(runtime.rglob("llama-server"))
+        if len(binaries)!=1 or not binaries[0].is_file():raise RuntimeError("Server executable missing")
+        exe=binaries[0]
         env={"HOME":str(base),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LD_LIBRARY_PATH":str(exe.parent),"HF_HUB_OFFLINE":"1"}
         p=subprocess.Popen([str(exe),"-m",str(model),"--alias",local_planner.MODEL,"--host","127.0.0.1","--port",str(local_planner.PORT),"--api-key-file",str(keyfile),"--no-webui","--no-context-shift","--ctx-size","8192","--parallel","1","--threads","2","--n-gpu-layers","0"],env=env,cwd=base,stdin=subprocess.DEVNULL)
         try:
@@ -97,22 +102,75 @@ def start():
                 finally:c.close()
                 time.sleep(1)
             else:raise RuntimeError("Local model readiness timeout")
-            host=f'{os.environ["CODESPACE_NAME"]}-8765.{os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]}'
-            s=flex_dashboard.Server(("127.0.0.1",8765),pilot.DEFAULT_ROOT,(host,"127.0.0.1:8765","localhost:8765"),planner_factory=lambda:local_planner.LocalPlanner(token))
-            print("Private dashboard: https://"+host,flush=True)
-            try:s.serve_forever()
-            finally:s.server_close()
+            verify_local_identity(token)
+            if p.poll() is not None:raise RuntimeError("Model process exited before authentication")
+            print("LOCAL_MODEL_AUTHENTICATED_READY",flush=True)
+            yield token,p
         finally:
             if p.poll() is None:
                 p.terminate()
                 try:p.wait(timeout=10)
                 except subprocess.TimeoutExpired:p.kill();p.wait()
+def verify_local_identity(token):
+    """Public health is not evidence of authenticated ownership."""
+    def get(key):
+        conn=http.client.HTTPConnection("127.0.0.1",local_planner.PORT,timeout=10)
+        try:
+            conn.request("GET","/v1/models",headers={"Authorization":"Bearer "+key})
+            r=conn.getresponse()
+            raw=r.read(128*1024+1)
+            if len(raw)>128*1024:raise ValueError("Model list too large")
+            return r.status,raw
+        finally:conn.close()
+    denied,_=get("invalid-"+secrets.token_hex(16))
+    if denied not in (401,403):raise RuntimeError("Model endpoint does not reject wrong key")
+    status,raw=get(token)
+    if status!=200:raise RuntimeError("Authenticated model listing failed")
+    models=json.loads(raw).get("data")
+    if not isinstance(models,list) or {m.get("id") for m in models}!={local_planner.MODEL}:
+        raise RuntimeError("Unexpected model identity")
+
+def start():
+    with model_session() as (token,p):
+        host=f'{os.environ["CODESPACE_NAME"]}-8765.{os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]}'
+        s=flex_dashboard.Server(("127.0.0.1",8765),pilot.DEFAULT_ROOT,(host,"127.0.0.1:8765","localhost:8765"),planner_factory=lambda:local_planner.LocalPlanner(token))
+        print("Private dashboard: https://"+host,flush=True)
+        try:s.serve_forever()
+        finally:s.server_close()
+
+def smoke():
+    """Real Qwen inference through the production adapter, with independent output checks."""
+    import file_tasks,live_flexible,flexible
+    begin=time.monotonic()
+    with model_session() as (token,p), tempfile.TemporaryDirectory(prefix="synthetic-smoke-",dir=ROOT) as d:
+        root=pathlib.Path(d)
+        db=live_flexible.open_queue(root)
+        try:
+            tid=file_tasks.submit(db,"Convert labels.txt to uppercase, and trim leading/trailing whitespace then lowercase note.txt. Preserve both file names.",{"labels.txt":"alpha Beta","note.txt":"  HELLO World  "})
+            planner=local_planner.LocalPlanner(token)
+            result=file_tasks.run(db,tid,planner.ask,root,"v20-live-smoke")
+            print("V20_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls}),flush=True)
+            if result["phase"]!="passed":raise RuntimeError("Live file task did not pass")
+            expected={"labels.txt":"ALPHA BETA","note.txt":"hello world"}
+            dest=root/"file-runs"/tid
+            for name,value in expected.items():
+                if (dest/name).read_text()!=value:raise RuntimeError("Independent expected output mismatch: "+name)
+            db.close();db=live_flexible.open_queue(root)
+            if flexible.status(db,tid)!=result:raise RuntimeError("Task persistence mismatch")
+            print("V20_REAL_QWEN_FILE_TASK_PASS",flush=True)
+            print("elapsed_seconds",round(time.monotonic()-begin,2),"model_calls",planner.calls,flush=True)
+            status=pathlib.Path(f"/proc/{p.pid}/status")
+            if status.is_file():
+                print("MODEL_MEMORY", " ".join(x.strip() for x in status.read_text().splitlines() if x.startswith(("VmRSS:","VmHWM:"))),flush=True)
+        finally:db.close()
+
 if __name__=="__main__":
-    ap=argparse.ArgumentParser();ap.add_argument("action",choices=("prepare","serve"));args=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument("action",choices=("prepare","serve","smoke"));args=ap.parse_args()
     gates()
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
     with (pilot.DEFAULT_ROOT/"server-v19.lock").open("a") as exclusive:
         try:fcntl.flock(exclusive,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise SystemExit("Another V19 session is active")
         if args.action=="prepare":prepare()
+        elif args.action=="smoke":smoke()
         else:start()
