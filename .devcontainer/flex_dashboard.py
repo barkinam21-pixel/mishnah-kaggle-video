@@ -1,5 +1,5 @@
 """Private mobile dashboard for synthetic flexible integer tasks only."""
-import html,http.server,json,os,secrets,threading,urllib.parse
+import html,http.server,json,os,secrets,threading,urllib.parse,uuid
 import dashboard,flexible,live_flexible,pilot,text_tasks,file_tasks
 
 class Server(dashboard.Dashboard):
@@ -7,8 +7,12 @@ class Server(dashboard.Dashboard):
         http.server.ThreadingHTTPServer.__init__(self,address,Handler)
         self.root=root;self.allowed_hosts=set(allowed_hosts)
         self.csrf=secrets.token_urlsafe(32);self.nonce=secrets.token_urlsafe(24)
+        self.owner=uuid.uuid4().hex
         self.worker=threading.Lock()
         self.planner_factory=planner_factory or (lambda:live_flexible.FreePlanner(root,root/"runtime/node_modules/.bin/opencode",synthetic_confirmed=True))
+        db=live_flexible.open_queue(root)
+        try:file_tasks.recover(db,root,self.owner)
+        finally:db.close()
 
 class Handler(dashboard.Handler):
     def do_GET(self):
@@ -16,7 +20,6 @@ class Handler(dashboard.Handler):
         if self.path!="/":return self.reply(404)
         db=live_flexible.open_queue(self.server.root)
         try:
-            file_tasks.recover(db)
             tasks=[flexible.status(db,row[0]) for row in db.execute("SELECT id FROM flexible ORDER BY rowid DESC LIMIT 20")]
         finally:db.close()
         entries="".join("<article><b>"+html.escape(t["phase"])+"</b><p>"+html.escape(t["spec"]["goal"])+"</p><pre>"+html.escape(json.dumps(t["history"],ensure_ascii=False,indent=2))+"</pre></article>" for t in tasks)
@@ -34,13 +37,13 @@ class Handler(dashboard.Handler):
             started=False
             try:
                 if not secrets.compare_digest(q["nonce"][0],self.server.nonce):return self.reply(409,"Replay refused")
-                cases=json.loads(q["cases"][0])
-                if not isinstance(cases,list) or any(not isinstance(c,list) or len(c)!=2 for c in cases):return self.reply(400)
+                payload=json.loads(q["cases"][0])
+                if q["kind"]!=["files"] and (not isinstance(payload,list) or any(not isinstance(c,list) or len(c)!=2 for c in payload)):return self.reply(400)
                 db=live_flexible.open_queue(self.server.root)
                 try:
-                    if q["kind"]==["integer"]:tid=flexible.submit(db,q["goal"][0],cases)
-                    elif q["kind"]==["text"]:tid=text_tasks.submit(db,q["goal"][0],cases)
-                    elif q["kind"]==["files"]:tid=file_tasks.submit(db,q["goal"][0],json.loads(q["cases"][0]))
+                    if q["kind"]==["integer"]:tid=flexible.submit(db,q["goal"][0],payload)
+                    elif q["kind"]==["text"]:tid=text_tasks.submit(db,q["goal"][0],payload)
+                    elif q["kind"]==["files"]:tid=file_tasks.submit(db,q["goal"][0],payload)
                     else:return self.reply(400)
                 finally:db.close()
                 self.server.nonce=secrets.token_urlsafe(24)
@@ -59,7 +62,7 @@ class Handler(dashboard.Handler):
                 return ask.planner.ask(phase,data)
             kind=flexible.status(db,tid)['spec'].get('kind')
             runner=file_tasks.run if kind=='files' else (text_tasks.run if kind=='text' else flexible.run)
-            if kind=='files':runner(db,tid,ask,self.server.root)
+            if kind=='files':runner(db,tid,ask,self.server.root,self.server.owner)
             else:runner(db,tid,ask)
         except Exception:pass
         finally:
