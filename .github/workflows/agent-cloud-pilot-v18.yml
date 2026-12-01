@@ -1,0 +1,23 @@
+name: Agent Cloud Pilot V18 - file engine regressions
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v17]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v18.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v18
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test V17 compatibility and V18 recovery
+        run: |
+          python3 .devcontainer/test_v17.py
+          python3 .devcontainer/test_v18.py
+          python3 -m py_compile .devcontainer/*.py

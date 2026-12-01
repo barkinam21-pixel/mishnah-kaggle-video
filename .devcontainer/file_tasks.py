@@ -1,64 +1,107 @@
-"""Resumable, bounded synthetic file edits driven by declarative operations."""
-import hashlib, json, os, pathlib, uuid
-import flexible
-from text_tasks import parse
+"""Resumable bounded synthetic file edits with leases and atomic publication."""
+import hashlib, json, os, pathlib, time, uuid
+import flexible, text_tasks
 
-LIMIT = 32_768
+LIMIT=32_768
 
-def submit(db, goal, files):
-    if type(goal) is not str or not 1 <= len(goal) <= 500: raise ValueError("goal")
-    if not isinstance(files, dict) or not 1 <= len(files) <= 8: raise ValueError("files")
-    clean = {}
-    for name, content in files.items():
-        p = pathlib.PurePosixPath(name)
-        if p.is_absolute() or ".." in p.parts or not p.parts or type(content) is not str or len(content.encode()) > LIMIT: raise ValueError("file bound")
-        clean[str(p)] = content
+def _tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS file_leases(task_id TEXT PRIMARY KEY,owner TEXT NOT NULL,updated REAL NOT NULL)")
+
+def submit(db,goal,files):
+    if type(goal) is not str or not 1<=len(goal)<=500:raise ValueError("goal")
+    if not isinstance(files,dict) or not 1<=len(files)<=8:raise ValueError("files")
+    clean={}
+    for name,content in files.items():
+        p=pathlib.PurePosixPath(name)
+        if p.is_absolute() or ".." in p.parts or not p.parts or type(content) is not str or len(content.encode())>LIMIT:raise ValueError("file bound")
+        clean[str(p)]=content
     tid=uuid.uuid4().hex
-    with db: db.execute("INSERT INTO flexible VALUES(?,?,?,?)",(tid,json.dumps({"goal":goal,"files":clean,"kind":"files"}),"queued","[]"))
+    with db:db.execute("INSERT INTO flexible VALUES(?,?,?,?)",(tid,json.dumps({"goal":goal,"files":clean,"kind":"files"}),"queued","[]"))
     return tid
 
-def recover(db):
-    """Return reserved tasks to queued only when no file has been committed."""
-    rows=db.execute("SELECT id,history FROM flexible WHERE phase IN ('reserved','planned','repair')").fetchall()
-    recovered=[]
-    for tid, raw in rows:
+def recover(db,root,owner):
+    """Recover work owned by an earlier server, never work active in this server."""
+    _tables(db);recovered=[]
+    rows=db.execute("SELECT f.id,f.history,l.owner FROM flexible f LEFT JOIN file_leases l ON l.task_id=f.id WHERE f.phase IN ('reserved','planned','repair')").fetchall()
+    for tid,raw,lease_owner in rows:
+        if lease_owner==owner:continue
+        final=pathlib.Path(root)/"file-runs"/tid
+        manifest=final/".manifest.json"
         history=json.loads(raw)
-        if any("committed" in item for item in history): continue
-        with db: db.execute("UPDATE flexible SET phase='queued',history=? WHERE id=? AND phase IN ('reserved','planned','repair')",(json.dumps(history+[{"recovered":True}]),tid))
+        data=None
+        if manifest.is_file():
+            candidate=json.loads(manifest.read_text())
+            names=candidate.get("files") if isinstance(candidate,dict) else None
+            hashes=candidate.get("sha256") if isinstance(candidate,dict) else None
+            evidence=candidate.get("goal_verified") if isinstance(candidate,dict) else None
+            if isinstance(names,list) and isinstance(hashes,dict) and isinstance(evidence,list) and set(names)==set(hashes):
+                if all((final/name).is_file() and hashlib.sha256((final/name).read_bytes()).hexdigest()==hashes[name] for name in names):
+                    data=candidate
+        if data is not None:
+            history.append({"recovered_commit":True,"files":data["files"],"sha256":data["sha256"],"goal_verified":data["goal_verified"]})
+            with db:
+                db.execute("UPDATE flexible SET phase='passed',history=? WHERE id=?",(json.dumps(history),tid))
+                db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
+        else:
+            if final.exists():
+                os.replace(final,final.parent/(".corrupt-"+tid+"-"+uuid.uuid4().hex))
+            history.append({"recovered":True})
+            with db:
+                db.execute("UPDATE flexible SET phase='queued',history=? WHERE id=?",(json.dumps(history),tid))
+                db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
         recovered.append(tid)
     return recovered
 
-def run(db, tid, ask, root):
-    s=flexible.status(db,tid)
-    if s["phase"]!="queued" or s["spec"].get("kind")!="files": raise RuntimeError("task refused")
-    phase="reserved"; history=[]; flexible.save(db,tid,"queued",phase,history)
-    spec=s["spec"]
+def _verify(raw,outputs):
+    verdict=json.loads(raw)
+    if not isinstance(verdict,dict) or set(verdict)!={"satisfied","evidence"} or verdict["satisfied"] is not True:raise ValueError("goal not satisfied")
+    evidence=verdict["evidence"]
+    if not isinstance(evidence,list) or not evidence:raise ValueError("evidence")
+    for item in evidence:
+        if not isinstance(item,dict) or set(item)!={"file","contains"}:raise ValueError("evidence")
+        if item["file"] not in outputs or type(item["contains"]) is not str or not item["contains"] or item["contains"] not in outputs[item["file"]]:raise ValueError("false evidence")
+    return evidence
+
+def run(db,tid,ask,root,owner):
+    _tables(db);s=flexible.status(db,tid)
+    if s["phase"]!="queued" or s["spec"].get("kind")!="files":raise RuntimeError("task refused")
+    with db:
+        if db.execute("UPDATE flexible SET phase='reserved',history='[]' WHERE id=? AND phase='queued'",(tid,)).rowcount!=1:raise RuntimeError("reservation denied")
+        db.execute("INSERT OR REPLACE INTO file_leases VALUES(?,?,?)",(tid,owner,time.time()))
+    phase="reserved";history=[];spec=s["spec"]
     try:
-        plan=ask("plan",{"goal":spec["goal"],"files":spec["files"]})
-        if type(plan) is not str or not 1<=len(plan)<=800: raise ValueError("plan")
-        history.append({"plan":plan}); flexible.save(db,tid,phase,"planned",history); phase="planned"
+        plan=ask("plan",spec)
+        if type(plan) is not str or not 1<=len(plan)<=800:raise ValueError("plan")
+        history.append({"plan":plan});flexible.save(db,tid,phase,"planned",history);phase="planned"
         for attempt in range(2):
-            raw=ask("implement" if attempt==0 else "repair",{"goal":spec["goal"],"files":spec["files"],"history":history})
             try:
+                raw=ask("implement" if attempt==0 else "repair",{**spec,"history":history})
                 changes=json.loads(raw)
-                if not isinstance(changes,dict) or set(changes)-set(spec["files"]): raise ValueError()
-                staged={}
-                for name, pipeline in changes.items():
-                    steps=parse(json.dumps(pipeline))
-                    staged[name]=__import__("text_tasks").apply(steps,spec["files"][name])
-                if not staged: raise ValueError()
-                for name, value in staged.items():
-                    if len(value.encode())>LIMIT: raise ValueError()
-                base=pathlib.Path(root)/"file-runs"/tid
-                base.mkdir(mode=0o700,parents=True,exist_ok=True)
-                for name,value in staged.items():
-                    dest=base/name;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-                    tmp=dest.with_name(dest.name+".tmp");tmp.write_text(value);os.replace(tmp,dest)
-                history.append({"attempt":attempt+1,"files":sorted(staged),"sha256":{n:hashlib.sha256(v.encode()).hexdigest() for n,v in staged.items()},"committed":True})
-                flexible.save(db,tid,phase,"passed",history); return flexible.status(db,tid)
-            except (ValueError,TypeError,KeyError,json.JSONDecodeError):
-                history.append({"attempt":attempt+1,"error":"invalid bounded operation set"})
-                nxt="failed" if attempt else "repair"; flexible.save(db,tid,phase,nxt,history);phase=nxt
-                if phase=="failed": return flexible.status(db,tid)
-    except Exception as e:
-        history.append({"error":type(e).__name__});flexible.save(db,tid,phase,"failed",history);raise
+                if not isinstance(changes,dict) or not changes or set(changes)-set(spec["files"]):raise ValueError("changes")
+                outputs=dict(spec["files"])
+                for name,pipeline in changes.items():outputs[name]=text_tasks.apply(text_tasks.parse(json.dumps(pipeline)),outputs[name])
+                if any(len(value.encode())>LIMIT for value in outputs.values()):raise ValueError("output bound")
+                evidence=_verify(ask("verify",{"kind":"files","goal":spec["goal"],"files":outputs}),outputs)
+                base=pathlib.Path(root)/"file-runs";base.mkdir(mode=0o700,parents=True,exist_ok=True)
+                stage=base/(".stage-"+tid+"-"+uuid.uuid4().hex);stage.mkdir(mode=0o700)
+                hashes={}
+                for name,value in outputs.items():
+                    dest=stage/name;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_text(value)
+                    hashes[name]=hashlib.sha256(value.encode()).hexdigest()
+                manifest={"files":sorted(outputs),"sha256":hashes,"goal_verified":evidence}
+                (stage/".manifest.json").write_text(json.dumps(manifest))
+                os.replace(stage,base/tid)
+                history.append({"attempt":attempt+1,"files":sorted(outputs),"sha256":hashes,"goal_verified":evidence,"committed":True})
+                flexible.save(db,tid,phase,"passed",history)
+                with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
+                return flexible.status(db,tid)
+            except (ValueError,TypeError,KeyError,json.JSONDecodeError) as exc:
+                history.append({"attempt":attempt+1,"error":str(exc)[:100]})
+                nxt="failed" if attempt else "repair";flexible.save(db,tid,phase,nxt,history);phase=nxt
+                if phase=="failed":
+                    with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
+                    return flexible.status(db,tid)
+    except Exception as exc:
+        history.append({"error":type(exc).__name__});flexible.save(db,tid,phase,"failed",history)
+        with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
+        raise
