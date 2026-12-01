@@ -8,10 +8,10 @@ ENDPOINT="http://127.0.0.1:8081/v1"
 
 def child(token):
     # All dependencies have been installed before entering the network namespace.
-    from hermes_cli.config import DEFAULT_CONFIG
     home=pathlib.Path(os.environ["HERMES_HOME"])
     if home.exists() and any(home.iterdir()):raise RuntimeError("Hermes profile is not fresh")
     home.mkdir(mode=0o700,parents=True,exist_ok=True)
+    from hermes_cli.config import DEFAULT_CONFIG
     catalog=local_cpu.verify_local_identity(token)
     cfg=hermes_local_gate.config_candidate(catalog)
     cfg["model"]["api_key"]=token
