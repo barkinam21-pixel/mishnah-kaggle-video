@@ -1,0 +1,42 @@
+name: Agent Cloud Pilot V20 - real local Qwen integration
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v19]
+    paths: ['.devcontainer/local_cpu.py','.github/workflows/agent-cloud-pilot-v20.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v20
+  cancel-in-progress: true
+jobs:
+  real-cpu-smoke:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: One real integration test, public weights and loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = barkinam21-pixel/mishnah-kaggle-video
+          root="$(mktemp -d "$RUNNER_TEMP/v20.XXXXXXXX")"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/home"
+          env -i PATH=/usr/bin:/bin HOME="$root/home" LANG=C.UTF-8 python3 - "$root" <<'PY'
+          import os,pathlib,sys
+          os.umask(0o077)
+          sys.path.insert(0,'.devcontainer')
+          import local_cpu
+          root=pathlib.Path(sys.argv[1])
+          local_cpu.ROOT=root/"model"
+          local_cpu.ROOT.mkdir(mode=0o700)
+          # Explicit CI-only integration path: no Codespaces credentials or budget assumptions.
+          # No service kept running, no API provider, no artifacts, no repeated workloads.
+          local_cpu.prepare()
+          local_cpu.smoke()
+          PY
