@@ -48,20 +48,12 @@ def fetch(url,dest,sha,size):
     finally:
         tmp.unlink(missing_ok=True)
 def model_lock():
+    # Exact immutable public metadata verified by V21's download and SHA256 check.
+    data={"repo":HF_REPO,"file":HF_FILE,"revision":"ae44f08e1392f39c0e474af10c3ff8355c8b6688","sha256":"2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e","size":2497280736}
     lock=ROOT/"model-lock.json"
-    if lock.exists():data=json.loads(lock.read_text())
+    if lock.exists():
+        if json.loads(lock.read_text())!=data:raise ValueError("Cached lock differs from V21 verified model; inspect before replacing")
     else:
-        with OPENER.open(HF_API,timeout=30) as response:
-            raw=response.read(2_000_001)
-        if len(raw)>2_000_000:raise ValueError("Metadata size")
-        meta=json.loads(raw)
-        rows=[x for x in meta["siblings"] if x["rfilename"]==HF_FILE]
-        if len(rows)!=1:raise ValueError("Exact pinned Q4_K_M filename missing or ambiguous: "+HF_FILE)
-        row=rows[0]
-        data={"repo":HF_REPO,"file":HF_FILE,"revision":meta["sha"],"sha256":row["lfs"]["sha256"],"size":row["size"]}
-    if data.get("repo")!=HF_REPO or data.get("file")!=HF_FILE:raise ValueError("Model lock must identify the exact repository and filename")
-    if not re.fullmatch("[0-9a-f]{40}",data["revision"]) or not re.fullmatch("[0-9a-f]{64}",data["sha256"]) or type(data["size"]) is not int or not 2_000_000_000<=data["size"]<=3_000_000_000:raise ValueError("Model metadata invalid")
-    if not lock.exists():
         tmp=lock.with_suffix(".tmp");tmp.write_text(json.dumps(data));os.replace(tmp,lock)
     return data
 def prepare():
@@ -81,7 +73,8 @@ def prepare():
             os.replace(stage,dest)
     print("Pinned runtime and public GGUF prepared; no inference performed.",flush=True)
 @contextmanager
-def model_session():
+def model_session(context=8192,cache="f16"):
+    if (context,cache) not in ((8192,"f16"),(65536,"q4_0")):raise ValueError("Unsupported resource profile")
     model=ROOT/"model.gguf";lockfile=ROOT/"model-lock.json";archive=ROOT/"llama.tar.gz"
     if not lockfile.is_file() or not archive.is_file() or digest(archive)!=ARCHIVE_SHA:raise RuntimeError("Prepare and verify files first")
     lock=model_lock()
@@ -96,7 +89,7 @@ def model_session():
         if len(binaries)!=1 or not binaries[0].is_file():raise RuntimeError("Server executable missing")
         exe=binaries[0]
         env={"HOME":str(base),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LD_LIBRARY_PATH":str(exe.parent),"HF_HUB_OFFLINE":"1"}
-        p=subprocess.Popen([str(exe),"-m",str(model),"--alias",local_planner.MODEL,"--host","127.0.0.1","--port",str(local_planner.PORT),"--api-key-file",str(keyfile),"--no-webui","--no-context-shift","--ctx-size","8192","--parallel","1","--threads","2","--n-gpu-layers","0"],env=env,cwd=base,stdin=subprocess.DEVNULL)
+        p=subprocess.Popen([str(exe),"-m",str(model),"--alias",local_planner.MODEL,"--host","127.0.0.1","--port",str(local_planner.PORT),"--api-key-file",str(keyfile),"--no-webui","--no-context-shift","--ctx-size",str(context),"--parallel","1","--threads","2","--n-gpu-layers","0"]+(["--flash-attn","on","--cache-type-k",cache,"--cache-type-v",cache,"--ubatch-size","128"] if cache!="f16" else []),env=env,cwd=base,stdin=subprocess.DEVNULL)
         try:
             for _ in range(90):
                 if p.poll() is not None:raise RuntimeError("Model server exited")
@@ -108,11 +101,17 @@ def model_session():
                 finally:c.close()
                 time.sleep(1)
             else:raise RuntimeError("Local model readiness timeout")
-            verify_local_identity(token)
+            catalog=verify_local_identity(token)
+            actual=catalog["data"][0].get("meta",{}).get("n_ctx")
+            if context==65536 and actual!=context:raise RuntimeError("64K served context not confirmed")
+            print("MODEL_CONTEXT",actual,"requested",context,"cache",cache,flush=True)
             if p.poll() is not None:raise RuntimeError("Model process exited before authentication")
             print("LOCAL_MODEL_AUTHENTICATED_READY",flush=True)
             yield token,p
         finally:
+            status=pathlib.Path(f"/proc/{p.pid}/status")
+            if status.is_file():
+                print("MODEL_MEMORY_CONTEXT",context," ".join(x.strip() for x in status.read_text().splitlines() if x.startswith(("VmRSS:","VmHWM:"))),flush=True)
             if p.poll() is None:
                 p.terminate()
                 try:p.wait(timeout=10)
@@ -132,9 +131,11 @@ def verify_local_identity(token):
     if denied not in (401,403):raise RuntimeError("Model endpoint does not reject wrong key")
     status,raw=get(token)
     if status!=200:raise RuntimeError("Authenticated model listing failed")
-    models=json.loads(raw).get("data")
+    catalog=json.loads(raw)
+    models=catalog.get("data")
     if not isinstance(models,list) or {m.get("id") for m in models}!={local_planner.MODEL}:
         raise RuntimeError("Unexpected model identity")
+    return catalog
 
 def start():
     with model_session() as (token,p):
@@ -159,7 +160,7 @@ def smoke():
             tid=file_tasks.submit(db,"Convert labels.txt to uppercase, and trim leading/trailing whitespace then lowercase note.txt. Preserve both file names.",{"labels.txt":"alpha Beta","note.txt":"  HELLO World  "})
             planner=local_planner.LocalPlanner(token)
             result=file_tasks.run(db,tid,planner.ask,root,"v20-live-smoke")
-            print("V21_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls,"phase_metrics":planner.metrics}),flush=True)
+            print("V22_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls,"phase_metrics":planner.metrics}),flush=True)
             if result["phase"]!="passed":raise RuntimeError("Live file task did not pass")
             expected={"labels.txt":"ALPHA BETA","note.txt":"hello world"}
             dest=root/"file-runs"/tid
@@ -167,12 +168,37 @@ def smoke():
                 if (dest/name).read_text()!=value:raise RuntimeError("Independent expected output mismatch: "+name)
             db.close();db=live_flexible.open_queue(root)
             if flexible.status(db,tid)!=result:raise RuntimeError("Task persistence mismatch")
-            print("V21_REAL_QWEN_FILE_TASK_PASS",flush=True)
+            print("V22_REAL_QWEN_FILE_TASK_PASS",flush=True)
             print("elapsed_seconds",round(time.monotonic()-begin,2),"model_calls",planner.calls,flush=True)
             status=pathlib.Path(f"/proc/{p.pid}/status")
             if status.is_file():
                 print("MODEL_MEMORY", " ".join(x.strip() for x in status.read_text().splitlines() if x.startswith(("VmRSS:","VmHWM:"))),flush=True)
         finally:db.close()
+
+def probe_64k():
+    """Only after the bounded file smoke passes. A short decode at a 64K allocated context, not a 64K retrieval benchmark."""
+    import socket,hermes_local_gate,text_tasks
+    if {name for _,name in socket.if_nameindex()}!={"lo"}:raise RuntimeError("64K probe requires loopback-only network namespace")
+    mem={row.split(":")[0]:int(row.split()[1])*1024 for row in pathlib.Path("/proc/meminfo").read_text().splitlines() if row.startswith(("MemTotal:","MemAvailable:"))}
+    available=mem["MemAvailable"]
+    cgroup=pathlib.Path("/sys/fs/cgroup/memory.max")
+    if cgroup.is_file() and cgroup.read_text().strip()!="max":
+        available=min(available,int(cgroup.read_text())-int(cgroup.with_name("memory.current").read_text()))
+    print("RAM_AVAILABLE_BYTES",available,flush=True)
+    if available<8*1024**3:
+        print("V22_64K_SKIPPED_INSUFFICIENT_RAM",flush=True)
+        return
+    with model_session(65536,"q4_0") as (token,p):
+        catalog=verify_local_identity(token)
+        if hermes_local_gate.check_catalog(catalog)!=65536:raise RuntimeError("Wrong context")
+        config=hermes_local_gate.config_candidate(catalog)
+        assert config["model"]["context_length"]==65536 and config["fallback_providers"]==[]
+        planner=local_planner.LocalPlanner(token)
+        raw=planner.ask("implement",{"kind":"files","goal":"Remove leading and trailing whitespace from the text in sample.txt.","files":{"sample.txt":"  test  "}})
+        changes=json.loads(raw)
+        if set(changes)!={"sample.txt"} or text_tasks.apply(text_tasks.parse(json.dumps(changes["sample.txt"])),"  test  ")!="test":raise RuntimeError("64K short decode failed")
+        print("V22_64K_Q4_SHORT_DECODE_PASS",json.dumps(planner.metrics),flush=True)
+        print("HERMES_LOCAL_CONFIG_PREFLIGHT_ONLY_NO_HERMES_LAUNCH",flush=True)
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("action",choices=("prepare","serve","smoke"));args=ap.parse_args()
