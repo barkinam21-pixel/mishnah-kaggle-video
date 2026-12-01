@@ -12,6 +12,25 @@ PORT=8081
 MODEL="pilot-qwen-local"
 MAX_RESPONSE=128*1024
 
+def _object(properties,required=None):
+    return {"type":"object","properties":properties,"required":list(properties) if required is None else required,"additionalProperties":False}
+
+def response_schema(phase,data):
+    """Constrain syntax without encoding the answer; deterministic checks still apply."""
+    if data.get("kind")!="files" or phase=="plan":return None
+    names=list(data["files"])
+    if not names or len(names)>8:raise ValueError("file names")
+    if phase=="verify":
+        evidence=_object({"file":{"type":"string","enum":names},"contains":{"type":"string","minLength":1,"maxLength":100}})
+        return _object({"satisfied":{"type":"boolean"},"evidence":{"type":"array","items":evidence,"maxItems":8}})
+    short={"type":"string","maxLength":80}
+    op={"anyOf":[
+        _object({"op":{"type":"string","enum":["strip","lower","upper","collapse_whitespace"]}}),
+        _object({"op":{"type":"string","enum":["prefix","suffix"]},"value":short}),
+        _object({"op":{"const":"replace"},"old":{"type":"string","minLength":1,"maxLength":80},"new":short})
+    ]}
+    return _object({name:{"type":"array","items":op,"minItems":1,"maxItems":8} for name in names},required=[])
+
 class LocalPlanner:
     def __init__(self,token,port=PORT):
         if type(token) is not str or len(token)<32 or not token.isascii() or any(c.isspace() for c in token):
@@ -25,7 +44,11 @@ class LocalPlanner:
     def ask(self,phase,data):
         if self.calls>=5:raise RuntimeError("Local call budget exhausted")
         prompt=live_flexible.build_prompt(phase,data)
-        body=json.dumps({"model":MODEL,"messages":[{"role":"system","content":"You are a bounded synthetic task planner. Do not call tools. Follow the required response format."},{"role":"user","content":prompt}],"stream":False,"temperature":0.2,"max_tokens":768},ensure_ascii=False).encode()
+        request={"model":MODEL,"messages":[{"role":"system","content":"You are a bounded synthetic task planner. Do not call tools. Follow the required response format."},{"role":"user","content":prompt}],"stream":False,"temperature":0.1,"max_tokens":768}
+        schema=response_schema(phase,data)
+        if schema is not None:
+            request["response_format"]={"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}
+        body=json.dumps(request,ensure_ascii=False).encode()
         self.calls+=1
         started=time.monotonic()
         conn=http.client.HTTPConnection(HOST,self.port,timeout=180)
