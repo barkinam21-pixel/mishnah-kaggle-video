@@ -159,7 +159,7 @@ def smoke():
             tid=file_tasks.submit(db,"Convert labels.txt to uppercase, and trim leading/trailing whitespace then lowercase note.txt. Preserve both file names.",{"labels.txt":"alpha Beta","note.txt":"  HELLO World  "})
             planner=local_planner.LocalPlanner(token)
             result=file_tasks.run(db,tid,planner.ask,root,"v20-live-smoke")
-            print("V20_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls}),flush=True)
+            print("V21_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls,"phase_metrics":planner.metrics}),flush=True)
             if result["phase"]!="passed":raise RuntimeError("Live file task did not pass")
             expected={"labels.txt":"ALPHA BETA","note.txt":"hello world"}
             dest=root/"file-runs"/tid
@@ -167,7 +167,7 @@ def smoke():
                 if (dest/name).read_text()!=value:raise RuntimeError("Independent expected output mismatch: "+name)
             db.close();db=live_flexible.open_queue(root)
             if flexible.status(db,tid)!=result:raise RuntimeError("Task persistence mismatch")
-            print("V20_REAL_QWEN_FILE_TASK_PASS",flush=True)
+            print("V21_REAL_QWEN_FILE_TASK_PASS",flush=True)
             print("elapsed_seconds",round(time.monotonic()-begin,2),"model_calls",planner.calls,flush=True)
             status=pathlib.Path(f"/proc/{p.pid}/status")
             if status.is_file():
