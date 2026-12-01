@@ -1,0 +1,48 @@
+name: Agent Cloud Pilot V21 - isolated real Qwen integration
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v20]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v21.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v21
+  cancel-in-progress: true
+jobs:
+  isolated-cpu-smoke:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verified public weights, then one loopback-only integration test
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = barkinam21-pixel/mishnah-kaggle-video
+          sudo -n unshare --net -- true
+          root="$(mktemp -d "$RUNNER_TEMP/v21.XXXXXXXX")"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/home"
+          env -i PATH=/usr/bin:/bin HOME="$root/home" LANG=C.UTF-8 python3 - "$root" <<'PY'
+          import os,pathlib,sys
+          os.umask(0o077)
+          sys.path.insert(0,'.devcontainer')
+          import local_cpu
+          root=pathlib.Path(sys.argv[1])
+          local_cpu.ROOT=root/"model"
+          local_cpu.ROOT.mkdir(mode=0o700)
+          local_cpu.prepare()
+          PY
+          sudo -n unshare --net -- /bin/bash -c 'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups /usr/bin/env -i PATH=/usr/bin:/bin HOME="$3/home" LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/python3 - "$3"' _ "$(id -u)" "$(id -g)" "$root" <<'PY'
+          import os,pathlib,sys
+          os.umask(0o077)
+          sys.path.insert(0,'.devcontainer')
+          import local_cpu
+          local_cpu.ROOT=pathlib.Path(sys.argv[1])/"model"
+          local_cpu.smoke()
+          PY
