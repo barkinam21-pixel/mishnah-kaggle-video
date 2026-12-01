@@ -11,7 +11,7 @@ ARCHIVE_URL="https://github.com/ggml-org/llama.cpp/releases/download/b12909/llam
 ARCHIVE_SHA="ccccd27421ff50287d7cccc4a6e333f519693cbe5077f2c6af333fc562b7457d"
 ARCHIVE_SIZE=23668950
 HF_REPO="bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF"
-HF_FILE="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+HF_FILE="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 HF_API="https://huggingface.co/api/models/"+HF_REPO+"?blobs=true"
 ROOT=pilot.DEFAULT_ROOT/"local-cpu-v19"
 class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
@@ -55,16 +55,22 @@ def model_lock():
             raw=response.read(2_000_001)
         if len(raw)>2_000_000:raise ValueError("Metadata size")
         meta=json.loads(raw)
-        row=next(x for x in meta["siblings"] if x["rfilename"]==HF_FILE)
-        data={"revision":meta["sha"],"sha256":row["lfs"]["sha256"],"size":row["size"]}
+        rows=[x for x in meta["siblings"] if x["rfilename"]==HF_FILE]
+        if len(rows)!=1:raise ValueError("Exact pinned Q4_K_M filename missing or ambiguous: "+HF_FILE)
+        row=rows[0]
+        data={"repo":HF_REPO,"file":HF_FILE,"revision":meta["sha"],"sha256":row["lfs"]["sha256"],"size":row["size"]}
+    if data.get("repo")!=HF_REPO or data.get("file")!=HF_FILE:raise ValueError("Model lock must identify the exact repository and filename")
     if not re.fullmatch("[0-9a-f]{40}",data["revision"]) or not re.fullmatch("[0-9a-f]{64}",data["sha256"]) or type(data["size"]) is not int or not 2_000_000_000<=data["size"]<=3_000_000_000:raise ValueError("Model metadata invalid")
     if not lock.exists():
         tmp=lock.with_suffix(".tmp");tmp.write_text(json.dumps(data));os.replace(tmp,lock)
     return data
 def prepare():
     lock=model_lock()
+    print("MODEL_LOCK_VERIFIED",json.dumps(lock,sort_keys=True),flush=True)
     fetch("https://huggingface.co/"+HF_REPO+"/resolve/"+lock["revision"]+"/"+HF_FILE,ROOT/"model.gguf",lock["sha256"],lock["size"])
+    print("MODEL_WEIGHT_SHA256_VERIFIED",flush=True)
     archive=ROOT/"llama.tar.gz";fetch(ARCHIVE_URL,archive,ARCHIVE_SHA,ARCHIVE_SIZE)
+    print("LLAMA_RUNTIME_SHA256_VERIFIED",flush=True)
     dest=ROOT/"llama"
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=ROOT) as d:
@@ -78,7 +84,7 @@ def prepare():
 def model_session():
     model=ROOT/"model.gguf";lockfile=ROOT/"model-lock.json";archive=ROOT/"llama.tar.gz"
     if not lockfile.is_file() or not archive.is_file() or digest(archive)!=ARCHIVE_SHA:raise RuntimeError("Prepare and verify files first")
-    lock=json.loads(lockfile.read_text())
+    lock=model_lock()
     if not model.is_file() or model.stat().st_size!=lock["size"] or digest(model)!=lock["sha256"]:raise RuntimeError("Model hash failed")
     # No external provider API or credentials are available to this subprocess.
     with tempfile.TemporaryDirectory(dir=ROOT) as d:
@@ -142,6 +148,10 @@ def smoke():
     """Real Qwen inference through the production adapter, with independent output checks."""
     import file_tasks,live_flexible,flexible
     begin=time.monotonic()
+    if os.environ.get("PILOT_OFFLINE_REQUIRED")=="1":
+        import socket
+        if {name for _,name in socket.if_nameindex()}!={"lo"}:raise RuntimeError("Expected loopback-only network namespace")
+        print("LOOPBACK_ONLY_NETWORK_NAMESPACE",flush=True)
     with model_session() as (token,p), tempfile.TemporaryDirectory(prefix="synthetic-smoke-",dir=ROOT) as d:
         root=pathlib.Path(d)
         db=live_flexible.open_queue(root)
@@ -149,7 +159,7 @@ def smoke():
             tid=file_tasks.submit(db,"Convert labels.txt to uppercase, and trim leading/trailing whitespace then lowercase note.txt. Preserve both file names.",{"labels.txt":"alpha Beta","note.txt":"  HELLO World  "})
             planner=local_planner.LocalPlanner(token)
             result=file_tasks.run(db,tid,planner.ask,root,"v20-live-smoke")
-            print("V20_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls}),flush=True)
+            print("V21_LIVE_RESULT",json.dumps({"phase":result["phase"],"history":result["history"],"model_calls":planner.calls,"phase_metrics":planner.metrics}),flush=True)
             if result["phase"]!="passed":raise RuntimeError("Live file task did not pass")
             expected={"labels.txt":"ALPHA BETA","note.txt":"hello world"}
             dest=root/"file-runs"/tid
@@ -157,7 +167,7 @@ def smoke():
                 if (dest/name).read_text()!=value:raise RuntimeError("Independent expected output mismatch: "+name)
             db.close();db=live_flexible.open_queue(root)
             if flexible.status(db,tid)!=result:raise RuntimeError("Task persistence mismatch")
-            print("V20_REAL_QWEN_FILE_TASK_PASS",flush=True)
+            print("V21_REAL_QWEN_FILE_TASK_PASS",flush=True)
             print("elapsed_seconds",round(time.monotonic()-begin,2),"model_calls",planner.calls,flush=True)
             status=pathlib.Path(f"/proc/{p.pid}/status")
             if status.is_file():

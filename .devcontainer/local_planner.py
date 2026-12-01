@@ -4,6 +4,7 @@ No provider credentials, redirects, environment proxy or remote fallback.
 """
 import http.client
 import json
+import time
 import live_flexible
 
 HOST="127.0.0.1"
@@ -19,12 +20,14 @@ class LocalPlanner:
         self.token=token
         self.port=port
         self.calls=0
+        self.metrics=[]
 
     def ask(self,phase,data):
         if self.calls>=5:raise RuntimeError("Local call budget exhausted")
         prompt=live_flexible.build_prompt(phase,data)
         body=json.dumps({"model":MODEL,"messages":[{"role":"system","content":"You are a bounded synthetic task planner. Do not call tools. Follow the required response format."},{"role":"user","content":prompt}],"stream":False,"temperature":0.2,"max_tokens":768},ensure_ascii=False).encode()
         self.calls+=1
+        started=time.monotonic()
         conn=http.client.HTTPConnection(HOST,self.port,timeout=180)
         try:
             conn.request("POST","/v1/chat/completions",body,{"Content-Type":"application/json","Authorization":"Bearer "+self.token})
@@ -40,6 +43,9 @@ class LocalPlanner:
             if choice.get("finish_reason")!="stop" or msg.get("tool_calls"):raise ValueError("incomplete or tool response")
             result=msg.get("content")
             if not isinstance(result,str) or not 0<len(result.strip())<=800:raise ValueError("response bound")
+            usage=data.get('usage',{})
+            timings=data.get('timings',{})
+            self.metrics.append({'phase':phase,'seconds':round(time.monotonic()-started,3),**{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens') if type(usage.get(k)) is int},**{k:timings[k] for k in ('predicted_per_second','prompt_per_second') if type(timings.get(k)) in (int,float)}})
             return result.strip()
         finally:
             conn.close()
