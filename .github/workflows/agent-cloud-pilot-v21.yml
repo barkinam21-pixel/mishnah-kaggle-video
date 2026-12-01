@@ -24,6 +24,7 @@ jobs:
           umask 077
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REPOSITORY" = barkinam21-pixel/mishnah-kaggle-video
+          python3 .devcontainer/hermes_local_gate.py
           sudo -n unshare --net -- true
           root="$(mktemp -d "$RUNNER_TEMP/v21.XXXXXXXX")"
           trap 'rm -rf "$root"' EXIT
