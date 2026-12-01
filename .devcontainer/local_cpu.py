@@ -1,5 +1,5 @@
 """Prepare and run a local model in the EXISTING Codespace, never on user PC."""
-import argparse, hashlib, json, os, pathlib, re, secrets, shutil, signal, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, fcntl, hashlib, json, os, pathlib, re, secrets, shutil, signal, subprocess, sys, tarfile, tempfile, time, urllib.request
 import http.client
 import pilot
 import local_planner
@@ -111,5 +111,8 @@ if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("action",choices=("prepare","serve"));args=ap.parse_args()
     gates()
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
-    if args.action=="prepare":prepare()
-    else:start()
+    with (pilot.DEFAULT_ROOT/"server-v19.lock").open("a") as exclusive:
+        try:fcntl.flock(exclusive,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise SystemExit("Another V19 session is active")
+        if args.action=="prepare":prepare()
+        else:start()
