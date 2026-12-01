@@ -1,0 +1,22 @@
+name: Agent Cloud Pilot V19 - local backend
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v18]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v19.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v19
+  cancel-in-progress: true
+jobs:
+  loopback-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate local adapter against bounded file tasks
+        run: |
+          python3 -m py_compile .devcontainer/local_cpu.py .devcontainer/local_planner.py .devcontainer/live_flexible.py .devcontainer/flex_dashboard.py
+          python3 .devcontainer/test_local_v19.py

@@ -9,7 +9,8 @@ class Server(dashboard.Dashboard):
         self.csrf=secrets.token_urlsafe(32);self.nonce=secrets.token_urlsafe(24)
         self.owner=uuid.uuid4().hex
         self.worker=threading.Lock()
-        self.planner_factory=planner_factory or (lambda:live_flexible.FreePlanner(root,root/"runtime/node_modules/.bin/opencode",synthetic_confirmed=True))
+        if planner_factory is None:raise RuntimeError("Explicit approved planner required; external fallback disabled")
+        self.planner_factory=planner_factory
         db=live_flexible.open_queue(root)
         try:file_tasks.recover(db,root,self.owner)
         finally:db.close()
@@ -24,7 +25,7 @@ class Handler(dashboard.Handler):
         finally:db.close()
         entries="".join("<article><b>"+html.escape(t["phase"])+"</b><p>"+html.escape(t["spec"]["goal"])+"</p><pre>"+html.escape(json.dumps(t["history"],ensure_ascii=False,indent=2))+"</pre></article>" for t in tasks)
         csrf=html.escape(self.server.csrf);nonce=html.escape(self.server.nonce)
-        self.reply(200,f'''<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Cloud Pilot</title><style>body{{font:18px system-ui;max-width:640px;margin:auto;padding:20px;background:#161b22;color:#e6edf3}}textarea,button{{display:block;width:100%;box-sizing:border-box;padding:14px;font:inherit;margin:12px 0}}article{{border:1px solid #65758b;border-radius:12px;padding:12px;margin:12px 0}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}}</style><h1>משימות ניסוי</h1><p>נתונים מלאכותיים בלבד. שינוי קבצים נעשה תחת תיקיית המשימה ובפעולות טקסט מוגבלות. המידע נשלח למודל חיצוני.</p><form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>סוג משימה<select name="kind"><option value="integer">חישוב</option><option value="text">טקסט</option><option value="files">קבצים מלאכותיים</option></select></label><label>מטרה<textarea name="goal" maxlength="500" required></textarea></label><label>דוגמאות קלט ופלט JSON או קבצים JSON<textarea dir="ltr" name="cases" maxlength="4000" required placeholder='[["hello","HELLO"], ["world","WORLD"]]'></textarea></label><label><input type="checkbox" name="synthetic" value="yes" required> הנתונים מלאכותיים</label><button>צור והפעל</button></form><a href="/">רענן</a><h2>התקדמות</h2>{entries}</html>''')
+        self.reply(200,f'''<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Cloud Pilot</title><style>body{{font:18px system-ui;max-width:640px;margin:auto;padding:20px;background:#161b22;color:#e6edf3}}textarea,button{{display:block;width:100%;box-sizing:border-box;padding:14px;font:inherit;margin:12px 0}}article{{border:1px solid #65758b;border-radius:12px;padding:12px;margin:12px 0}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}}</style><h1>משימות ניסוי</h1><p>נתונים מלאכותיים בלבד. שינוי קבצים נעשה תחת תיקיית המשימה ובפעולות טקסט מוגבלות. בגרסת V19 המודל פועל בתוך סביבת הענן. אין להזין מידע פרטי.</p><form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>סוג משימה<select name="kind"><option value="integer">חישוב</option><option value="text">טקסט</option><option value="files">קבצים מלאכותיים</option></select></label><label>מטרה<textarea name="goal" maxlength="500" required></textarea></label><label>דוגמאות קלט ופלט JSON או קבצים JSON<textarea dir="ltr" name="cases" maxlength="4000" required placeholder='[["hello","HELLO"], ["world","WORLD"]]'></textarea></label><label><input type="checkbox" name="synthetic" value="yes" required> הנתונים מלאכותיים</label><button>צור והפעל</button></form><a href="/">רענן</a><h2>התקדמות</h2>{entries}</html>''')
     def do_POST(self):
         if not self.host_ok() or self.path!="/":return self.reply(403)
         try:
@@ -70,9 +71,4 @@ class Handler(dashboard.Handler):
             self.server.worker.release()
 
 if __name__=="__main__":
-    os.umask(0o077)
-    if os.environ.get("CODESPACES")!="true" or os.getuid()==0 or os.environ.get("PILOT_PRIVATE_PORT_CONFIRMED")!="1":raise SystemExit("Private Codespaces confirmation required")
-    host=f'{os.environ["CODESPACE_NAME"]}-8765.{os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]}'
-    s=Server(("127.0.0.1",8765),pilot.DEFAULT_ROOT,(host,"127.0.0.1:8765","localhost:8765"))
-    print("Private flexible dashboard: https://"+host,flush=True)
-    s.serve_forever()
+    raise SystemExit("Use local_cpu.py serve with the existing zero-budget private Codespace.")
