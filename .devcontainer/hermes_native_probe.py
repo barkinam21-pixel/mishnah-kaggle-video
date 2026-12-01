@@ -9,8 +9,9 @@ ENDPOINT="http://127.0.0.1:8081/v1"
 def child(token):
     # All dependencies have been installed before entering the network namespace.
     home=pathlib.Path(os.environ["HERMES_HOME"])
-    if home.exists() and any(home.iterdir()):raise RuntimeError("Hermes profile is not fresh")
-    home.mkdir(mode=0o700,parents=True,exist_ok=True)
+    # Bootstrap may create runtime metadata. The parent exclusively created this profile.
+    if not home.is_dir() or not (home/"pilot-fresh-profile").is_file():raise RuntimeError("Hermes profile is not isolated")
+    if (home/".env").is_file() and (home/".env").read_text().strip():raise RuntimeError("Unexpected profile credentials")
     from hermes_cli.config import DEFAULT_CONFIG
     catalog=local_cpu.verify_local_identity(token)
     cfg=hermes_local_gate.config_candidate(catalog)
@@ -45,17 +46,22 @@ def child(token):
     got={name:text_tasks.apply(text_tasks.parse(json.dumps(changes[name])),value) for name,value in spec["files"].items()}
     if got!={"status.txt":"ready!","note.txt":"MIXED CASE"}:
         raise RuntimeError("Hermes native response did not meet independent expected content")
-    print("V23_HERMES_NATIVE_LOCAL_QWEN_PASS",json.dumps({"outputs":got,"seconds":round(time.monotonic()-begin,2)}),flush=True)
+    print("V24_HERMES_NATIVE_LOCAL_QWEN_PASS",json.dumps({"outputs":got,"seconds":round(time.monotonic()-begin,2)}),flush=True)
 
 def main():
     if os.getuid()==0 or {name for _,name in socket.if_nameindex()}!={"lo"}:raise RuntimeError("Non-root loopback-only namespace required")
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("CI offline gate missing")
     root=pathlib.Path(sys.argv[1]).resolve()
-    source=root/"hermes-source"
+    install_home=root/"install-home"/".hermes"
+    source=install_home/"hermes-agent"
     local_cpu.ROOT=root/"model"
     if subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()!=PIN:raise RuntimeError("Hermes revision mismatch")
-    exe=source/".hermes/bin/python"
-    if not exe.is_file():raise RuntimeError("Hermes Python missing")
+    launcher=source/".hermes/bin/hermes"
+    if not launcher.is_file() or not os.access(launcher,os.X_OK):raise RuntimeError("Published Hermes launcher missing")
+    print("HERMES_OFFLINE_LAUNCHER_FOUND",flush=True)
+    shim=source/"pilot_v24_entry.py"
+    if shim.exists():raise RuntimeError("Unexpected entry module collision")
+    shim.write_text("import pathlib, runpy, sys\nprobe=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(probe.parent))\nsys.argv=[str(probe),'--child',sys.argv[2]]\nrunpy.run_path(str(probe),run_name='__main__')\n")
     # No Hermes or model execution in the network-enabled install step.
     print("HERMES_PIN_VERIFIED",PIN,flush=True)
     sys.path.insert(0,str(source))
@@ -64,9 +70,17 @@ def main():
             base=pathlib.Path(d)
             home=base/"home";home.mkdir(mode=0o700)
             work=base/"work";work.mkdir(mode=0o700)
-            env={"HOME":str(home),"HERMES_HOME":str(home/".hermes"),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","HF_HUB_OFFLINE":"1"}
+            profile=install_home/"profiles"/base.name
+            profile.mkdir(mode=0o700,parents=True,exist_ok=False)
+            (profile/"pilot-fresh-profile").touch(mode=0o600)
+            cfg={"model":{"provider":"custom","default":local_planner.MODEL,"base_url":ENDPOINT,"context_length":65536},"fallback_providers":[],"mcp_servers":{},"memory":{"enabled":False}}
+            (profile/"config.yaml").write_text(json.dumps(cfg))
+            env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","HF_HUB_OFFLINE":"1"}
+            runtime=json.loads(subprocess.check_output([str(launcher),"--print-runtime-command"],env=env,cwd=work,text=True,timeout=30))
+            if not isinstance(runtime,list) or not runtime or not pathlib.Path(runtime[0]).resolve().is_relative_to(install_home.resolve()):raise RuntimeError("Unexpected PM interpreter ownership")
+            print("HERMES_PM_RUNTIME_VERIFIED",subprocess.check_output([runtime[0],"--version"],env=env,text=True,timeout=10).strip(),flush=True)
             # Use stdin for the ephemeral local key (not argv, logs or Git).
-            subprocess.run([str(exe),str(pathlib.Path(__file__).resolve()),"--child",str(source)],input=token,text=True,env=env,cwd=work,check=True,timeout=420)
+            subprocess.run([str(launcher),"--run-module","pilot_v24_entry",str(pathlib.Path(__file__).resolve()),str(source)],input=token,text=True,env=env,cwd=work,check=True,timeout=420)
 
 if __name__=="__main__":
     os.umask(0o077)
