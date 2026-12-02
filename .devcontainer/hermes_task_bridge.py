@@ -49,13 +49,15 @@ class HermesPlanner:
     def ask(self, phase, data):
         if self.calls>=5:raise RuntimeError("Hermes inference call limit")
         if data.get("kind") not in ("files","coding"):raise ValueError("Only bounded file tasks")
+        generating=coding_tasks.coding_generation(phase,data)
+        cap=coding_tasks.CODING_TOKENS if generating else coding_tasks.STANDARD_TOKENS
         prompt=live_flexible.build_prompt(phase,data)
         schema=local_planner.response_schema(phase,data)
         overrides={} if schema is None else {"response_format":{"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}}
         agent=self.agent_class(base_url=ENDPOINT,api_key=self.token,provider="lmstudio",api_mode="chat_completions",model=local_planner.MODEL,
-            max_iterations=2,enabled_toolsets=[],skip_context_files=True,load_soul_identity=False,skip_memory=True,
+            max_iterations=1 if generating else 2,enabled_toolsets=[],skip_context_files=True,load_soul_identity=False,skip_memory=True,
             skip_background_review=True,quiet_mode=True,save_trajectories=False,checkpoints_enabled=False,
-            fallback_model={},max_tokens=512,run_budget_seconds=180,request_overrides=overrides)
+            fallback_model={},max_tokens=cap,run_budget_seconds=180,request_overrides=overrides)
         if agent.base_url.rstrip("/")!=ENDPOINT or agent.model!=local_planner.MODEL or agent.tools or agent.valid_tool_names or agent._fallback_chain:
             raise RuntimeError("Hermes route, tool or fallback isolation failed")
         self.calls+=1
@@ -63,8 +65,20 @@ class HermesPlanner:
         print("V25_NATIVE_PHASE_BEGIN",phase,flush=True)
         result=agent.run_conversation(prompt)
         raw=result.get("final_response")
-        limit=coding_tasks.MAX_REPLY if data["kind"]=="coding" and phase in ("implement","repair") else 800
+        tokens=getattr(agent,"session_completion_tokens",None)
+        complete=result.get("completed") is not False and not result.get("partial") and not result.get("failed")
+        status="complete" if complete else "incomplete"
+        exit_reason=result.get("turn_exit_reason")
+        finish={"text_response(finish_reason=stop)":"stop","text_response(finish_reason=length)":"length"}.get(
+            exit_reason if isinstance(exit_reason,str) else None, "unreported")
+        metric={"phase":phase,"finish_reason":finish,"seconds":round(time.monotonic()-start,2),"token_cap":cap,
+                "completion_tokens":tokens if type(tokens) is int else None,"status":status}
+        self.metrics.append(metric)
+        if data["kind"]=="coding":
+            print("V29_CODING_GENERATION",json.dumps(metric),flush=True)
+            if not complete or finish=="length" or (type(tokens) is int and tokens>cap):
+                raise ValueError("Hermes incomplete or over-budget generation")
+        limit=coding_tasks.MAX_REPLY if generating else 800
         if not isinstance(raw,str) or not 1<=len(raw.strip())<=limit:raise ValueError("Hermes response bound")
-        self.metrics.append({"phase":phase,"seconds":round(time.monotonic()-start,2)})
         print("V25_NATIVE_PHASE_COMPLETE",phase,flush=True)
         return raw.strip()

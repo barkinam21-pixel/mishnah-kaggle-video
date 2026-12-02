@@ -14,11 +14,14 @@ def installed(root):
     if subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()!=PIN:raise RuntimeError("Hermes pin mismatch")
     return source,launcher
 
-def offline(root,model,queue,limit,seconds):
+def offline(root,model,queue,limit,seconds,wasi_root=None):
     guard=os.environ.get("PILOT_LOOPBACK_GUARD_REQUIRED")=="1"
     hermes_local_gate.require_network_gate(allow_guard=guard)
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
+    if wasi_root is not None:
+        os.environ[coding_tasks.WASI_ROOT]=wasi_root
     coding_tasks.preflight()
+    print("V29_CODING_BACKEND","wasi" if coding_tasks.WASI_ROOT in os.environ else "bubblewrap",flush=True)
     source,launcher=installed(root)
     local_cpu.ROOT=model
     install_home=source.parent
@@ -31,6 +34,8 @@ def offline(root,model,queue,limit,seconds):
         shim=source/(module+".py")
         shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
         env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","PILOT_BOUNDED_CONTEXT":"8192","HF_HUB_OFFLINE":"1","PILOT_QUEUE":str(queue),"PILOT_LIMIT":str(limit),"PILOT_SECONDS":str(seconds)}
+        if wasi_root is not None:
+            env[coding_tasks.WASI_ROOT]=wasi_root
         if guard:
             env["LD_PRELOAD"]=os.environ["LD_PRELOAD"]
             env["PILOT_LOOPBACK_GUARD_REQUIRED"]="1"
@@ -42,10 +47,11 @@ def offline(root,model,queue,limit,seconds):
 
 def isolated_command(root,model,queue,limit,seconds):
     if os.getuid()==0:raise RuntimeError("Non-root launcher required")
-    base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds)]
+    wasi_args=[os.environ[coding_tasks.WASI_ROOT]] if coding_tasks.WASI_ROOT in os.environ else []
+    base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds),*wasi_args]
     probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
     if probe.returncode==0:
-        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
+        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8" "${@:9}"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds),*wasi_args]
     guard=INSTALL/"loopback_guard.so"
     if not guard.is_file():raise RuntimeError("Loopback guard is not prepared")
     return ["setpriv","--no-new-privs","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_LOOPBACK_GUARD_REQUIRED=1","LD_PRELOAD="+str(guard),*base]
@@ -95,7 +101,7 @@ if __name__=="__main__":
         result=mobile_queue.run_worker(pathlib.Path(os.environ["PILOT_QUEUE"]),lambda:HermesPlanner(token),int(os.environ["PILOT_LIMIT"]),int(os.environ["PILOT_SECONDS"]),coding_executor=coding_tasks.execute)
         if any(phase!="passed" for _,phase in result):raise RuntimeError("Worker task failed")
     elif mode=="offline":
-        offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:5]),int(sys.argv[5]),int(sys.argv[6]))
+        offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:5]),int(sys.argv[5]),int(sys.argv[6]),*(sys.argv[7:8]))
     elif mode=="smoke":
         from test_v27_mobile import exercise
         root=pathlib.Path(sys.argv[2]).resolve() if len(sys.argv)>2 else pilot.DEFAULT_ROOT/"v29-smoke"

@@ -1,5 +1,7 @@
 # V29 execution boundary alternative — WASI candidate (not approved for execution)
 
+Implementation and verification results are recorded separately. [V29 WASI result](V29-WASI-RESULT.md)
+
 ## Decision and evidence
 Keep the existing Hermes/Qwen installations, authenticated local model, private dashboard, SQLite queue, task ID and history. The live report at 3f077b157f08fcba642fedbaa459eba40d60df3e demonstrates that installing Bubblewrap alone cannot resolve the namespace denial. Do not change outer container security or run generated code natively.
 

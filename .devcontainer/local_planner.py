@@ -5,6 +5,7 @@ No provider credentials, redirects, environment proxy or remote fallback.
 import http.client
 import json
 import time
+import coding_tasks
 import live_flexible
 
 HOST="127.0.0.1"
@@ -20,8 +21,8 @@ def response_schema(phase,data):
     if data.get("kind") not in ("files","coding") or phase=="plan":return None
     if data["kind"]=="coding" and phase!="verify":
         path={"type":"string","minLength":1,"maxLength":96}
-        edit=_object({"path":path,"content":{"type":"string"}})
-        return _object({"edits":{"type":"array","items":edit,"maxItems":8},
+        edits={"type":"object","additionalProperties":{"type":"string"}}
+        return _object({"edits":edits,
                         "steps":{"type":"array","items":path,"maxItems":2},
                         "outputs":{"type":"array","items":path,"minItems":1,"maxItems":8}})
     names=list(data["files"])
@@ -38,10 +39,13 @@ def response_schema(phase,data):
     return _object({name:{"type":"array","items":op,"minItems":1,"maxItems":8} for name in names},required=[])
 
 class LocalPlanner:
-    def __init__(self,token,port=PORT):
+    def __init__(self,token,port=PORT,*,coding_tokens=coding_tasks.CODING_TOKENS):
         if type(token) is not str or len(token)<32 or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("Local server token required")
         if type(port) is not int or not 1<=port<=65535:raise ValueError("port")
+        if coding_tokens not in (coding_tasks.STANDARD_TOKENS,coding_tasks.CODING_TOKENS):
+            raise ValueError("Unsupported coding token cap")
+        self.coding_tokens=coding_tokens
         self.token=token
         self.port=port
         self.calls=0
@@ -50,7 +54,9 @@ class LocalPlanner:
     def ask(self,phase,data):
         if self.calls>=5:raise RuntimeError("Local call budget exhausted")
         prompt=live_flexible.build_prompt(phase,data)
-        request={"model":MODEL,"messages":[{"role":"system","content":"You are a bounded synthetic task planner. Do not call tools. Follow the required response format."},{"role":"user","content":prompt}],"stream":False,"temperature":0.1,"max_tokens":768}
+        generating=coding_tasks.coding_generation(phase,data)
+        cap=self.coding_tokens if generating else (coding_tasks.STANDARD_TOKENS if data.get("kind")=="coding" else 768)
+        request={"model":MODEL,"messages":[{"role":"system","content":"You are a bounded synthetic task planner. Do not call tools. Follow the required response format."},{"role":"user","content":prompt}],"stream":False,"temperature":0.1,"max_tokens":cap}
         schema=response_schema(phase,data)
         if schema is not None:
             request["response_format"]={"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}
@@ -69,12 +75,16 @@ class LocalPlanner:
             choices=data.get("choices")
             if not isinstance(choices,list) or len(choices)!=1:raise ValueError("choices")
             choice=choices[0];msg=choice.get("message",{})
-            if choice.get("finish_reason")!="stop" or msg.get("tool_calls"):raise ValueError("incomplete or tool response")
-            result=msg.get("content")
-            if not isinstance(result,str) or not 0<len(result.strip())<=800:raise ValueError("response bound")
+            finish=choice.get("finish_reason")
             usage=data.get('usage',{})
             timings=data.get('timings',{})
-            self.metrics.append({'phase':phase,'seconds':round(time.monotonic()-started,3),**{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens') if type(usage.get(k)) is int},**{k:timings[k] for k in ('predicted_per_second','prompt_per_second') if type(timings.get(k)) in (int,float)}})
+            self.metrics.append({'phase':phase,'finish_reason':finish,'token_cap':cap,'seconds':round(time.monotonic()-started,3),**{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens') if type(usage.get(k)) is int},**{k:timings[k] for k in ('predicted_per_second','prompt_per_second') if type(timings.get(k)) in (int,float)}})
+            if finish!="stop" or msg.get("tool_calls"):
+                reason="length" if finish=="length" else "unexpected response"
+                raise ValueError("Local generation incomplete: "+reason)
+            result=msg.get("content")
+            limit=coding_tasks.MAX_REPLY if generating else 800
+            if not isinstance(result,str) or not 0<len(result.strip())<=limit:raise ValueError("response bound")
             return result.strip()
         finally:
             conn.close()
