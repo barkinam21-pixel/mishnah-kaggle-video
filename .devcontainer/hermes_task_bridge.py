@@ -29,6 +29,9 @@ class HermesPlanner:
         from run_agent import AIAgent
         catalog=local_cpu.verify_local_identity(token)
         cfg=hermes_local_gate.config_candidate(catalog,expected_context=expected_context,allow_guard=allow_guard)
+        # Match Hermes' documented local explicit-context route so its own
+        # minimum-context gate sees the verified 8192 value from this profile.
+        cfg["model"]["provider"]="lmstudio"
         print("V29_VERIFIED_CONTEXT",cfg["model"]["context_length"],flush=True)
         cfg["model"]["api_key"]=token
         cfg["model"].pop("key_env",None)
