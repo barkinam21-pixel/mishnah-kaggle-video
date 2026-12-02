@@ -111,6 +111,6 @@ def run(db,tid,ask,root,owner):
                     with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
                     return flexible.status(db,tid)
     except Exception as exc:
-        history.append({"error":type(exc).__name__});flexible.save(db,tid,phase,"failed",history)
+        history.append({"error":type(exc).__name__,"detail":str(exc)[:500]});flexible.save(db,tid,phase,"failed",history)
         with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
         raise
