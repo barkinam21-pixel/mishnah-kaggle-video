@@ -50,7 +50,7 @@ class HermesPlanner:
         prompt=live_flexible.build_prompt(phase,data)
         schema=local_planner.response_schema(phase,data)
         overrides={} if schema is None else {"response_format":{"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}}
-        agent=self.agent_class(base_url=ENDPOINT,api_key=self.token,provider="custom",api_mode="chat_completions",model=local_planner.MODEL,
+        agent=self.agent_class(base_url=ENDPOINT,api_key=self.token,provider="lmstudio",api_mode="chat_completions",model=local_planner.MODEL,
             max_iterations=2,enabled_toolsets=[],skip_context_files=True,load_soul_identity=False,skip_memory=True,
             skip_background_review=True,quiet_mode=True,save_trajectories=False,checkpoints_enabled=False,
             fallback_model={},max_tokens=512,run_budget_seconds=180,request_overrides=overrides)
