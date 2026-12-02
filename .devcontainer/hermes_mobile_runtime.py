@@ -1,5 +1,5 @@
 """Use the same pinned Hermes runtime with an independent loopback-only worker."""
-import json,os,pathlib,shutil,socket,subprocess,sys,tempfile,threading,uuid
+import json,os,pathlib,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
 import local_cpu,pilot,mobile_queue
 
 PIN="1c995639c17da957365945abb9967d30c7cc0cca"
@@ -82,7 +82,13 @@ def serve():
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
     print("Private dashboard: https://"+host,flush=True)
     try:
-        subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,5,600),check=True,timeout=920)
+        while True:
+            try:
+                result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,5,600),check=False,timeout=920)
+                print("V29_WORKER_EXIT",result.returncode,flush=True)
+            except subprocess.TimeoutExpired:
+                print("V29_WORKER_TIMEOUT_RESTART",flush=True)
+            time.sleep(2)
     finally:server.shutdown();server.server_close();t.join(timeout=5)
 
 if __name__=="__main__":
@@ -98,8 +104,9 @@ if __name__=="__main__":
         offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:5]),int(sys.argv[5]),int(sys.argv[6]))
     elif mode=="smoke":
         from test_v27_mobile import exercise
-        root=pathlib.Path(sys.argv[2]).resolve()
-        exercise(root/"queue",lambda queue:subprocess.run(isolated_command(root,root/"model",queue,1,420),check=True,timeout=650))
+        root=pathlib.Path(sys.argv[2]).resolve() if len(sys.argv)>2 else pilot.DEFAULT_ROOT/"v29-smoke"
+        root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        exercise(root/"queue",lambda queue:subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,queue,1,420),check=True,timeout=650))
         print("V27_NATIVE_HERMES_MOBILE_HTTP_PASS",flush=True)
     elif mode=="prepare":prepare()
     elif mode=="serve":serve()
