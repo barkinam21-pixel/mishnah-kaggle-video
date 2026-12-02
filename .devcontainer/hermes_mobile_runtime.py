@@ -46,7 +46,7 @@ def isolated_command(root,model,queue,limit,seconds):
     base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds)]
     probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
     if probe.returncode==0:
-        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 "$3" "$4" "$5" "$6" "$7" "$8" "$9" "$10"','_',str(os.getuid()),str(os.getgid()),*base]
+        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
     guard=HERE.with_name("seccomp_no_network.py")
     return ["setpriv","--no-new-privs","/usr/bin/python3",str(guard),"/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_SECCOMP_REQUIRED=1",*base]
 
