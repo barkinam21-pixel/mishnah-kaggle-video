@@ -74,6 +74,7 @@ def run(db,tid,ask,root,owner):
         if type(plan) is not str or not 1<=len(plan)<=800:raise ValueError("plan")
         history.append({"plan":plan});flexible.save(db,tid,phase,"planned",history);phase="planned"
         for attempt in range(2):
+            raw=None;outputs=None
             try:
                 raw=ask("implement" if attempt==0 else "repair",{**spec,"history":history})
                 changes=json.loads(raw)
@@ -96,7 +97,15 @@ def run(db,tid,ask,root,owner):
                 with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
                 return flexible.status(db,tid)
             except (ValueError,TypeError,KeyError,json.JSONDecodeError) as exc:
-                history.append({"attempt":attempt+1,"error":str(exc)[:100]})
+                # Give the next model attempt the failed candidate and what actually
+                # happened, not just a generic error. Bound persisted feedback.
+                failure={"attempt":attempt+1,"error":str(exc)[:500]}
+                if isinstance(raw,str):failure["candidate"]=raw[:800]
+                if outputs is not None:
+                    failure["observed_outputs"]={name:value[:160] for name,value in outputs.items()}
+                    if any(len(value)>160 for value in outputs.values()):
+                        failure["observed_outputs_truncated"]=True
+                history.append(failure)
                 nxt="failed" if attempt else "repair";flexible.save(db,tid,phase,nxt,history);phase=nxt
                 if phase=="failed":
                     with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))

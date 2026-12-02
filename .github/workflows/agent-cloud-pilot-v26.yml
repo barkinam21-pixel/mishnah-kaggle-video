@@ -1,0 +1,65 @@
+name: Agent Cloud Pilot V26 - native offline Hermes Qwen
+on:
+  pull_request:
+    branches: [agent-cloud-pilot-v25]
+    paths: ['.devcontainer/**','.github/workflows/agent-cloud-pilot-v26.yml']
+permissions:
+  contents: read
+concurrency:
+  group: agent-cloud-pilot-v26
+  cancel-in-progress: true
+jobs:
+  native-hermes:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare pinned public dependencies, then run one native offline durable queue test
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Verify the exact previous implementation fails for the missing-feedback reason.
+          old="$(mktemp -d "$RUNNER_TEMP/v26-base.XXXXXXXX")"
+          trap 'rm -rf "$old"' EXIT
+          git fetch --no-tags --depth=1 origin d6d096a9c72dc2518f850185f19e958840644f6d
+          git show d6d096a9c72dc2518f850185f19e958840644f6d:.devcontainer/file_tasks.py > "$old/file_tasks.py"
+          rc=0
+          python3 .devcontainer/test_v26_repair.py "$old/file_tasks.py" > "$old/red.log" 2>&1 || rc=$?
+          cat "$old/red.log"
+          test "$rc" = 17
+          grep -F "V26_EXPECTED_BASE_RED" "$old/red.log"
+          rm -rf "$old"
+          trap - EXIT
+          python3 -m py_compile .devcontainer/hermes_task_bridge.py .devcontainer/hermes_queue_probe.py .devcontainer/file_tasks.py .devcontainer/live_flexible.py
+          python3 .devcontainer/test_v26_repair.py
+          python3 .devcontainer/test_v17.py
+          python3 .devcontainer/test_v18.py
+          python3 .devcontainer/test_local_v19.py
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = barkinam21-pixel/mishnah-kaggle-video
+          sudo -n unshare --net -- true
+          root="$(mktemp -d "$RUNNER_TEMP/v26.XXXXXXXX")"
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/install-home/.hermes"
+          env -i PATH=/usr/bin:/bin HOME="$root/install-home" LANG=C.UTF-8 python3 - "$root" <<'PY'
+          import os,pathlib,sys
+          os.umask(0o077)
+          sys.path.insert(0,'.devcontainer')
+          import local_cpu
+          local_cpu.ROOT=pathlib.Path(sys.argv[1])/"model"
+          local_cpu.ROOT.mkdir(mode=0o700)
+          local_cpu.prepare()
+          PY
+          pin=1c995639c17da957365945abb9967d30c7cc0cca
+          curl -fsSL --max-time 45 "https://raw.githubusercontent.com/nousresearch/hermes-agent/$pin/scripts/install.sh" -o "$root/install.sh"
+          env -i PATH="$PATH" HOME="$root/install-home" LANG=C.UTF-8 CI=1 GIT_TERMINAL_PROMPT=0 HERMES_HOME="$root/install-home/.hermes" timeout 650 bash "$root/install.sh" --commit "$pin" --dir "$root/install-home/.hermes/hermes-agent" --hermes-home "$root/install-home/.hermes" --non-interactive --skip-browser --skip-computer-use
+          echo HERMES_INSTALL_COMMAND_RETURNED_ZERO
+          test "$(git -C "$root/install-home/.hermes/hermes-agent" rev-parse HEAD)" = "$pin"
+          echo HERMES_INSTALL_PIN_CONFIRMED
+          test -x "$root/install-home/.hermes/hermes-agent/.hermes/bin/hermes"
+          echo HERMES_PUBLISHED_LAUNCHER_CONFIRMED
+          sudo -n unshare --net -- /bin/bash -c 'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin HOME="$3/install-home" LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/python3 .devcontainer/hermes_queue_probe.py "$3"' _ "$(id -u)" "$(id -g)" "$root"
