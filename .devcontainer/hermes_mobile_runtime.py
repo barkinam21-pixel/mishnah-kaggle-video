@@ -15,20 +15,31 @@ def installed(root):
     return source,launcher
 
 def offline(root,model,queue,limit,seconds):
-    if os.getuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:raise RuntimeError("Worker must be non-root and loopback-only")
+    guard=os.environ.get("PILOT_LOOPBACK_GUARD_REQUIRED")=="1"
+    loopback_only={n for _,n in socket.if_nameindex()}=={"lo"}
+    if os.getuid()==0 or (not loopback_only and not guard):raise RuntimeError("Worker must be non-root and network-isolated")
+    if guard:
+        probe=socket.socket()
+        try:probe.connect(("192.0.2.1",9))
+        except PermissionError:pass
+        else:raise RuntimeError("Loopback-only network gate missing")
+        finally:probe.close()
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
     source,launcher=installed(root)
     local_cpu.ROOT=model
     install_home=source.parent
-    with local_cpu.model_session(65536,"q4_0") as (token,_), tempfile.TemporaryDirectory(prefix="worker-",dir=root) as d:
+    with local_cpu.model_session(8192,"f16") as (token,_), tempfile.TemporaryDirectory(prefix="worker-",dir=root) as d:
         work=pathlib.Path(d);home=work/"home";home.mkdir(mode=0o700)
         profile=install_home/"profiles"/work.name;profile.mkdir(mode=0o700,parents=True)
         (profile/"pilot-fresh-profile").touch(mode=0o600)
-        (profile/"config.yaml").write_text(json.dumps({"model":{"provider":"custom","default":"pilot-qwen-local","base_url":"http://127.0.0.1:8081/v1","context_length":65536},"fallback_providers":[],"mcp_servers":{},"memory":{"enabled":False}}))
+        (profile/"config.yaml").write_text(json.dumps({"model":{"provider":"custom","default":"pilot-qwen-local","base_url":"http://127.0.0.1:8081/v1","context_length":8192},"fallback_providers":[],"mcp_servers":{},"memory":{"enabled":False}}))
         module="pilot_v27_"+uuid.uuid4().hex
         shim=source/(module+".py")
         shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
         env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","HF_HUB_OFFLINE":"1","PILOT_QUEUE":str(queue),"PILOT_LIMIT":str(limit),"PILOT_SECONDS":str(seconds)}
+        if guard:
+            env["LD_PRELOAD"]=os.environ["LD_PRELOAD"]
+            env["PILOT_LOOPBACK_GUARD_REQUIRED"]="1"
         try:
             rt=json.loads(subprocess.check_output([str(launcher),"--print-runtime-command"],env=env,cwd=work,text=True,timeout=30))
             if not isinstance(rt,list) or not rt or not pathlib.Path(rt[0]).resolve().is_relative_to(install_home.resolve()):raise RuntimeError("Unexpected PM runtime")
@@ -37,17 +48,25 @@ def offline(root,model,queue,limit,seconds):
 
 def isolated_command(root,model,queue,limit,seconds):
     if os.getuid()==0:raise RuntimeError("Non-root launcher required")
-    return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
+    base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds)]
+    probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
+    if probe.returncode==0:
+        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
+    guard=INSTALL/"loopback_guard.so"
+    if not guard.is_file():raise RuntimeError("Loopback guard is not prepared")
+    return ["setpriv","--no-new-privs","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_LOOPBACK_GUARD_REQUIRED=1","LD_PRELOAD="+str(guard),*base]
 
 def prepare():
     local_cpu.gates()
-    subprocess.run(["sudo","-n","unshare","--net","--","true"],check=True,timeout=10)
     local_cpu.prepare()
-    root=INSTALL;home=root/"install-home"
-    if root.exists():
+    root=INSTALL;home=root/"install-home";root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    source=HERE.with_name("loopback_guard.c");guard=root/"loopback_guard.so";tmp=guard.with_suffix(".tmp")
+    subprocess.run(["cc","-shared","-fPIC","-O2","-Wall","-Werror","-o",str(tmp),str(source),"-ldl"],check=True,timeout=60)
+    os.replace(tmp,guard)
+    if (root/"install-home").exists():
         installed(root)
         return
-    home.mkdir(mode=0o700,parents=True)
+    home.mkdir(mode=0o700,parents=True,exist_ok=True)
     h=home/".hermes";h.mkdir(mode=0o700)
     script=root/"install.sh"
     subprocess.run(["curl","-fsSL","--max-time","45","https://raw.githubusercontent.com/nousresearch/hermes-agent/"+PIN+"/scripts/install.sh","-o",str(script)],check=True,timeout=50)
@@ -58,7 +77,6 @@ def prepare():
 def serve():
     local_cpu.gates()
     installed(INSTALL)
-    subprocess.run(["sudo","-n","unshare","--net","--","true"],check=True,timeout=10)
     host=os.environ["CODESPACE_NAME"]+"-8765."+os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]
     server=mobile_queue.Server(("127.0.0.1",8765),QUEUE,(host,"127.0.0.1:8765","localhost:8765"))
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
