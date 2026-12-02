@@ -83,7 +83,7 @@ class Foundations(unittest.TestCase):
         self.reopen()
         self.assertEqual(w.recall(self.db,"project"),{"style":"synthetic note"})
         self.assertEqual(w.recall(self.db,"other"),{})
-        self.assertTrue(w.forget(self.db,"project","style"))
+        self.assertTrue(w.forget(self.db,"project","style",expected_revision=1))
         self.assertEqual(w.recall(self.db,"project"),{})
 
     def test_price_gate(self):

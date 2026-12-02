@@ -66,6 +66,8 @@ class Handler(dashboard.Handler):
                 if not secrets.compare_digest(q["nonce"][0].encode(),self.server.nonce.encode()):return self.reply(409)
                 db=live_flexible.open_queue(self.server.root)
                 try:
+                    # Serialize admission with the optional workflow scheduler.
+                    db.execute("BEGIN IMMEDIATE")
                     if db.execute("SELECT count(*) FROM flexible WHERE phase IN ('queued','reserved','planned','repair')").fetchone()[0]>=MAX_PENDING:return self.reply(409,"Queue full")
                     if db.execute("SELECT count(*) FROM flexible").fetchone()[0]>=100:return self.reply(409,"Session storage limit")
                     file_tasks.submit(db,goal,files)
