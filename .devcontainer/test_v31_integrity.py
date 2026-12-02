@@ -1,14 +1,20 @@
 """Offline regressions for the V31 review; synthetic fixtures only."""
 import hashlib
 import json
-import sqlite3
+import concurrent.futures
+import threading
 import unittest
-from test_v30_foundations import Foundations, node
+import test_v30_foundations as fixtures
+from test_v30_foundations import node
 import flexible
 import workflow_state as w
 
 
-class Integrity(Foundations):
+class Integrity(unittest.TestCase):
+    setUp = fixtures.Foundations.setUp
+    reopen = fixtures.Foundations.reopen
+    publish = fixtures.Foundations.publish
+
     def workflow(self, plan=None):
         return w.create(self.db,"synthetic",plan or [node("first")],synthetic_confirmed=True)
 
@@ -75,6 +81,32 @@ class Integrity(Foundations):
         self.assertEqual(len(page["notes"]),8)
         self.assertEqual(len(w.memory_page(self.db,"project",after=page["next"])["notes"]),2)
         self.assertTrue(w.forget(self.db,"project","style",expected_revision=2))
+
+    def test_memory_recreate_never_reuses_revision(self):
+        old = w.remember(self.db,"project","style","old",user_confirmed=True)
+        self.assertTrue(w.forget(self.db,"project","style",expected_revision=old))
+        self.reopen()
+        new = w.remember(self.db,"project","style","new",user_confirmed=True)
+        self.assertGreater(new,old)
+        self.assertFalse(w.forget(self.db,"project","style",expected_revision=old))
+        with self.assertRaises(ValueError):
+            w.remember(self.db,"project","style","stale",user_confirmed=True,expected_revision=old)
+
+    def test_concurrent_scheduler_admission(self):
+        wid = self.workflow()
+        barrier = threading.Barrier(2)
+        def submit():
+            db = flexible.connect(self.root/"queue.sqlite3")
+            try:
+                barrier.wait(timeout=5)
+                return w.advance(db,self.root,wid,self.verify)
+            finally:
+                db.close()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(submit)
+            second = pool.submit(submit)
+            self.assertCountEqual([first.result(timeout=15),second.result(timeout=15)],["submitted","waiting"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM flexible").fetchone()[0],1)
 
     def test_initialize_does_not_commit_callers_transaction(self):
         self.db.execute("BEGIN")

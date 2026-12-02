@@ -54,6 +54,9 @@ def _initialize(db):
     columns = {row[1] for row in db.execute("PRAGMA table_info(v30_memory)")}
     if "revision" not in columns:
         db.execute("ALTER TABLE v30_memory ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    db.execute("CREATE TABLE IF NOT EXISTS v31_memory_clock(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)")
+    db.execute("INSERT OR IGNORE INTO v31_memory_clock VALUES(1,0)")
+    db.execute("UPDATE v31_memory_clock SET revision=max(revision,(SELECT coalesce(max(revision),0) FROM v30_memory)) WHERE id=1")
 
 
 def validate_plan(plan):
@@ -268,6 +271,12 @@ def _identity(value):
     return value
 
 
+def _next_revision(db):
+    # A deleted and recreated key must never reuse a stale revision.
+    db.execute("UPDATE v31_memory_clock SET revision=revision+1 WHERE id=1")
+    return db.execute("SELECT revision FROM v31_memory_clock WHERE id=1").fetchone()[0]
+
+
 def remember(db, scope, key, value, *, user_confirmed=False, expected_revision=None):
     """Create or compare-and-swap an explicitly approved local note."""
     if user_confirmed is not True:
@@ -284,14 +293,16 @@ def remember(db, scope, key, value, *, user_confirmed=False, expected_revision=N
                 raise ValueError("Memory revision conflict")
             if db.execute("SELECT count(*) FROM v30_memory").fetchone()[0] >= MAX_NOTES:
                 raise ValueError("Memory limit")
-            db.execute("INSERT INTO v30_memory(scope,key,value,source,created,revision) VALUES(?,?,?,?,?,1)",
-                       (scope,key,value,"user_confirmed",time.time()))
-            return 1
+            revision = _next_revision(db)
+            db.execute("INSERT INTO v30_memory(scope,key,value,source,created,revision) VALUES(?,?,?,?,?,?)",
+                       (scope,key,value,"user_confirmed",time.time(),revision))
+            return revision
         if type(expected_revision) is not int or expected_revision != row[0]:
             raise ValueError("Memory revision conflict")
-        db.execute("UPDATE v30_memory SET value=?,source=?,created=?,revision=revision+1 WHERE scope=? AND key=?",
-                   (value,"user_confirmed",time.time(),scope,key))
-        return row[0]+1
+        revision = _next_revision(db)
+        db.execute("UPDATE v30_memory SET value=?,source=?,created=?,revision=? WHERE scope=? AND key=?",
+                   (value,"user_confirmed",time.time(),revision,scope,key))
+        return revision
 
 
 def memory_page(db, scope, *, after=None):
