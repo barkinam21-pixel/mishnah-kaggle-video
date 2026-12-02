@@ -15,7 +15,13 @@ def installed(root):
     return source,launcher
 
 def offline(root,model,queue,limit,seconds):
-    if os.getuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:raise RuntimeError("Worker must be non-root and loopback-only")
+    seccomp=os.environ.get("PILOT_SECCOMP_REQUIRED")=="1"
+    loopback_only={n for _,n in socket.if_nameindex()}=={"lo"}
+    if os.getuid()==0 or (not loopback_only and not seccomp):raise RuntimeError("Worker must be non-root and network-isolated")
+    if seccomp:
+        try:socket.socket()
+        except PermissionError:pass
+        else:raise RuntimeError("Seccomp network gate missing")
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
     source,launcher=installed(root)
     local_cpu.ROOT=model
@@ -37,11 +43,15 @@ def offline(root,model,queue,limit,seconds):
 
 def isolated_command(root,model,queue,limit,seconds):
     if os.getuid()==0:raise RuntimeError("Non-root launcher required")
-    return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
+    base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds)]
+    probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
+    if probe.returncode==0:
+        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 "$3" "$4" "$5" "$6" "$7" "$8" "$9" "$10"','_',str(os.getuid()),str(os.getgid()),*base]
+    guard=HERE.with_name("seccomp_no_network.py")
+    return ["setpriv","--no-new-privs","/usr/bin/python3",str(guard),"/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_SECCOMP_REQUIRED=1",*base]
 
 def prepare():
     local_cpu.gates()
-    subprocess.run(["sudo","-n","unshare","--net","--","true"],check=True,timeout=10)
     local_cpu.prepare()
     root=INSTALL;home=root/"install-home"
     if root.exists():
@@ -58,7 +68,6 @@ def prepare():
 def serve():
     local_cpu.gates()
     installed(INSTALL)
-    subprocess.run(["sudo","-n","unshare","--net","--","true"],check=True,timeout=10)
     host=os.environ["CODESPACE_NAME"]+"-8765."+os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]
     server=mobile_queue.Server(("127.0.0.1",8765),QUEUE,(host,"127.0.0.1:8765","localhost:8765"))
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
