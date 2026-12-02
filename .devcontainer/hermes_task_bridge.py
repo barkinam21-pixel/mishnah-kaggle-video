@@ -1,0 +1,62 @@
+"""Native Hermes as the bounded, offline planner for the durable file queue.
+
+The trusted queue is the only filesystem executor. No native shell, MCP,
+network, arbitrary code, provider fallback or unrestricted memory is enabled.
+"""
+import os, json, pathlib, socket, time
+import local_cpu, local_planner, live_flexible, hermes_local_gate
+
+ENDPOINT="http://127.0.0.1:8081/v1"
+
+class HermesPlanner:
+    def __init__(self, token):
+        if os.getuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:
+            raise RuntimeError("Non-root loopback-only namespace required")
+        if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":
+            raise RuntimeError("Offline gate missing")
+        if len(token)!=64 or any(c not in "0123456789abcdef" for c in token):
+            raise ValueError("Ephemeral local key required")
+        home=pathlib.Path(os.environ["HERMES_HOME"])
+        if not (home/"pilot-fresh-profile").is_file():
+            raise RuntimeError("Isolated profile required")
+        if (home/".env").is_file() and (home/".env").read_text().strip():
+            raise RuntimeError("Unexpected profile credentials")
+        from hermes_cli.config import DEFAULT_CONFIG
+        from run_agent import AIAgent
+        catalog=local_cpu.verify_local_identity(token)
+        cfg=hermes_local_gate.config_candidate(catalog)
+        cfg["model"]["api_key"]=token
+        cfg["model"].pop("key_env",None)
+        defaults=DEFAULT_CONFIG.get("auxiliary",{})
+        if not isinstance(defaults,dict):raise RuntimeError("Auxiliary configuration")
+        cfg["auxiliary"]={n:{"provider":"custom","base_url":ENDPOINT,"model":local_planner.MODEL,"api_key":token,"fallback_chain":[]} for n,v in defaults.items() if isinstance(v,dict)}
+        cfg["mcp_servers"]={}
+        cfg["memory"]={"enabled":False}
+        cfg["fallback_providers"]=[]
+        (home/"config.yaml").write_text(json.dumps(cfg))
+        self.token=token
+        self.agent_class=AIAgent
+        self.calls=0
+        self.metrics=[]
+
+    def ask(self, phase, data):
+        if self.calls>=5:raise RuntimeError("Hermes inference call limit")
+        if data.get("kind")!="files":raise ValueError("Only bounded file tasks")
+        prompt=live_flexible.build_prompt(phase,data)
+        schema=local_planner.response_schema(phase,data)
+        overrides={} if schema is None else {"response_format":{"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}}
+        agent=self.agent_class(base_url=ENDPOINT,api_key=self.token,provider="custom",api_mode="chat_completions",model=local_planner.MODEL,
+            max_iterations=2,enabled_toolsets=[],skip_context_files=True,load_soul_identity=False,skip_memory=True,
+            skip_background_review=True,quiet_mode=True,save_trajectories=False,checkpoints_enabled=False,
+            fallback_model={},max_tokens=512,run_budget_seconds=180,request_overrides=overrides)
+        if agent.base_url.rstrip("/")!=ENDPOINT or agent.model!=local_planner.MODEL or agent.tools or agent.valid_tool_names or agent._fallback_chain:
+            raise RuntimeError("Hermes route, tool or fallback isolation failed")
+        self.calls+=1
+        start=time.monotonic()
+        print("V25_NATIVE_PHASE_BEGIN",phase,flush=True)
+        result=agent.run_conversation(prompt)
+        raw=result.get("final_response")
+        if not isinstance(raw,str) or not 1<=len(raw.strip())<=800:raise ValueError("Hermes response bound")
+        self.metrics.append({"phase":phase,"seconds":round(time.monotonic()-start,2)})
+        print("V25_NATIVE_PHASE_COMPLETE",phase,flush=True)
+        return raw.strip()
