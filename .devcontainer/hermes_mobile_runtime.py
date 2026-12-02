@@ -1,6 +1,6 @@
 """Use the same pinned Hermes runtime with an independent loopback-only worker."""
 import json,os,pathlib,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
-import local_cpu,pilot,mobile_queue,hermes_local_gate
+import coding_tasks,local_cpu,pilot,mobile_queue,hermes_local_gate
 
 PIN="1c995639c17da957365945abb9967d30c7cc0cca"
 HERE=pathlib.Path(__file__).resolve()
@@ -18,6 +18,7 @@ def offline(root,model,queue,limit,seconds):
     guard=os.environ.get("PILOT_LOOPBACK_GUARD_REQUIRED")=="1"
     hermes_local_gate.require_network_gate(allow_guard=guard)
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
+    coding_tasks.preflight()
     source,launcher=installed(root)
     local_cpu.ROOT=model
     install_home=source.parent
@@ -91,7 +92,7 @@ if __name__=="__main__":
         from hermes_task_bridge import HermesPlanner
         token=sys.stdin.read()
         if len(token)!=64:raise RuntimeError("Invalid ephemeral token")
-        result=mobile_queue.run_worker(pathlib.Path(os.environ["PILOT_QUEUE"]),lambda:HermesPlanner(token),int(os.environ["PILOT_LIMIT"]),int(os.environ["PILOT_SECONDS"]))
+        result=mobile_queue.run_worker(pathlib.Path(os.environ["PILOT_QUEUE"]),lambda:HermesPlanner(token),int(os.environ["PILOT_LIMIT"]),int(os.environ["PILOT_SECONDS"]),coding_executor=coding_tasks.execute)
         if any(phase!="passed" for _,phase in result):raise RuntimeError("Worker task failed")
     elif mode=="offline":
         offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:5]),int(sys.argv[5]),int(sys.argv[6]))

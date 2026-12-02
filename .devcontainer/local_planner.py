@@ -17,7 +17,13 @@ def _object(properties,required=None):
 
 def response_schema(phase,data):
     """Constrain syntax without encoding the answer; deterministic checks still apply."""
-    if data.get("kind")!="files" or phase=="plan":return None
+    if data.get("kind") not in ("files","coding") or phase=="plan":return None
+    if data["kind"]=="coding" and phase!="verify":
+        path={"type":"string","minLength":1,"maxLength":96}
+        edit=_object({"path":path,"content":{"type":"string"}})
+        return _object({"edits":{"type":"array","items":edit,"maxItems":8},
+                        "steps":{"type":"array","items":path,"maxItems":2},
+                        "outputs":{"type":"array","items":path,"minItems":1,"maxItems":8}})
     names=list(data["files"])
     if not names or len(names)>8:raise ValueError("file names")
     if phase=="verify":

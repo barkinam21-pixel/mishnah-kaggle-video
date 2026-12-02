@@ -1,6 +1,6 @@
 """V27 phone-sized queue. HTTP process does not import or invoke Hermes."""
 import fcntl, html, http.server, json, os, pathlib, secrets, threading, time, urllib.parse, uuid
-import dashboard, file_tasks, flexible, live_flexible
+import coding_tasks, dashboard, file_tasks, flexible, live_flexible
 
 NAMES=("input.txt","note.txt")
 MAX_PENDING=5
@@ -41,10 +41,13 @@ class Handler(dashboard.Handler):
             entry="<article><b>"+html.escape(t["phase"])+"</b><p>"+html.escape(t["spec"]["goal"])+"</p><small>"+tid+"</small>"
             if t["phase"]=="passed":
                 dest=self.server.root/"file-runs"/tid
-                for name in NAMES:
+                names=t["history"][-1].get("files",NAMES) if t["history"] else NAMES
+                for name in names:
+                    try:coding_tasks.file_name(name)
+                    except ValueError:continue
                     f=dest/name
                     if f.is_file() and not f.is_symlink():
-                        entry+="<p>"+name+"</p><pre dir='auto'>"+html.escape(f.read_text()[:4096])+"</pre>"
+                        entry+="<p>"+html.escape(name)+"</p><pre dir='auto'>"+html.escape(f.read_text()[:4096])+"</pre>"
             elif t["phase"]=="failed":
                 entry+="<p>המשימה נכשלה. לא פורסם תוצר.</p>"
             parts.append(entry+"</article>")
@@ -71,7 +74,7 @@ class Handler(dashboard.Handler):
             self.send_response(303);self.send_header("Location","/status");self.send_header("Cache-Control","no-store");self.send_header("Content-Length","0");self.end_headers()
         except (ValueError,TypeError,UnicodeError):return self.reply(400)
 
-def run_worker(root,planner_factory,limit=5,seconds=600):
+def run_worker(root,planner_factory,limit=5,seconds=600,*,coding_executor=None):
     """Independent, serialized, time/task-bounded consumer. No HTTP server here."""
     root=pathlib.Path(root);root.mkdir(mode=0o700,parents=True,exist_ok=True)
     if not 1<=limit<=5 or not 1<=seconds<=900:raise ValueError("Worker budget")
@@ -91,7 +94,8 @@ def run_worker(root,planner_factory,limit=5,seconds=600):
                 def ask(phase,data):
                     if not hasattr(ask,"planner"):ask.planner=planner_factory()
                     return ask.planner.ask(phase,data)
-                try:result=file_tasks.run(db,tid,ask,root,owner)
+                try:result=file_tasks.run(db,tid,ask,root,owner,coding_executor=coding_executor,
+                                          deadline=deadline if coding_executor else None)
                 except Exception as exc:
                     print("V29_WORKER_ERROR",type(exc).__name__,str(exc)[:500],flush=True)
                     raise

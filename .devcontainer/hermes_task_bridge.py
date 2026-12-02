@@ -1,10 +1,9 @@
 """Native Hermes as the bounded, offline planner for the durable file queue.
 
-The trusted queue is the only filesystem executor. No native shell, MCP,
-network, arbitrary code, provider fallback or unrestricted memory is enabled.
+The planner has no native tools. The queue executes generated Python separately.
 """
 import os, json, pathlib, socket, time
-import local_cpu, local_planner, live_flexible, hermes_local_gate
+import coding_tasks, local_cpu, local_planner, live_flexible, hermes_local_gate
 
 ENDPOINT="http://127.0.0.1:8081/v1"
 
@@ -49,7 +48,7 @@ class HermesPlanner:
 
     def ask(self, phase, data):
         if self.calls>=5:raise RuntimeError("Hermes inference call limit")
-        if data.get("kind")!="files":raise ValueError("Only bounded file tasks")
+        if data.get("kind") not in ("files","coding"):raise ValueError("Only bounded file tasks")
         prompt=live_flexible.build_prompt(phase,data)
         schema=local_planner.response_schema(phase,data)
         overrides={} if schema is None else {"response_format":{"type":"json_schema","json_schema":{"name":"bounded_file_task","strict":True,"schema":schema}}}
@@ -64,7 +63,8 @@ class HermesPlanner:
         print("V25_NATIVE_PHASE_BEGIN",phase,flush=True)
         result=agent.run_conversation(prompt)
         raw=result.get("final_response")
-        if not isinstance(raw,str) or not 1<=len(raw.strip())<=800:raise ValueError("Hermes response bound")
+        limit=coding_tasks.MAX_REPLY if data["kind"]=="coding" and phase in ("implement","repair") else 800
+        if not isinstance(raw,str) or not 1<=len(raw.strip())<=limit:raise ValueError("Hermes response bound")
         self.metrics.append({"phase":phase,"seconds":round(time.monotonic()-start,2)})
         print("V25_NATIVE_PHASE_COMPLETE",phase,flush=True)
         return raw.strip()

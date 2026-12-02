@@ -1,6 +1,6 @@
 """Resumable bounded synthetic file edits with leases and atomic publication."""
 import hashlib, json, os, pathlib, time, uuid
-import flexible, text_tasks
+import coding_tasks, flexible, text_tasks
 
 LIMIT=32_768
 
@@ -62,32 +62,53 @@ def _verify(raw,outputs):
         if item["file"] not in outputs or type(item["contains"]) is not str or not item["contains"] or item["contains"] not in outputs[item["file"]]:raise ValueError("false evidence")
     return evidence
 
-def run(db,tid,ask,root,owner):
+def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None):
     _tables(db);s=flexible.status(db,tid)
     if s["phase"]!="queued" or s["spec"].get("kind")!="files":raise RuntimeError("task refused")
+    history=list(s["history"]) if coding_executor else []
     with db:
-        if db.execute("UPDATE flexible SET phase='reserved',history='[]' WHERE id=? AND phase='queued'",(tid,)).rowcount!=1:raise RuntimeError("reservation denied")
+        if db.execute("UPDATE flexible SET phase='reserved',history=? WHERE id=? AND phase='queued'",(json.dumps(history),tid)).rowcount!=1:raise RuntimeError("reservation denied")
         db.execute("INSERT OR REPLACE INTO file_leases VALUES(?,?,?)",(tid,owner,time.time()))
-    phase="reserved";history=[];spec=s["spec"]
+    phase="reserved";spec=s["spec"]
+    task={**spec,"kind":"coding"} if coding_executor else spec
+    def request(stage,data):
+        if deadline is not None and time.monotonic()>=deadline:
+            raise RuntimeError("Worker budget exhausted")
+        answer=ask(stage,data)
+        if deadline is not None and time.monotonic()>=deadline:
+            raise RuntimeError("Worker budget exhausted")
+        return answer
     try:
-        plan=ask("plan",spec)
+        plan=request("plan",task)
         if type(plan) is not str or not 1<=len(plan)<=800:raise ValueError("plan")
         history.append({"plan":plan});flexible.save(db,tid,phase,"planned",history);phase="planned"
         for attempt in range(2):
             raw=None;outputs=None
             try:
-                raw=ask("implement" if attempt==0 else "repair",{**spec,"history":history})
-                changes=json.loads(raw)
-                if not isinstance(changes,dict) or not changes or set(changes)-set(spec["files"]):raise ValueError("changes")
-                outputs=dict(spec["files"])
-                for name,pipeline in changes.items():outputs[name]=text_tasks.apply(text_tasks.parse(json.dumps(pipeline)),outputs[name])
-                if any(len(value.encode())>LIMIT for value in outputs.values()):raise ValueError("output bound")
-                evidence=_verify(ask("verify",{"kind":"files","goal":spec["goal"],"files":outputs}),outputs)
+                stage_name="repair" if attempt else "implement"
+                if coding_executor:
+                    context={**task,"plan":plan}
+                    if attempt:context["previous"]=history[-1]
+                    raw=request(stage_name,context)
+                    files,steps,exports=coding_tasks.candidate(raw,spec["files"])
+                    remaining=20 if deadline is None else deadline-time.monotonic()
+                    outputs=coding_executor(files,steps,exports,remaining)
+                    if set(coding_tasks.check_files(outputs))!=set(exports):
+                        raise ValueError("Unexpected artifact names")
+                else:
+                    raw=request(stage_name,{**spec,"history":history})
+                    changes=json.loads(raw)
+                    if not isinstance(changes,dict) or not changes or set(changes)-set(spec["files"]):raise ValueError("changes")
+                    outputs=dict(spec["files"])
+                    for name,pipeline in changes.items():outputs[name]=text_tasks.apply(text_tasks.parse(json.dumps(pipeline)),outputs[name])
+                    if any(len(value.encode())>LIMIT for value in outputs.values()):raise ValueError("output bound")
+                evidence=_verify(request("verify",{**task,"files":outputs,"inputs":spec["files"]} if coding_executor else
+                                         {"kind":"files","goal":spec["goal"],"files":outputs}),outputs)
                 base=pathlib.Path(root)/"file-runs";base.mkdir(mode=0o700,parents=True,exist_ok=True)
                 stage=base/(".stage-"+tid+"-"+uuid.uuid4().hex);stage.mkdir(mode=0o700)
                 hashes={}
                 for name,value in outputs.items():
-                    dest=stage/name;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_text(value)
+                    dest=stage/name;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_bytes(value.encode())
                     hashes[name]=hashlib.sha256(value.encode()).hexdigest()
                 manifest={"files":sorted(outputs),"sha256":hashes,"goal_verified":evidence}
                 (stage/".manifest.json").write_text(json.dumps(manifest))
@@ -100,7 +121,7 @@ def run(db,tid,ask,root,owner):
                 # Give the next model attempt the failed candidate and what actually
                 # happened, not just a generic error. Bound persisted feedback.
                 failure={"attempt":attempt+1,"error":str(exc)[:500]}
-                if isinstance(raw,str):failure["candidate"]=raw[:800]
+                if isinstance(raw,str):failure["candidate"]=raw[:coding_tasks.MAX_REPLY if coding_executor else 800]
                 if outputs is not None:
                     failure["observed_outputs"]={name:value[:160] for name,value in outputs.items()}
                     if any(len(value)>160 for value in outputs.values()):
