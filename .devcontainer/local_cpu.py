@@ -47,6 +47,19 @@ def fetch(url,dest,sha,size):
         os.replace(tmp,dest)
     finally:
         tmp.unlink(missing_ok=True)
+def extract_verified_archive(tf,dest):
+    """Use Python 3.12's data filter, with a traversal-safe 3.11 fallback."""
+    try:
+        tf.extractall(dest,filter="data")
+        return
+    except TypeError:
+        pass
+    root=pathlib.Path(dest).resolve()
+    for member in tf.getmembers():
+        target=(root/member.name).resolve()
+        if not target.is_relative_to(root):raise RuntimeError("Archive path traversal refused")
+    tf.extractall(dest)
+
 def model_lock():
     # Exact immutable public metadata verified by V21's download and SHA256 check.
     data={"repo":HF_REPO,"file":HF_FILE,"revision":"ae44f08e1392f39c0e474af10c3ff8355c8b6688","sha256":"2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e","size":2497280736}
@@ -68,7 +81,7 @@ def prepare():
         with tempfile.TemporaryDirectory(dir=ROOT) as d:
             stage=pathlib.Path(d)/"unpacked";stage.mkdir()
             with tarfile.open(archive,"r:gz") as tf:
-                tf.extractall(stage,filter="data")
+                extract_verified_archive(tf,stage)
             if len(list(stage.rglob("llama-server")))!=1:raise RuntimeError("Server executable missing")
             os.replace(stage,dest)
     print("Pinned runtime and public GGUF prepared; no inference performed.",flush=True)
@@ -84,7 +97,7 @@ def model_session(context=8192,cache="f16"):
         base=pathlib.Path(d);token=secrets.token_hex(32);keyfile=base/"key";keyfile.write_text(token+"\n")
         # Load the executable from the verified archive, not a stale extracted directory.
         runtime=base/"runtime";runtime.mkdir()
-        with tarfile.open(archive,"r:gz") as tf:tf.extractall(runtime,filter="data")
+        with tarfile.open(archive,"r:gz") as tf:extract_verified_archive(tf,runtime)
         binaries=list(runtime.rglob("llama-server"))
         if len(binaries)!=1 or not binaries[0].is_file():raise RuntimeError("Server executable missing")
         exe=binaries[0]
