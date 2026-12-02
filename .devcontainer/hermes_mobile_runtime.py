@@ -15,13 +15,15 @@ def installed(root):
     return source,launcher
 
 def offline(root,model,queue,limit,seconds):
-    seccomp=os.environ.get("PILOT_SECCOMP_REQUIRED")=="1"
+    guard=os.environ.get("PILOT_LOOPBACK_GUARD_REQUIRED")=="1"
     loopback_only={n for _,n in socket.if_nameindex()}=={"lo"}
-    if os.getuid()==0 or (not loopback_only and not seccomp):raise RuntimeError("Worker must be non-root and network-isolated")
-    if seccomp:
-        try:socket.socket()
+    if os.getuid()==0 or (not loopback_only and not guard):raise RuntimeError("Worker must be non-root and network-isolated")
+    if guard:
+        probe=socket.socket()
+        try:probe.connect(("192.0.2.1",9))
         except PermissionError:pass
-        else:raise RuntimeError("Seccomp network gate missing")
+        else:raise RuntimeError("Loopback-only network gate missing")
+        finally:probe.close()
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
     source,launcher=installed(root)
     local_cpu.ROOT=model
@@ -35,6 +37,9 @@ def offline(root,model,queue,limit,seconds):
         shim=source/(module+".py")
         shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
         env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","HF_HUB_OFFLINE":"1","PILOT_QUEUE":str(queue),"PILOT_LIMIT":str(limit),"PILOT_SECONDS":str(seconds)}
+        if guard:
+            env["LD_PRELOAD"]=os.environ["LD_PRELOAD"]
+            env["PILOT_LOOPBACK_GUARD_REQUIRED"]="1"
         try:
             rt=json.loads(subprocess.check_output([str(launcher),"--print-runtime-command"],env=env,cwd=work,text=True,timeout=30))
             if not isinstance(rt,list) or not rt or not pathlib.Path(rt[0]).resolve().is_relative_to(install_home.resolve()):raise RuntimeError("Unexpected PM runtime")
@@ -47,17 +52,21 @@ def isolated_command(root,model,queue,limit,seconds):
     probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
     if probe.returncode==0:
         return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds)]
-    guard=HERE.with_name("seccomp_no_network.py")
-    return ["setpriv","--no-new-privs","/usr/bin/python3",str(guard),"/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_SECCOMP_REQUIRED=1",*base]
+    guard=INSTALL/"loopback_guard.so"
+    if not guard.is_file():raise RuntimeError("Loopback guard is not prepared")
+    return ["setpriv","--no-new-privs","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_LOOPBACK_GUARD_REQUIRED=1","LD_PRELOAD="+str(guard),*base]
 
 def prepare():
     local_cpu.gates()
     local_cpu.prepare()
-    root=INSTALL;home=root/"install-home"
-    if root.exists():
+    root=INSTALL;home=root/"install-home";root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    source=HERE.with_name("loopback_guard.c");guard=root/"loopback_guard.so";tmp=guard.with_suffix(".tmp")
+    subprocess.run(["cc","-shared","-fPIC","-O2","-Wall","-Werror","-o",str(tmp),str(source),"-ldl"],check=True,timeout=60)
+    os.replace(tmp,guard)
+    if (root/"install-home").exists():
         installed(root)
         return
-    home.mkdir(mode=0o700,parents=True)
+    home.mkdir(mode=0o700,parents=True,exist_ok=True)
     h=home/".hermes";h.mkdir(mode=0o700)
     script=root/"install.sh"
     subprocess.run(["curl","-fsSL","--max-time","45","https://raw.githubusercontent.com/nousresearch/hermes-agent/"+PIN+"/scripts/install.sh","-o",str(script)],check=True,timeout=50)
