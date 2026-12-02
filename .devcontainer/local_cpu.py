@@ -1,6 +1,8 @@
 """Prepare and run a local model in the EXISTING Codespace, never on user PC."""
 import argparse, fcntl, hashlib, json, os, pathlib, re, secrets, shutil, signal, subprocess, sys, tarfile, tempfile, time, urllib.request
 import http.client
+import socket
+import model_readiness
 from contextlib import contextmanager
 import pilot
 import local_planner
@@ -102,19 +104,14 @@ def model_session(context=8192,cache="f16"):
         if len(binaries)!=1 or not binaries[0].is_file():raise RuntimeError("Server executable missing")
         exe=binaries[0]
         env={"HOME":str(base),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","LD_LIBRARY_PATH":str(exe.parent),"HF_HUB_OFFLINE":"1"}
+        # Never use an unrelated listener or kill a process we do not own.
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1",local_planner.PORT))==0:
+                raise RuntimeError("Model port already occupied; inspect existing pilot process")
         p=subprocess.Popen([str(exe),"-m",str(model),"--alias",local_planner.MODEL,"--host","127.0.0.1","--port",str(local_planner.PORT),"--api-key-file",str(keyfile),"--no-webui","--no-context-shift","--ctx-size",str(context),"--parallel","1","--threads","2","--n-gpu-layers","0"]+(["--flash-attn","on","--cache-type-k",cache,"--cache-type-v",cache,"--ubatch-size","128"] if cache!="f16" else []),env=env,cwd=base,stdin=subprocess.DEVNULL)
         try:
-            for _ in range(90):
-                if p.poll() is not None:raise RuntimeError("Model server exited")
-                c=http.client.HTTPConnection("127.0.0.1",local_planner.PORT,timeout=2)
-                try:
-                    c.request("GET","/health");r=c.getresponse();r.read(4096)
-                    if r.status==200:break
-                except OSError:pass
-                finally:c.close()
-                time.sleep(1)
-            else:raise RuntimeError("Local model readiness timeout")
-            catalog=verify_local_identity(token)
+            catalog=verify_local_identity(token,timeout=120,process=p)
             actual=catalog["data"][0].get("meta",{}).get("n_ctx")
             if actual!=context:raise RuntimeError("Served context not confirmed")
             print("MODEL_CONTEXT",actual,"requested",context,"cache",cache,flush=True)
@@ -129,26 +126,10 @@ def model_session(context=8192,cache="f16"):
                 p.terminate()
                 try:p.wait(timeout=10)
                 except subprocess.TimeoutExpired:p.kill();p.wait()
-def verify_local_identity(token):
-    """Public health is not evidence of authenticated ownership."""
-    def get(key):
-        conn=http.client.HTTPConnection("127.0.0.1",local_planner.PORT,timeout=10)
-        try:
-            conn.request("GET","/v1/models",headers={"Authorization":"Bearer "+key})
-            r=conn.getresponse()
-            raw=r.read(128*1024+1)
-            if len(raw)>128*1024:raise ValueError("Model list too large")
-            return r.status,raw
-        finally:conn.close()
-    denied,_=get("invalid-"+secrets.token_hex(16))
-    if denied not in (401,403):raise RuntimeError("Model endpoint does not reject wrong key")
-    status,raw=get(token)
-    if status!=200:raise RuntimeError("Authenticated model listing failed")
-    catalog=json.loads(raw)
-    models=catalog.get("data")
-    if not isinstance(models,list) or {m.get("id") for m in models}!={local_planner.MODEL}:
-        raise RuntimeError("Unexpected model identity")
-    return catalog
+def verify_local_identity(token,timeout=30,process=None):
+    """Require an authenticated exact catalog, including a rejected bogus key."""
+    return model_readiness.verify(token,local_planner.MODEL,local_planner.PORT,
+                                  timeout=timeout,process=process)
 
 def start():
     with model_session() as (token,p):
