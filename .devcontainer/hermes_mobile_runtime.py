@@ -28,11 +28,11 @@ def offline(root,model,queue,limit,seconds):
     source,launcher=installed(root)
     local_cpu.ROOT=model
     install_home=source.parent
-    with local_cpu.model_session(65536,"q4_0") as (token,_), tempfile.TemporaryDirectory(prefix="worker-",dir=root) as d:
+    with local_cpu.model_session(8192,"f16") as (token,_), tempfile.TemporaryDirectory(prefix="worker-",dir=root) as d:
         work=pathlib.Path(d);home=work/"home";home.mkdir(mode=0o700)
         profile=install_home/"profiles"/work.name;profile.mkdir(mode=0o700,parents=True)
         (profile/"pilot-fresh-profile").touch(mode=0o600)
-        (profile/"config.yaml").write_text(json.dumps({"model":{"provider":"custom","default":"pilot-qwen-local","base_url":"http://127.0.0.1:8081/v1","context_length":65536},"fallback_providers":[],"mcp_servers":{},"memory":{"enabled":False}}))
+        (profile/"config.yaml").write_text(json.dumps({"model":{"provider":"custom","default":"pilot-qwen-local","base_url":"http://127.0.0.1:8081/v1","context_length":8192},"fallback_providers":[],"mcp_servers":{},"memory":{"enabled":False}}))
         module="pilot_v27_"+uuid.uuid4().hex
         shim=source/(module+".py")
         shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
