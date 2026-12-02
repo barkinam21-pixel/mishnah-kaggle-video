@@ -93,7 +93,7 @@ def run_worker(root,planner_factory,limit=5,seconds=600):
                     return ask.planner.ask(phase,data)
                 try:result=file_tasks.run(db,tid,ask,root,owner)
                 except Exception as exc:
-                    print("V27_WORKER_ERROR",type(exc).__name__,flush=True)
+                    print("V29_WORKER_ERROR",type(exc).__name__,str(exc)[:500],flush=True)
                     raise
                 done.append((tid,result["phase"]))
                 print("V27_TASK_TERMINAL",tid,result["phase"],flush=True)
