@@ -10,10 +10,14 @@ ENDPOINT="http://127.0.0.1:8081/v1"
 
 class HermesPlanner:
     def __init__(self, token):
-        if os.getuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:
-            raise RuntimeError("Non-root loopback-only namespace required")
         if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":
             raise RuntimeError("Offline gate missing")
+        profile=os.environ.get("PILOT_BOUNDED_CONTEXT")
+        if profile not in (None,"8192","65536"):raise RuntimeError("Unexpected bounded context profile")
+        expected_context=int(profile) if profile is not None else None
+        allow_guard=expected_context==8192
+        mode=hermes_local_gate.require_network_gate(allow_guard=allow_guard)
+        print("V29_NETWORK_GATE",mode,flush=True)
         if len(token)!=64 or any(c not in "0123456789abcdef" for c in token):
             raise ValueError("Ephemeral local key required")
         home=pathlib.Path(os.environ["HERMES_HOME"])
@@ -24,7 +28,8 @@ class HermesPlanner:
         from hermes_cli.config import DEFAULT_CONFIG
         from run_agent import AIAgent
         catalog=local_cpu.verify_local_identity(token)
-        cfg=hermes_local_gate.config_candidate(catalog)
+        cfg=hermes_local_gate.config_candidate(catalog,expected_context=expected_context,allow_guard=allow_guard)
+        print("V29_VERIFIED_CONTEXT",cfg["model"]["context_length"],flush=True)
         cfg["model"]["api_key"]=token
         cfg["model"].pop("key_env",None)
         defaults=DEFAULT_CONFIG.get("auxiliary",{})

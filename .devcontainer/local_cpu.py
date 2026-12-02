@@ -116,7 +116,7 @@ def model_session(context=8192,cache="f16"):
             else:raise RuntimeError("Local model readiness timeout")
             catalog=verify_local_identity(token)
             actual=catalog["data"][0].get("meta",{}).get("n_ctx")
-            if context==65536 and actual!=context:raise RuntimeError("64K served context not confirmed")
+            if actual!=context:raise RuntimeError("Served context not confirmed")
             print("MODEL_CONTEXT",actual,"requested",context,"cache",cache,flush=True)
             if p.poll() is not None:raise RuntimeError("Model process exited before authentication")
             print("LOCAL_MODEL_AUTHENTICATED_READY",flush=True)

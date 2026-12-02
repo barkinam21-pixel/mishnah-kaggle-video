@@ -1,6 +1,6 @@
 """Use the same pinned Hermes runtime with an independent loopback-only worker."""
 import json,os,pathlib,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
-import local_cpu,pilot,mobile_queue
+import local_cpu,pilot,mobile_queue,hermes_local_gate
 
 PIN="1c995639c17da957365945abb9967d30c7cc0cca"
 HERE=pathlib.Path(__file__).resolve()
@@ -16,14 +16,7 @@ def installed(root):
 
 def offline(root,model,queue,limit,seconds):
     guard=os.environ.get("PILOT_LOOPBACK_GUARD_REQUIRED")=="1"
-    loopback_only={n for _,n in socket.if_nameindex()}=={"lo"}
-    if os.getuid()==0 or (not loopback_only and not guard):raise RuntimeError("Worker must be non-root and network-isolated")
-    if guard:
-        probe=socket.socket()
-        try:probe.connect(("192.0.2.1",9))
-        except PermissionError:pass
-        else:raise RuntimeError("Loopback-only network gate missing")
-        finally:probe.close()
+    hermes_local_gate.require_network_gate(allow_guard=guard)
     if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":raise RuntimeError("Offline gate missing")
     source,launcher=installed(root)
     local_cpu.ROOT=model
@@ -36,7 +29,7 @@ def offline(root,model,queue,limit,seconds):
         module="pilot_v27_"+uuid.uuid4().hex
         shim=source/(module+".py")
         shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
-        env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","HF_HUB_OFFLINE":"1","PILOT_QUEUE":str(queue),"PILOT_LIMIT":str(limit),"PILOT_SECONDS":str(seconds)}
+        env={"HOME":str(home),"HERMES_HOME":str(profile),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","PYTHONNOUSERSITE":"1","PILOT_OFFLINE_REQUIRED":"1","PILOT_BOUNDED_CONTEXT":"8192","HF_HUB_OFFLINE":"1","PILOT_QUEUE":str(queue),"PILOT_LIMIT":str(limit),"PILOT_SECONDS":str(seconds)}
         if guard:
             env["LD_PRELOAD"]=os.environ["LD_PRELOAD"]
             env["PILOT_LOOPBACK_GUARD_REQUIRED"]="1"
