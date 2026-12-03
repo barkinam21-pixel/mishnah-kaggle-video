@@ -132,7 +132,7 @@ def accept():
         try:
             workflow_state.remember(db,"fixture","uppercase","uppercase synthetic text",
                                     user_confirmed=True)
-            job=autonomous.submit(db,"Create main.py that uppercases the text in input.txt, preserving note.txt.",
+            job=autonomous.submit(db,"In exactly ONE step create reusable main.py that reads fresh input.txt, overwrites input.txt with its uppercase text, and leaves the existing note.txt unchanged. Export all three files.",
                                   {"input.txt":"hello world","note.txt":"?"},"fixture",
                                   synthetic_confirmed=True,cases=cases)
         finally:db.close()
