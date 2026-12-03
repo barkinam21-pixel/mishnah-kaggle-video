@@ -1,0 +1,26 @@
+name: Coder 7B cutover snapshot checks
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-cutover-check.yml']
+permissions: {}
+jobs:
+  snapshot:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check only new modules and synthetic SQLite snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          for f in coder7b_snapshot.py coder7b_model.py coder7b_hermes_bridge.py coder7b_mobile.py test_coder7b_snapshot.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/$GITHUB_SHA/.devcontainer/$f" -o "$f"
+          done
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -m py_compile *.py
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 test_coder7b_snapshot.py
+          echo NEW_CUTOVER_SNAPSHOT_CHECKS_PASS

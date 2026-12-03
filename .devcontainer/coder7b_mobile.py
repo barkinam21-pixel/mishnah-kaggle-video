@@ -1,0 +1,120 @@
+"""Separate opt-in phone supervisor. Old runtime/queue schema remain unchanged."""
+import fcntl,json,os,pathlib,secrets,socket,subprocess,sys,tempfile,threading,time,uuid
+import coder7b_model,coder7b_snapshot,coding_tasks,local_cpu,pilot,mobile_queue,hermes_mobile_runtime as old
+import hermes_local_gate
+
+HERE=pathlib.Path(__file__).resolve()
+STAGE=pilot.DEFAULT_ROOT/'hermes-coder7b-stage'
+QUEUE=old.QUEUE
+MODEL=STAGE/'model'
+INSTALL=STAGE/'install'
+BACKUPS=STAGE/'backups'
+PIN=old.PIN
+SPACE='fluffy-disco-xr9x5v466q99h9qw'
+
+def gates():
+    if os.getuid()==0 or os.environ.get('CODESPACES')!='true' or os.environ.get('CODESPACE_NAME')!=SPACE:
+        raise RuntimeError('Existing authorized Codespace only')
+    for k in ('PILOT_ZERO_BUDGET_CONFIRMED','PILOT_PRIVATE_PORT_CONFIRMED','PILOT_CODER7B_CUTOVER_CONFIRMED'):
+        if os.environ.get(k)!='1':raise RuntimeError('Current operator verification required: '+k)
+    if not (QUEUE/'flexible.sqlite3').is_file():raise RuntimeError('Existing queue required')
+    old.require_private_port()
+    wasi=pathlib.Path(os.environ.get(coding_tasks.WASI_ROOT,''))
+    if not wasi.is_absolute() or not wasi.is_dir():raise RuntimeError('Pinned WASI directory required')
+    import coding_wasi_host
+    for name,size,sha in (coding_wasi_host.GUEST,coding_wasi_host.WHEEL):
+        path=wasi/name
+        if not path.is_file() or path.stat().st_size!=size or local_cpu.digest(path)!=sha:raise RuntimeError('WASI pin mismatch')
+    STAGE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    return wasi
+
+def prepare():
+    gates()
+    coder7b_model.prepare(MODEL,local_cpu.ROOT/'llama.tar.gz')
+    home=INSTALL/'install-home';profile=home/'.hermes';source=profile/'hermes-agent'
+    if not home.exists():
+        profile.mkdir(mode=0o700,parents=True)
+        script=INSTALL/'install.sh'
+        subprocess.run(['/usr/bin/curl','--disable','-fsSL','--proto','=https','--proto-redir','=https','--max-time','45','https://raw.githubusercontent.com/NousResearch/hermes-agent/'+PIN+'/scripts/install.sh','-o',str(script)],check=True,timeout=50)
+        env={'PATH':os.environ['PATH'],'HOME':str(home),'HERMES_HOME':str(profile),'LANG':'C.UTF-8','CI':'1','GIT_TERMINAL_PROMPT':'0'}
+        subprocess.run(['bash',str(script),'--commit',PIN,'--dir',str(source),'--hermes-home',str(profile),'--non-interactive','--skip-browser','--skip-computer-use'],env=env,check=True,timeout=650)
+    source,launcher=old.installed(INSTALL)
+    dotenv=profile/'.env'
+    if dotenv.exists() and dotenv.read_bytes():
+        if dotenv.read_bytes()!=(source/'.env.example').read_bytes():raise RuntimeError('Unexpected candidate credentials')
+    dotenv.write_bytes(b'');dotenv.chmod(0o600)
+    print('CODER7B_PREPARED_NOT_ACTIVATED',flush=True)
+
+def offline(install,model,queue,wasi):
+    hermes_local_gate.require_network_gate(allow_guard=False)
+    if os.environ.get('PILOT_OFFLINE_REQUIRED')!='1':raise RuntimeError('Missing offline gate')
+    os.environ[coding_tasks.WASI_ROOT]=str(wasi)
+    coding_tasks.preflight()
+    source,launcher=old.installed(install)
+    profile=source.parent;home=profile.parent
+    if (profile/'.env').read_bytes()!=b'':raise RuntimeError('Unexpected candidate credentials')
+    marker=profile/'pilot-fresh-profile';config=profile/'config.yaml'
+    if marker.exists():raise RuntimeError('Candidate worker profile in use or interrupted')
+    previous=config.read_bytes() if config.exists() else None
+    marker.touch(mode=0o600,exist_ok=False)
+    module='pilot_coder7b_'+uuid.uuid4().hex;shim=source/(module+'.py')
+    try:
+        with coder7b_model.session(model) as token,tempfile.TemporaryDirectory(prefix='worker-',dir=install) as d:
+            shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
+            env={'HOME':str(home),'HERMES_HOME':str(profile),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONNOUSERSITE':'1','PILOT_OFFLINE_REQUIRED':'1','PILOT_BOUNDED_CONTEXT':'8192','HF_HUB_OFFLINE':'1','PILOT_QUEUE':str(queue),coding_tasks.WASI_ROOT:str(wasi)}
+            subprocess.run([str(launcher),'--run-module',module,str(HERE)],input=token,text=True,env=env,cwd=d,check=True,timeout=1080)
+    finally:
+        shim.unlink(missing_ok=True);marker.unlink(missing_ok=True)
+        if previous is None:config.unlink(missing_ok=True)
+        else:config.write_bytes(previous);config.chmod(0o600)
+
+def isolated_command(queue,wasi):
+    subprocess.run(['sudo','-n','unshare','--net','--','true'],check=True,timeout=10)
+    return ['sudo','-n','unshare','--net','--','/bin/bash','-c',
+            'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 1190 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7"',
+            'sh',str(os.getuid()),str(os.getgid()),str(HERE),str(INSTALL),str(MODEL),str(queue),str(wasi)]
+
+def serve():
+    wasi=gates();coder7b_model.verify(MODEL);old.installed(INSTALL)
+    # Fail closed if a true offline namespace is unavailable; do not substitute the old preload guard.
+    command=isolated_command(QUEUE,wasi)
+    with (STAGE/'supervisor.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        # Reserve the old dashboard port while snapshotting; active old server -> refuse,
+        # never kill it. Worker lock held internally by snapshot.
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reserve:
+            reserve.bind(('127.0.0.1',8765));reserve.listen()
+            backup=coder7b_snapshot.snapshot(QUEUE,BACKUPS)
+        print('CODER7B_PRIVATE_BACKUP',backup.name,flush=True)
+        host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
+        password=secrets.token_urlsafe(32)
+        server=mobile_queue.Server(('127.0.0.1',8765),QUEUE,(host,'127.0.0.1:8765','localhost:8765'),access_check=old.require_private_port,auth_token=password)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        # Existing private log only; never commit this output or publish credentials.
+        print('Private dashboard: https://'+host,flush=True)
+        print('Dashboard login: pilot',flush=True)
+        print('Dashboard session password:',password,flush=True)
+        try:
+            while True:
+                old.require_private_port()
+                if not old.pending_work(QUEUE):
+                    time.sleep(2);continue
+                # Stop on any failure; do not silently retry or switch models.
+                subprocess.run(command,check=True,timeout=1210)
+        finally:
+            server.shutdown();server.server_close();thread.join(timeout=5)
+
+if __name__=='__main__':
+    os.umask(0o077)
+    mode=sys.argv[1]
+    if mode=='prepare':prepare()
+    elif mode=='serve':serve()
+    elif mode=='offline':
+        offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:6]))
+    elif mode=='child':
+        from coder7b_hermes_bridge import Coder7BPlanner
+        token=sys.stdin.read()
+        if len(token)!=64:raise RuntimeError('Invalid local token')
+        result=mobile_queue.run_worker(pathlib.Path(os.environ['PILOT_QUEUE']),lambda:Coder7BPlanner(token),1,900,coding_executor=coding_tasks.execute,stop_when_idle=True)
+        if any(phase!='passed' for _,phase in result):raise RuntimeError('Worker task failed')
+    else:raise SystemExit('prepare | serve | offline | child')
