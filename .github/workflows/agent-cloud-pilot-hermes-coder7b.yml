@@ -177,10 +177,14 @@ jobs:
                     dict(input='{"name":" ים","quantity":5}\n{"name":"ים ","quantity":-2}\n{"name":"z","quantity":-9}\n',note='?',expected_input='{"z":-9,"ים":3}\n',expected_note='distinct=2\n')]
                   schema={'type':'object','properties':{'main.py':{'type':'string','minLength':1,'maxLength':6000}},'required':['main.py'],'additionalProperties':False}
                   start=time.monotonic()
-                  profile=root/'hermes-profile'
-                  profile.mkdir(mode=0o700)
-                  home=root/'hermes-run-home'
-                  home.mkdir(mode=0o700)
+                  # The install and launch share only this runner's temporary data root.
+                  # Switching data roots would ask the launcher to install packages again offline.
+                  home=root/'install-home'
+                  profile=home/'.hermes'
+                  dotenv=profile/'.env'
+                  if dotenv.is_file() and any(line.strip() and not line.lstrip().startswith('#')
+                                              for line in dotenv.read_text().splitlines()):
+                      raise RuntimeError('Unexpected active settings in the fresh Hermes dotenv')
                   work=root/'hermes-work'
                   work.mkdir(mode=0o700)
                   source=root/'install-home/.hermes/hermes-agent'
