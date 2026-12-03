@@ -1,5 +1,5 @@
 """Use the same pinned Hermes runtime with an independent loopback-only worker."""
-import json,os,pathlib,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
+import json,os,pathlib,secrets,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
 import autonomous,coding_tasks,local_cpu,pilot,mobile_queue,hermes_local_gate,live_flexible,workflow_state
 
 PIN="1c995639c17da957365945abb9967d30c7cc0cca"
@@ -95,9 +95,12 @@ def serve():
     installed(INSTALL)
     require_private_port()
     host=os.environ["CODESPACE_NAME"]+"-8765."+os.environ["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]
-    server=mobile_queue.Server(("127.0.0.1",8765),QUEUE,(host,"127.0.0.1:8765","localhost:8765"),access_check=require_private_port)
+    password=secrets.token_urlsafe(32)
+    server=mobile_queue.Server(("127.0.0.1",8765),QUEUE,(host,"127.0.0.1:8765","localhost:8765"),access_check=require_private_port,auth_token=password)
     t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
     print("Private dashboard: https://"+host,flush=True)
+    print("Dashboard login: pilot",flush=True)
+    print("Dashboard session password:",password,flush=True)
     failures=0
     try:
         while True:

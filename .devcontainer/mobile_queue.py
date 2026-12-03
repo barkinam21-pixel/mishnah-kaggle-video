@@ -1,5 +1,5 @@
 """V27 phone-sized queue. HTTP process does not import or invoke Hermes."""
-import fcntl, html, http.server, json, os, pathlib, secrets, threading, time, urllib.parse, uuid
+import base64, binascii, fcntl, html, http.server, json, os, pathlib, secrets, threading, time, urllib.parse, uuid
 import acceptance, autonomous, coding_tasks, dashboard, file_tasks, flexible, live_flexible, workflow_state
 
 NAMES=("input.txt","note.txt")
@@ -7,13 +7,16 @@ MAX_PENDING=5
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self,address,root,allowed_hosts,access_check=None):
+    def __init__(self,address,root,allowed_hosts,access_check=None,auth_token=None):
         if address[0]!="127.0.0.1" or not allowed_hosts:
             raise ValueError("Loopback binding and explicit host allowlist required")
         self.root=pathlib.Path(root)
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.allowed_hosts=set(allowed_hosts)
         self.access_check=access_check
+        if auth_token is not None and (not isinstance(auth_token,str) or len(auth_token)<32 or not auth_token.isascii()):
+            raise ValueError("Strong dashboard password required")
+        self.auth_token=auth_token
         self.csrf=secrets.token_urlsafe(32)
         self.nonce=secrets.token_urlsafe(24)
         self.submit_lock=threading.Lock()
@@ -27,17 +30,35 @@ def page(body,refresh=False):
     return '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+('<meta http-equiv="refresh" content="5">' if refresh else '')+'<title>Hermes Pilot</title><style>'+STYLE+'</style></head><body>'+body+'</body></html>'
 
 class Handler(dashboard.Handler):
-    def host_ok(self):
-        if not super().host_ok():return False
-        if self.server.access_check is None:return True
-        try:
-            self.server.access_check()
-            return True
-        except (RuntimeError, OSError):
+    def authorize(self):
+        if not self.host_ok():
+            self.reply(403)
             return False
+        if self.server.auth_token is not None:
+            header=self.headers.get("Authorization","")
+            try:
+                scheme,encoded=header.split(" ",1)
+                decoded=base64.b64decode(encoded,validate=True)
+                user,password=decoded.split(b":",1)
+                valid=scheme.lower()=="basic" and user==b"pilot" and secrets.compare_digest(password,self.server.auth_token.encode())
+            except (ValueError,binascii.Error):
+                valid=False
+            if not valid:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate",'Basic realm="Agent Cloud Pilot", charset="UTF-8"')
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length","0")
+                self.end_headers()
+                return False
+        if self.server.access_check is not None:
+            try:self.server.access_check()
+            except (RuntimeError,OSError):
+                self.reply(403)
+                return False
+        return True
 
     def do_GET(self):
-        if not self.host_ok():return self.reply(403)
+        if not self.authorize():return
         if self.path=="/":
             csrf=html.escape(self.server.csrf);nonce=html.escape(self.server.nonce)
             return self.reply(200,page(f'''<h1>Hermes — משימות</h1><p>ניסוי קבצים מלאכותיים בלבד. אין להזין מידע אישי. אפשר לסגור את הדף לאחר השליחה.</p><form method="post" action="/"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>הוראות<textarea name="goal" maxlength="500" required>Trim and lowercase input.txt. Uppercase note.txt.</textarea></label><label>input.txt<textarea name="input" maxlength="1000" required>  HELLO World  </textarea></label><label>note.txt<textarea name="note" maxlength="1000" required>mixed Case</textarea></label><label><input type="checkbox" name="synthetic" value="yes" required> תוכן מלאכותי בלבד</label><button>שלח משימה</button></form><a href="/workflow">משימה רב־שלבית</a><a href="/memory">זיכרון מקומי</a><a href="/status">התקדמות ותוצאות</a>'''))
@@ -116,7 +137,8 @@ class Handler(dashboard.Handler):
             workflows.append(entry+"</article>")
         return self.reply(200,page('<h1>התקדמות</h1><p>אם הסוכן אינו פעיל, המשימות נשארות בתור. אין לשלוח שוב משימה שכבר נשמרה.</p><a href="/">משימה חדשה</a>'+("".join(workflows+parts) or "<p>אין משימות</p>"),refresh=any(t["phase"] in ("queued","reserved","planned","repair") for _,t in tasks) or any(j["phase"] in ("queued","planning","running") for j in jobs)))
     def do_POST(self):
-        if not self.host_ok() or self.path not in ("/","/workflow","/memory","/resume"):return self.reply(403)
+        if not self.authorize():return
+        if self.path not in ("/","/workflow","/memory","/resume"):return self.reply(403)
         if self.path in ("/workflow","/memory","/resume"):return self.special_post()
         try:
             n=int(self.headers.get("Content-Length","0"))

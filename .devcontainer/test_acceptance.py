@@ -1,4 +1,5 @@
 """Independent acceptance, fail-closed launch and prompt-bound regressions."""
+import base64
 import json
 import http.client
 import os
@@ -177,6 +178,45 @@ class PrivatePortTests(unittest.TestCase):
                 self.assertEqual(response.status, 403)
                 response.read()
                 conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3)
+
+    def test_mobile_requires_session_password_even_if_visibility_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            private = [True]
+            def verify_port():
+                if not private[0]:raise RuntimeError("Port is public")
+            token = "test-session-token-" + "x" * 32
+            server = mobile_queue.Server(("127.0.0.1", 0), Path(directory), ("pilot.test",),
+                                         access_check=verify_port, auth_token=token)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            def request(auth=None, method="GET"):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    headers = {"Host": "pilot.test"}
+                    if auth is not None:headers["Authorization"] = auth
+                    conn.request(method, "/memory", headers=headers)
+                    response = conn.getresponse()
+                    result = response.status, response.getheader("WWW-Authenticate"), response.read()
+                    return result
+                finally:
+                    conn.close()
+            try:
+                status, challenge, _ = request()
+                self.assertEqual(status, 401)
+                self.assertIn("Basic", challenge)
+                self.assertEqual(request("Basic invalid")[0], 401)
+                bad = base64.b64encode(b"pilot:wrong").decode()
+                self.assertEqual(request("Basic " + bad)[0], 401)
+                self.assertEqual(request(method="POST")[0], 401)
+                good = base64.b64encode(("pilot:" + token).encode()).decode()
+                self.assertEqual(request("Basic " + good)[0], 200)
+                private[0] = False
+                self.assertEqual(request("Basic " + good)[0], 403)
+                self.assertEqual(request()[0], 401)
             finally:
                 server.shutdown()
                 server.server_close()
