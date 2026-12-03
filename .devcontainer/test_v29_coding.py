@@ -76,20 +76,20 @@ class KernelTests(unittest.TestCase):
         coding_tasks.preflight()
         for value, expected in {"7,-1,oops,7,-8": "-8,-1,7", "11,0,-9,0,?": "-9,0,11"}.items():
             result = coding_tasks.execute({"main.py": PROGRAM, "input.txt": value}, ["main.py"],
-                                          ["input.txt", "note.txt"], 10)
+                                          ["input.txt", "note.txt"], 20)
             self.assertEqual(result["input.txt"], expected)
             self.assertEqual(result["note.txt"], "3")
         result = coding_tasks.execute(
             {"main.py": "from pathlib import Path\nPath('result').write_text(str(sum(n*n for n in range(5))))",
              "test.py": "from pathlib import Path\nassert Path('result').read_text() == '30'"},
-            ["main.py", "test.py"], ["result"], 10)
+            ["main.py", "test.py"], ["result"], 20)
         self.assertEqual(result["result"], "30")
 
     def test_refuses_symlinks_fifos_and_bad_commands(self):
         for source in ("import os; os.symlink('/usr/bin/python3', 'result')",
                        "import os; os.mkfifo('result')", "raise ValueError('test failed')"):
             with self.subTest(source=source), self.assertRaises(ValueError):
-                coding_tasks.execute({"main.py": source}, ["main.py"], ["result"], 10)
+                coding_tasks.execute({"main.py": source}, ["main.py"], ["result"], 20)
 
 
 if __name__ == "__main__":

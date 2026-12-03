@@ -49,7 +49,12 @@ class Handler(dashboard.Handler):
                     if f.is_file() and not f.is_symlink():
                         entry+="<p>"+html.escape(name)+"</p><pre dir='auto'>"+html.escape(f.read_text()[:4096])+"</pre>"
             elif t["phase"]=="failed":
-                entry+="<p>המשימה נכשלה. לא פורסם תוצר.</p>"
+                failure=next((event for event in reversed(t["history"])
+                              if isinstance(event,dict) and
+                              (isinstance(event.get("detail"),str) or isinstance(event.get("error"),str))),{})
+                reason=next((failure[key] for key in ("detail","error")
+                             if isinstance(failure.get(key),str) and failure[key]),"סיבה לא זמינה")
+                entry+="<p>המשימה נכשלה. לא פורסם תוצר.</p><pre>"+html.escape(reason[:500])+"</pre>"
             parts.append(entry+"</article>")
         return self.reply(200,page('<h1>התקדמות</h1><p>אם הסוכן אינו פעיל, המשימות נשארות בתור. אין לשלוח שוב משימה שכבר נשמרה.</p><a href="/">משימה חדשה</a>'+("".join(parts) or "<p>אין משימות</p>"),refresh=any(t["phase"] in ("queued","reserved","planned","repair") for _,t in tasks)))
     def do_POST(self):
