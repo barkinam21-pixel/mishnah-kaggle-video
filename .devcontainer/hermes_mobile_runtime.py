@@ -105,7 +105,7 @@ def serve():
     try:
         while True:
             try:
-                result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,5,600),check=False,timeout=920)
+                result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,1,600),check=False,timeout=920)
                 print("V29_WORKER_EXIT",result.returncode,flush=True)
                 failures=failures+1 if result.returncode else 0
             except subprocess.TimeoutExpired:
