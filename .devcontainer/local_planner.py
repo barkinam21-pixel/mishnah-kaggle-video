@@ -31,7 +31,10 @@ def response_schema(phase,data):
     names=list(data["files"])
     if not names or len(names)>8:raise ValueError("file names")
     if phase=="verify":
-        evidence=_object({"file":{"type":"string","enum":names},"contains":{"type":"string","minLength":1,"maxLength":100}})
+        # Ground syntactic citations in actual artifacts; this does not judge correctness.
+        pairs=[_object({"file":{"const":name},"contains":{"const":value[:80]}})
+               for name,value in data["files"].items() if isinstance(value,str) and value]
+        evidence={"anyOf":pairs} if pairs else _object({"file":{"type":"string","enum":names},"contains":{"type":"string","minLength":1,"maxLength":100}})
         return _object({"satisfied":{"type":"boolean"},"evidence":{"type":"array","items":evidence,"maxItems":8}})
     short={"type":"string","maxLength":80}
     op={"anyOf":[
