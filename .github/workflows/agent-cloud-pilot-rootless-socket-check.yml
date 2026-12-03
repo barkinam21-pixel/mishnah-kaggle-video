@@ -1,0 +1,25 @@
+name: Rootless socket-denial feasibility fixture
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-rootless-socket-check.yml']
+permissions: {}
+jobs:
+  fixture:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Kernel filter and fixed pipe broker, no inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          test "$(id -u)" != 0
+          for f in coder7b_socket_guard.py test_coder7b_socket_guard.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/$GITHUB_SHA/.devcontainer/$f" -o "$f"
+          done
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/timeout --kill-after=3 25 /usr/bin/python3 test_coder7b_socket_guard.py
