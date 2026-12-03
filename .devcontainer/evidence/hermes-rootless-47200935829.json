@@ -1,0 +1,13 @@
+{
+  "kind": "rootless_native_hermes_rejected_candidate",
+  "run_id": 47200935829,
+  "job_id": 144592054831,
+  "parent_source_sha256": "bec2d20ea85860f87addcf559ddf4d7376ba9797afff9a25c97d7aef490557a0",
+  "source_sha256": "2312268f76f9f71cc6d677f5859e0a86b4a8c98ea80afbc3dfe48cc64afb544e",
+  "source": "import os\nwith open('input.txt', 'r') as file:\n    lines = [line.strip() for line in file]\n    lines = [line for line in lines if line]\nif lines:\n    with open('input.txt', 'w') as file:\n        file.write('\\n'.join(lines) + '\\n')\nwith open('note.txt', 'w') as file:\n    file.write(f'lines={len(lines)}\\n')",
+  "result": "WASI case 1 passed. Case 2 rejected original whitespace retained because the file was never opened for writing.",
+  "inference_seconds": 79.8,
+  "completion_tokens": 114,
+  "model_peak_rss_kib": 5126180,
+  "sampled_summed_process_tree_peak_rss_kib": 5426772
+}
