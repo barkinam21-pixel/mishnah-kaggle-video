@@ -64,7 +64,7 @@ jobs:
           cp "$root/trusted/coder7b_rootless_child.py" "$root/install-home/.hermes/hermes-agent/pilot_coder7b_experiment.py"
           cp "$root/trusted/coder7b_pipe_broker.py" "$root/install-home/.hermes/hermes-agent/"
           curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/87b97934594735149b5b622a8a70c148fcd1178b/.devcontainer/workflow_state.py -o "$root/trusted/workflow_state.py"
-          curl --disable -fsS --proto '=https' --max-time 20 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/390f833e2a903df572a98df12eb3c293db122f82/.devcontainer/evidence/hermes-rootless-47200253106.json -o "$root/failed.json"
+          curl --disable -fsS --proto '=https' --max-time 20 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/fefd5a97e75c0a60e4794f2789de5e504678ef6d/.devcontainer/evidence/hermes-rootless-47200935829.json -o "$root/failed.json"
           cat > "$root/probe.py" <<'PY'
           import os, pathlib, socket, sys, time, json, secrets, subprocess, http.client, hashlib, sqlite3, threading, contextlib
           root=pathlib.Path(sys.argv[1])
@@ -135,12 +135,14 @@ jobs:
                   broker.start()
                   evidence=json.loads((root/'failed.json').read_bytes())
                   prior=evidence['source']
-                  assert hashlib.sha256(prior.encode()).hexdigest()=='bec2d20ea85860f87addcf559ddf4d7376ba9797afff9a25c97d7aef490557a0'
-                  prompt=("Repair exactly one line of the Python program below. Return only JSON with main.py containing the complete Python source. "
-                          "The first WASI case passed. The second case rejected input.txt because with zero retained lines it contains a single line feed. "
-                          "Keep the existing line separator and appended line feed when lines is nonempty. Put the entire expression under a conditional, "
-                          "returning the empty string when lines is empty. Do not change any other line. Keep Python string escapes valid in the decoded JSON. "
-                          "Prior Python source: "+json.dumps(prior))
+                  assert hashlib.sha256(prior.encode()).hexdigest()=='2312268f76f9f71cc6d677f5859e0a86b4a8c98ea80afbc3dfe48cc64afb544e'
+                  prompt=("Return only a JSON object with main.py containing complete Python code that repairs the prior program. "
+                          "The prior program left the old whitespace in input.txt when there were no retained lines. "
+                          "Keep the read, strip, blank removal, order, and note.txt summary behavior. "
+                          "Replace the input.txt write block with these exact steps: always open input.txt in write mode outside any conditional. "
+                          "Inside that with block, loop over the retained lines and write each line plus chr(10). "
+                          "With zero lines the loop does nothing, but opening in write mode still truncates input.txt. "
+                          "Use UTF-8 and keep the final summary newline. Prior Python source: "+json.dumps(prior))
                   cases=[
                     dict(input='  oak  \n\npine\n oak\n',note='?',expected_input='oak\npine\noak\n',expected_note='lines=3\n'),
                     dict(input=' \n\t\n',note='?',expected_input='',expected_note='lines=0\n'),
