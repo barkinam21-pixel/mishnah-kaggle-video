@@ -20,3 +20,10 @@ Workflow commit e168e64 used the same local Coder 7B, llama.cpp build, FP16 cach
 A distinct follow-up at 83bd8e7 takes that exact new candidate and gives only formatting feedback, with a separate example unrelated to the hidden cases. It performs one new inference phase. Integration remains gated on an independent pass.
 
 Logs: https://github.com/barkinam21-pixel/mishnah-kaggle-video/actions/runs/47187512303/job/144543504851 .
+
+
+## Exact-output repair passed
+
+Run [47188003179](https://github.com/barkinam21-pixel/mishnah-kaggle-video/actions/runs/47188003179/job/144545285634) used the second candidate, fixing compact JSON and LF without hand editing. The real 228-token response ended normally in 79.61 seconds. Peak model RSS was 5,126,312 KiB (4.89 GiB). The strict JSON envelope and all three hidden WASI cases passed. Candidate SHA256 eee4c7c30080d553108ce59c6ff419776f1d6c2aae7eeb5e491ad1c9abb38dc3. Receipt and source are in [evidence/coder7b-f16-47188003179.json](evidence/coder7b-f16-47188003179.json).
+
+Integration workflow 235e603 adds a bounded native Hermes run with the same weights and llama settings on a public standard runner. The pinned Hermes install and trial profile are temporary. The inference process has only loopback; it uses the authenticated local model with no tools or fallback. The trial reopens an isolated Pilot SQLite memory note whose exact summary prefix is absent from the task instructions. It gives actual repair feedback on the previous failed source and evaluates fresh WASI cases. The process tree's summed RSS is sampled at 250 ms intervals and checked against 7 GiB. This can double-count shared pages and is distinct from container-wide memory. Await the live result before treating the integration as verified.
