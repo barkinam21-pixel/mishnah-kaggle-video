@@ -1,3 +1,5 @@
+> Live update 2026-12-03: the actual small Hermes/Qwen/WASI accept passed, and real whole-Codespace stop/start persistence was verified. The two larger required CSV tasks failed independent final acceptance, so deployment is NOT READY. See [final live evidence and exact blockers](FINAL-LIVE-DEPLOYMENT-2026-12-03.md) and [raw evidence](evidence/final-live-2026-12-03/README.md). Earlier readiness sections below are historical.
+
 # Agent Cloud Pilot — final integration acceptance
 
 ## Independent acceptance and existing installation
