@@ -1,0 +1,19 @@
+{
+  "kind": "native_hermes_repair_wasi_pass",
+  "run_id": 47191473455,
+  "job_id": 144557848680,
+  "workflow_commit": "f324a79f87bfa13148388ea026cee739f897a265",
+  "parent_source_sha256": "654ce1a1ab951dd43c2ad01d54014f53dbf1389f590c18d72706229cab02e688",
+  "source_sha256": "8a9763af42833d8a8b190ff5560993bc1d4758c5ef414c7fe975d9e52c562c88",
+  "source": "import json\n\n\ntotals = {}\nfor line in open('input.txt', 'r', encoding='utf-8'):\n    try:\n        item = json.loads(line)\n        if isinstance(item, dict) and 'name' in item and 'quantity' in item and isinstance(item['name'], str) and isinstance(item['quantity'], int) and not isinstance(item['quantity'], bool):\n            name = item['name'].strip()\n            if name:\n                totals[name] = totals.get(name, 0) + item['quantity']\n    except json.JSONDecodeError:\n        continue\n\nwith open('input.txt', 'w', encoding='utf-8') as f:\n    f.write(json.dumps(totals, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\\n')\n\nwith open('note.txt', 'w', encoding='utf-8') as f:\n    f.write(f\"unique={len(totals)}\\n\")",
+  "pilot_sqlite_memory_reopened": true,
+  "elapsed_inference_seconds": 107.54,
+  "completion_tokens": 229,
+  "model_peak_rss_kib": 5126332,
+  "sampled_summed_process_tree_peak_rss_kib": 5446384,
+  "wasi_acceptance": {
+    "kind": "user_cases_v1",
+    "cases_sha256": "64514859e40a7d4dca8746948168c3615aed6d9a2e2fc207878050c365c631c2",
+    "count": 3
+  }
+}
