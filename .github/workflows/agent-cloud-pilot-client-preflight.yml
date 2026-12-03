@@ -1,0 +1,73 @@
+name: OpenCode official client isolated preflight
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-client-preflight.yml']
+permissions: {}
+jobs:
+  client:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Verify pinned release and offline model allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir "$root/home" "$root/work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 79862500 \
+            https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64-baseline.tar.gz -o "$root/release.tar.gz"
+          echo "8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3  $root/release.tar.gz" | sha256sum -c -
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 25 --max-filesize 33554432 \
+            https://models.opencode.ai/api.json -o "$root/models.json"
+          ROOT="$root" python3 - <<'PY'
+          import json, os, pathlib, tarfile, shutil
+          root = pathlib.Path(os.environ['ROOT'])
+          with tarfile.open(root/'release.tar.gz', 'r:gz') as t:
+              members = [m for m in t.getmembers() if m.name.removeprefix('./') == 'opencode']
+              if len(members)!=1 or not members[0].isfile() or not 0 < members[0].size < 300_000_000:
+                  raise SystemExit('Unexpected official archive')
+              with t.extractfile(members[0]) as src, (root/'opencode').open('xb') as dst:
+                  shutil.copyfileobj(src,dst)
+          (root/'opencode').chmod(0o700)
+          models = ['deepseek-v4.1-flash-free','flint-40b-free','mimo-v2.6-flash-free','nemotron-3.5-lightning-free']
+          db = json.loads((root/'models.json').read_bytes())
+          for name in models:
+              cost = db['opencode']['models'][name]['cost']
+              if not isinstance(cost,dict) or not {'input','output'} <= cost.keys() or any(type(v) not in (int,float) or v!=0 for v in cost.values()):
+                  raise SystemExit('Live metadata price not proven zero: '+name)
+              print('CLIENT_METADATA_ZERO',name)
+          for label, names in [('four',models),('one',models[:1])]:
+              profile=root/label
+              profile.mkdir()
+              config={'enabled_providers':['opencode'],'provider':{'opencode':{'whitelist':names}},
+                      'model':'opencode/'+names[0],'small_model':'opencode/'+names[0],
+                      'permission':{'*':'deny'},'autoupdate':False,'mcp':{}}
+              (profile/'config.json').write_text(json.dumps(config))
+              (profile/'expected').write_text(''.join('opencode/'+m+'\n' for m in sorted(names)))
+              for d in ['home','config','data','cache','state','work']:
+                  (profile/d).mkdir()
+          PY
+          uid="$(id -u)"; gid="$(id -g)"
+          test "$uid" != 0
+          for label in four one; do
+            p="$root/$label"
+            (
+              cd "$p/work"
+              timeout 40s sudo -n unshare --net -- setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs \
+                env -i HOME="$p/home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+                XDG_CONFIG_HOME="$p/config" XDG_DATA_HOME="$p/data" XDG_CACHE_HOME="$p/cache" XDG_STATE_HOME="$p/state" \
+                OPENCODE_CONFIG="$p/config.json" OPENCODE_MODELS_PATH="$root/models.json" \
+                OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
+                OPENCODE_DISABLE_DEFAULT_PLUGINS=1 \
+                /bin/sh -c 'test "$(id -u)" != 0 && test "$(ls /sys/class/net | wc -l)" -eq 1 && test -e /sys/class/net/lo && exec "$1" models' sh "$root/opencode"
+            ) > "$p/actual"
+            sort "$p/actual" > "$p/sorted"
+            diff -u "$p/expected" "$p/sorted"
+            cat "$p/sorted"
+            echo "OFFLINE_CLIENT_ALLOWLIST_PASS $label"
+          done
+          echo 'OFFICIAL_CLIENT_OFFLINE_PREFLIGHT_PASS; no inference; no credentials'
