@@ -1,0 +1,121 @@
+name: OpenCode official client loopback routing
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-client-routing.yml']
+permissions: {}
+jobs:
+  routing:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Exercise official client against a synthetic local server
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf -- "$root"' EXIT
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 79862500 \
+            https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64-baseline.tar.gz -o "$root/release.tar.gz"
+          echo "8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3  $root/release.tar.gz" | sha256sum -c -
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 25 --max-filesize 33554432 \
+            https://models.opencode.ai/api.json -o "$root/models.json"
+          ROOT="$root" python3 - <<'PY'
+          import os, pathlib, tarfile, shutil
+          root = pathlib.Path(os.environ['ROOT'])
+          with tarfile.open(root/'release.tar.gz', 'r:gz') as t:
+              members=[m for m in t.getmembers() if m.name.removeprefix('./')=='opencode']
+              assert len(members)==1 and members[0].isfile() and 0 < members[0].size < 300_000_000
+              with t.extractfile(members[0]) as src,(root/'opencode').open('xb') as dst:
+                  shutil.copyfileobj(src,dst)
+          (root/'opencode').chmod(0o700)
+          PY
+          cat > "$root/probe.py" <<'PY'
+          import http.server, json, os, pathlib, socket, subprocess, sys, threading, time
+          root=pathlib.Path(sys.argv[1])
+          assert os.getuid()!=0 and os.readlink('/proc/self/ns/net')!=sys.argv[2]
+          assert socket.if_nameindex()==[(1,'lo')]
+          names=['deepseek-v4.1-flash-free','flint-40b-free','mimo-v2.6-flash-free','nemotron-3.5-lightning-free']
+          db=json.loads((root/'models.json').read_bytes())
+          for name in names:
+              cost=db['opencode']['models'][name]['cost']
+              assert {'input','output'}<=cost.keys() and all(type(v) in (int,float) and v==0 for v in cost.values())
+          # One isolated client process and synthetic server per candidate.
+          # This server cannot forward requests; namespace has loopback only.
+          for name in names:
+              model='opencode/'+name
+              profile=root/name
+              profile.mkdir()
+              for d in ['home','config','data','cache','state','work']:
+                  (profile/d).mkdir()
+              records=[]
+              lock=threading.Lock()
+              class Handler(http.server.BaseHTTPRequestHandler):
+                  def log_message(self,*_): pass
+                  def do_POST(self):
+                      try:
+                          size=int(self.headers.get('Content-Length','0'))
+                          assert 0<size<=250000
+                          data=json.loads(self.rfile.read(size))
+                          auth=self.headers.get('Authorization')
+                          cap=data.get('max_tokens',data.get('max_completion_tokens'))
+                          rec={'path':self.path,'model':data.get('model'),'auth_public_or_absent':auth in (None,'Bearer public'),
+                               'tools':len(data.get('tools') or []),'cap':cap}
+                          with lock:
+                              records.append(rec)
+                              n=len(records)
+                          assert n==1 and self.path=='/v1/chat/completions' and rec['model']==name
+                          assert rec['auth_public_or_absent'] and not self.headers.get('x-api-key') and not self.headers.get('x-goog-api-key')
+                          assert rec['tools']==0 and type(cap) is int and 0<cap<=1024
+                      except Exception:
+                          self.send_error(400,'blocked by fixture')
+                          return
+                      self.send_response(200)
+                      self.send_header('Content-Type','text/event-stream')
+                      self.end_headers()
+                      common={'id':'synthetic','object':'chat.completion.chunk','created':0,'model':name}
+                      for delta,finish in [({'role':'assistant','content':'ROUTE_OK'},None),({},'stop')]:
+                          value={**common,'choices':[{'index':0,'delta':delta,'finish_reason':finish}]}
+                          if finish: value['usage']={'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}
+                          self.wfile.write(('data: '+json.dumps(value)+'\n\n').encode())
+                      self.wfile.write(b'data: [DONE]\n\n')
+                      self.wfile.flush()
+              with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+                  thread=threading.Thread(target=server.serve_forever,daemon=True)
+                  thread.start()
+                  config={'enabled_providers':['opencode'],'provider':{'opencode':{'whitelist':[name],
+                          'options':{'baseURL':f'http://127.0.0.1:{server.server_port}/v1'}}},
+                          'model':model,'small_model':model,'permission':{'*':'deny'},'mcp':{},
+                          'autoupdate':False,'agent':{'title':{'model':model},'summary':{'model':model},'compaction':{'model':model}}}
+                  (profile/'settings.json').write_text(json.dumps(config))
+                  env={'HOME':str(profile/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8',
+                       'XDG_CONFIG_HOME':str(profile/'config'),'XDG_DATA_HOME':str(profile/'data'),
+                       'XDG_CACHE_HOME':str(profile/'cache'),'XDG_STATE_HOME':str(profile/'state'),
+                       'OPENCODE_CONFIG':str(profile/'settings.json'),'OPENCODE_MODELS_PATH':str(root/'models.json'),
+                       'OPENCODE_DISABLE_MODELS_FETCH':'1','OPENCODE_DISABLE_PROJECT_CONFIG':'1',
+                       'OPENCODE_DISABLE_AUTOUPDATE':'1','OPENCODE_DISABLE_DEFAULT_PLUGINS':'1',
+                       'OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX':'1024','OPENCODE_DISABLE_AUTOCOMPACT':'1'}
+                  try:
+                      result=subprocess.run([str(root/'opencode'),'run','--model',model,'--agent','plan','--title','Synthetic route check','--format','json','Return only ROUTE_OK. No tools.'],
+                          env=env,cwd=profile/'work',stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=30)
+                      print('CLIENT_REQUESTS',name,json.dumps(records),flush=True)
+                      if result.returncode:
+                          print('CLIENT_EXIT',name,result.returncode,flush=True)
+                          raise SystemExit(1)
+                      events=[json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+                      assert not any(e.get('type') in ('error','tool_use','tool_call') for e in events)
+                      assert ''.join(e.get('part',{}).get('text','') for e in events if e.get('type')=='text').strip()=='ROUTE_OK'
+                      assert len(records)==1 and records[0]['model']==name and records[0]['auth_public_or_absent']
+                      assert records[0]['tools']==0 and type(records[0]['cap']) is int and 0<records[0]['cap']<=1024
+                      print('CLIENT_MOCK_ROUTING_PASS',name,flush=True)
+                  finally:
+                      server.shutdown()
+                      thread.join(timeout=2)
+          print('OFFICIAL_CLIENT_LOOPBACK_ROUTING_PASS; no live inference',flush=True)
+          PY
+          parent_net="$(readlink /proc/self/ns/net)"
+          uid="$(id -u)"; gid="$(id -g)"
+          test "$uid" != 0
+          timeout 150s sudo -n unshare --net -- /bin/bash -c 'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$3/probe.py" "$3" "$4"' sh "$uid" "$gid" "$root" "$parent_net"
