@@ -31,3 +31,12 @@ Sources: https://opencode.ai/ , https://opencode.ai/docs/console/models/ , https
 The complete four-way comparison remains gated on confirmation of the exact zero-cost anonymous inference route and any required trial consent. No inference or paid-model probe was sent, no winner was selected, and no new Hermes provider was enabled.
 
 For the comparison, use one credential-free isolated official client profile per model, with the exact model allowlisted, a single allowed request destination, no redirects, and the same token/time limits. Give all models the same synthetic coding task and the same deliberately defective starter for the repair task. Score syntax, independent hidden WASI cases, exact output, and repair success. Keep transport/rate-limit failures separate from coding failures. Record model ID, finish reason, timing, and artifact hashes. Use only synthetic data. For a winning model, validate any supported official-client adapter first against a temporary Hermes queue with an explicitly allowlisted synthetic memory note. Keep user memory, private files, and production queues outside the external route. Direct free-tier requests from Hermes are not a supported substitute for the OpenCode client.
+
+
+## Single live DeepSeek attempt — 2026-12-03
+
+Commit f8449f6 added a one-shot public standard-runner workflow. [Run 47175444213](https://github.com/barkinam21-pixel/mishnah-kaggle-video/actions/runs/47175444213/job/144499902373) verified the pinned OpenCode v1.19.6 archive and the exact DeepSeek Free zero-price entry before starting the official CLI. The process used a fresh HOME/XDG, a sanitized environment, only the exact provider and model, disabled tools, and no account, API key, paid fallback or payment method. The task was a synthetic CSV normalization program. The workflow prepared three independent WASI cases.
+
+The CLI exceeded the 75-second deadline. The runner log confirms the client was launched but contains no provider result, HTTP status or reported cost. It does not establish whether inference reached the gateway. No verified source was produced, WASI acceptance was not reached and Hermes remained on its existing route. The workflow does not run on manual reruns of the same attempt. No catalog or mock routing suite was rerun.
+
+For any newly authorized attempt, the missing diagnostic is client progress from the ordinary official route: collect narrowly scoped client status on timeout, without printing credentials or enabling a provider fallback. Keep distinct outcomes for route failure and code rejection.
