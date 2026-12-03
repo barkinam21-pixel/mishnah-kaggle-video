@@ -41,6 +41,8 @@ def build_prompt(phase,data):
                "Use open or pathlib read/write methods for workspace files. Workspace Python imports are available. "
                "Do not use native filesystem calls, subprocesses or networking. File content is UTF-8. "
                "Implement general algorithms for the goal rather than hard-coding examples. "
+               "Keep code concise: omit comments and docstrings and avoid unnecessary helpers. "
+               "Run each script only once; include input.txt and note.txt in outputs. "
                "Phone task contract: publish reusable main.py plus input.txt and note.txt. "
                "main.py must read fresh input.txt and update input.txt IN PLACE, not write the result to output.txt. "
                "Preserve the runtime note.txt unless the goal requests changing it; do not reset it to fixture text. "
