@@ -47,7 +47,7 @@ jobs:
           curl --disable -fLsS --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 4700000000 https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf -o model.gguf
           echo '509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c  model.gguf' | sha256sum -c -
           echo CODER7B_WEIGHTS_VERIFIED
-          curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/d85c53a8ddb38219aac56f819df6ce9fa7b3f37c/.devcontainer/evidence/coder7b-f16-47187512303.json -o "$root/failed.json"
+          curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/9808b8dab3c52e5b0394b2ed91c7c3fb9edc8023/.devcontainer/evidence/hermes-coder7b-47189056559.json -o "$root/failed.json"
           cat > "$root/hermes_child.py" <<'PY'
           import json, pathlib, sys
           from hermes_cli.config import DEFAULT_CONFIG
@@ -162,24 +162,25 @@ jobs:
                   evidence=json.loads((root/'failed.json').read_bytes())
                   prior=evidence['source']
                   prior_hash=hashlib.sha256(prior.encode()).hexdigest()
-                  assert prior_hash=='f0f72d8c6e9d3dfb748a4596a8345916a0912cd5166831150cf95cabe7360372'
+                  assert prior_hash=='b4e041a570c1fc3fbed3b72328ea538f42839b93b818a15594a69866d7e88a1f'
                   print('REPAIR_PARENT_SHA256',prior_hash,flush=True)
                   memory_db=root/'synthetic-memory.sqlite3'
                   with contextlib.closing(sqlite3.connect(memory_db)) as db:
-                      workflow_state.remember(db,'codertrial','summary','Write note.txt as distinct=N followed by exactly one LF.',user_confirmed=True)
+                      workflow_state.remember(db,'codertrial','summary','Write note.txt as unique=N followed by exactly one LF.',user_confirmed=True)
                   with contextlib.closing(sqlite3.connect(memory_db)) as db:
                       memory=workflow_state.recall(db,'codertrial')
                   assert set(memory)=={'summary'}
                   print('SYNTHETIC_MEMORY_REOPEN_PASS',flush=True)
-                  prompt=("Repair the exact Python program below. Return JSON with just main.py, the complete corrected file. "
-                          "Keep UTF-8, correct whitespace normalization, ignoring malformed rows, ignoring blank names, ignoring bool, and sorted keys. "
-                          "The current program failed the output check: indent=None does not remove the separator spaces. Set compact comma and colon separators explicitly, and append one LF to input.txt. "
-                          "For note.txt use the exact format in the retrieved note, replacing N with the number of distinct names. "
-                          "Do not hardcode examples. Retrieved note: "+memory['summary']+"\nPrior program:\n"+prior)
+                  prompt=("Repair the prior main.py. Return a JSON object with only main.py containing the complete corrected Python source. "
+                          "The sandbox rejected line 3 with unexpected indentation: your previous reply added one extra initial space to every nonblank line after import json. "
+                          "Remove that one extra space from those lines in the regenerated Python. Every module-level import, assignment, for, and with line begins at column one. "
+                          "Each nested block uses exactly four additional spaces. Keep the existing algorithm, exact compact sorted Unicode JSON and terminal LF. "
+                          "Update the note format per the retrieved note. Check that the code as decoded from JSON compiles before answering. "
+                          "Retrieved note: "+memory['summary']+"\nPrevious failed Python:\n"+prior)
                   cases=[
-                    dict(input='{"name":" c ","quantity":-2}\n{"name":"c","quantity":2}\n{"name":"b","quantity":-4}\n',note='?',expected_input='{"b":-4,"c":0}\n',expected_note='distinct=2\n'),
-                    dict(input='{"name":" ","quantity":50}\n{"name":"bad","quantity":true}\n{"name":"bad","quantity":1.1}\n["no"]\nnot json\n',note='?',expected_input='{}\n',expected_note='distinct=0\n'),
-                    dict(input='{"name":" ים","quantity":5}\n{"name":"ים ","quantity":-2}\n{"name":"z","quantity":-9}\n',note='?',expected_input='{"z":-9,"ים":3}\n',expected_note='distinct=2\n')]
+                    dict(input='{"name":" c ","quantity":-2}\n{"name":"c","quantity":2}\n{"name":"b","quantity":-4}\n',note='?',expected_input='{"b":-4,"c":0}\n',expected_note='unique=2\n'),
+                    dict(input='{"name":" ","quantity":50}\n{"name":"bad","quantity":true}\n{"name":"bad","quantity":1.1}\n["no"]\nnot json\n',note='?',expected_input='{}\n',expected_note='unique=0\n'),
+                    dict(input='{"name":" ים","quantity":5}\n{"name":"ים ","quantity":-2}\n{"name":"z","quantity":-9}\n',note='?',expected_input='{"z":-9,"ים":3}\n',expected_note='unique=2\n')]
                   schema={'type':'object','properties':{'main.py':{'type':'string','minLength':1,'maxLength':6000}},'required':['main.py'],'additionalProperties':False}
                   start=time.monotonic()
                   # The install and launch share only this runner's temporary data root.
