@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 
+import acceptance
 import coding_tasks
 import flexible
 import workflow_state
@@ -13,6 +14,7 @@ FILES = ("input.txt", "note.txt")
 MAX_STEPS = 4
 MAX_WORKFLOWS = 20
 MAX_PENDING = 5
+MAX_PROMPT_FILES = 5000
 
 
 def dump(value):
@@ -36,6 +38,8 @@ def initialize(db):
         db.execute("""CREATE TABLE IF NOT EXISTS autonomous_attempts(
             job TEXT NOT NULL, position INTEGER NOT NULL, task TEXT NOT NULL,
             receipt TEXT, error TEXT NOT NULL, created REAL NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS autonomous_acceptance(
+            job TEXT PRIMARY KEY, cases TEXT NOT NULL)""")
 
 
 def relevant_memory(db, scope, goal):
@@ -62,13 +66,15 @@ def relevant_memory(db, scope, goal):
     return result
 
 
-def submit(db, goal, files, scope="", *, synthetic_confirmed=False):
+def submit(db, goal, files, scope="", *, synthetic_confirmed=False, cases=None):
     if synthetic_confirmed is not True:
         raise ValueError("Synthetic confirmation required")
     if type(goal) is not str or not 1 <= len(goal.encode()) <= 500:
         raise ValueError("Goal bound")
     if set(files) != set(FILES) or any(type(v) is not str or not 1 <= len(v.encode()) <= 1000 for v in files.values()):
         raise ValueError("Input bound")
+    if cases is not None:
+        cases = json.loads(dump(acceptance.validate(cases)))
     initialize(db)
     job = uuid.uuid4().hex
     with db:
@@ -80,6 +86,8 @@ def submit(db, goal, files, scope="", *, synthetic_confirmed=False):
         context = relevant_memory(db, scope, goal)
         db.execute("INSERT INTO autonomous_jobs VALUES(?,?,?,?,?,?,?)",
                    (job, goal, dump(files), dump(context), "queued", None, time.time()))
+        if cases is not None:
+            db.execute("INSERT INTO autonomous_acceptance VALUES(?,?)", (job, dump(cases)))
     return job
 
 
@@ -94,8 +102,16 @@ def status(db, job):
     attempts = [{"position": pos, "task": task, "error": error}
                 for pos, task, error in db.execute(
                     "SELECT position,task,error FROM autonomous_attempts WHERE job=? ORDER BY created", (job,))]
+    checks = db.execute("SELECT cases FROM autonomous_acceptance WHERE job=?", (job,)).fetchone()
     return {"id": job, "goal": row[0], "files": json.loads(row[1]),
-            "context": json.loads(row[2]), "phase": row[3], "error": row[4], "steps": steps, "attempts": attempts}
+            "context": json.loads(row[2]), "phase": row[3], "error": row[4], "steps": steps,
+            "attempts": attempts, "acceptance": json.loads(checks[0]) if checks else None}
+
+
+def _check_acceptance(root, task, cases):
+    manifest = json.loads((root / "file-runs" / task / ".manifest.json").read_text())
+    if manifest.get("independent_acceptance") != acceptance.receipt(cases):
+        raise ValueError("Independent acceptance receipt missing or changed")
 
 
 def completed_outputs(db, root, job):
@@ -112,6 +128,8 @@ def completed_outputs(db, root, job):
         outputs, hashes = workflow_state.read_verified_artifacts(root, step["task"])
         if hashes != receipt.get("sha256") or not set(FILES) <= set(outputs):
             raise ValueError("Workflow artifact receipt changed")
+    if state["acceptance"] is not None:
+        _check_acceptance(root, state["steps"][-1]["task"], state["acceptance"])
     return outputs
 
 
@@ -230,6 +248,8 @@ def advance(db, root, job):
                 return "failed"
             try:
                 outputs, hashes = workflow_state.read_verified_artifacts(root, step["task"])
+                if step["position"] == state["steps"][-1]["position"] and state["acceptance"] is not None:
+                    _check_acceptance(root, step["task"], state["acceptance"])
                 if not set(FILES) <= set(outputs):
                     raise ValueError("Missing required workspace files")
                 files = outputs
@@ -242,19 +262,25 @@ def advance(db, root, job):
                 return "failed"
             if step["phase"] == "submitted":
                 receipt["sha256"] = hashes
-                receipt["verification"] = "model_verdict_and_integrity_only"
+                receipt["verification"] = ("user_cases_v1" if step["position"] == state["steps"][-1]["position"]
+                                            and state["acceptance"] is not None else "model_verdict_and_integrity_only")
                 db.execute("UPDATE autonomous_steps SET phase='complete',receipt=? WHERE job=? AND position=?",
                            (dump(receipt), job, step["position"]))
         waiting = next((step for step in state["steps"] if step["phase"] == "waiting"), None)
         if waiting is None:
             db.execute("UPDATE autonomous_jobs SET phase='complete' WHERE id=?", (job,))
             return "complete"
+        if len(dump(files)) > MAX_PROMPT_FILES:
+            _fail(db, job, "Workspace exceeds next-step prompt limit")
+            return "failed"
         if (db.execute("SELECT count(*) FROM flexible").fetchone()[0] >= 100 or
                 db.execute("SELECT count(*) FROM flexible WHERE phase IN (?,?,?,?)", workflow_state.ACTIVE).fetchone()[0] >= MAX_PENDING):
             return "queue_full"
         task = uuid.uuid4().hex
         spec = {"kind": "files", "goal": waiting["goal"] + " Output input.txt, note.txt and files needed by later steps.",
                 "files": files, "workflow_goal": state["goal"], "memory": state["context"]}
+        if waiting["position"] == state["steps"][-1]["position"] and state["acceptance"] is not None:
+            spec["acceptance"] = state["acceptance"]
         db.execute("INSERT INTO flexible VALUES(?,?,?,?)", (task, dump(spec), "queued", "[]"))
         db.execute("UPDATE autonomous_steps SET task=?,phase='submitted',receipt=? WHERE job=? AND position=?",
                    (task, dump({"spec_sha256": digest(spec)}), job, waiting["position"]))

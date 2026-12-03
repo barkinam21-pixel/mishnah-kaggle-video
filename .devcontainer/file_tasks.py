@@ -62,7 +62,7 @@ def _verify(raw,outputs):
         if item["file"] not in outputs or type(item["contains"]) is not str or not item["contains"] or item["contains"] not in outputs[item["file"]]:raise ValueError("false evidence")
     return evidence
 
-def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None):
+def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None,acceptance_check=None):
     _tables(db);s=flexible.status(db,tid)
     if s["phase"]!="queued" or s["spec"].get("kind")!="files":raise RuntimeError("task refused")
     history=list(s["history"]) if coding_executor else []
@@ -70,7 +70,7 @@ def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None):
         if db.execute("UPDATE flexible SET phase='reserved',history=? WHERE id=? AND phase='queued'",(json.dumps(history),tid)).rowcount!=1:raise RuntimeError("reservation denied")
         db.execute("INSERT OR REPLACE INTO file_leases VALUES(?,?,?)",(tid,owner,time.time()))
     phase="reserved";spec=s["spec"]
-    task={**spec,"kind":"coding"} if coding_executor else spec
+    task={**{key:value for key,value in spec.items() if key!="acceptance"},"kind":"coding"} if coding_executor else spec
     def request(stage,data):
         if deadline is not None and time.monotonic()>=deadline:
             raise RuntimeError("Worker budget exhausted")
@@ -104,6 +104,7 @@ def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None):
                     if any(len(value.encode())>LIMIT for value in outputs.values()):raise ValueError("output bound")
                 evidence=_verify(request("verify",{**task,"files":outputs,"inputs":spec["files"]} if coding_executor else
                                          {"kind":"files","goal":spec["goal"],"files":outputs}),outputs)
+                independent=acceptance_check(outputs) if acceptance_check is not None else None
                 base=pathlib.Path(root)/"file-runs";base.mkdir(mode=0o700,parents=True,exist_ok=True)
                 stage=base/(".stage-"+tid+"-"+uuid.uuid4().hex);stage.mkdir(mode=0o700)
                 hashes={}
@@ -111,9 +112,11 @@ def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None):
                     dest=stage/name;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_bytes(value.encode())
                     hashes[name]=hashlib.sha256(value.encode()).hexdigest()
                 manifest={"files":sorted(outputs),"sha256":hashes,"goal_verified":evidence}
+                if independent is not None:manifest["independent_acceptance"]=independent
                 (stage/".manifest.json").write_text(json.dumps(manifest))
                 os.replace(stage,base/tid)
                 history.append({"attempt":attempt+1,"files":sorted(outputs),"sha256":hashes,"goal_verified":evidence,"committed":True})
+                if independent is not None:history[-1]["independent_acceptance"]=independent
                 flexible.save(db,tid,phase,"passed",history)
                 with db:db.execute("DELETE FROM file_leases WHERE task_id=?",(tid,))
                 return flexible.status(db,tid)

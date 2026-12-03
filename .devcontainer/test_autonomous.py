@@ -44,9 +44,11 @@ class FixturePlanner:
             steps = ["first.py"]
         else:
             assert "helper.py" in data["files"]
-            source = "from pathlib import Path\nfrom helper import suffix\np=Path('input.txt')\np.write_text(p.read_text()+suffix())\n"
-            edits = {"second.py": source}
-            steps = ["second.py"]
+            source = ("from pathlib import Path\nfrom helper import suffix\np=Path('input.txt')\n"
+                      "value=p.read_text()\n"
+                      "p.write_text(value+('' if value.endswith('|first') else '|first')+suffix())\n")
+            edits = {"main.py": source}
+            steps = ["main.py"]
         return json.dumps({"edits": edits, "steps": steps,
                            "outputs": ["input.txt", "note.txt", "helper.py"]})
 
@@ -125,7 +127,8 @@ class MobileRecovery(unittest.TestCase):
                         "value": "csv style original", "revision": "", "action": "save", "synthetic": "yes"}
                 self.assertEqual(request("POST", "/memory", note)[0], 303)
                 payload = {**tokens("/workflow"), "goal": "CSV pipeline", "input": "start",
-                           "note": "note", "scope": "project", "synthetic": "yes"}
+                           "note": "note", "scope": "project", "synthetic": "yes",
+                           "cases": json.dumps([{"input":"new","note":"?","expected_input":"new|first|second","expected_note":"?"}])}
                 self.assertEqual(request("POST", "/workflow", payload)[0], 303)
                 self.assertEqual(request("POST", "/workflow", payload)[0], 409)
                 db = live_flexible.open_queue(root)
@@ -169,11 +172,12 @@ class MobileRecovery(unittest.TestCase):
                 self.assertIn("start|first|second", page)
                 self.assertIn("helper.py", page)
                 self.assertIn("workflow: complete", page)
-                self.assertIn("נדרש אימות עצמאי", page)
+                self.assertIn("עבר בדיקות קבלה", page)
                 (root / "file-runs" / first / "input.txt").write_text("tampered")
                 status, page = request(path="/status")
                 self.assertEqual(status, 200)
                 self.assertIn("שגיאת שלמות בתוצרים", page)
+                self.assertNotIn("עבר בדיקות קבלה", page)
             finally:
                 if proc is not None and proc.poll() is None:
                     proc.terminate()
