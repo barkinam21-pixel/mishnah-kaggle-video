@@ -145,7 +145,7 @@ def execute_wasi(files, steps, outputs, timeout, root):
     with tempfile.TemporaryDirectory(prefix="pilot-wasi-host-") as scratch:
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", "-B", str(WASI_HOST), str(archives), scratch],
+                [sys.executable, "-I", "-B", str(WASI_HOST), str(archives), scratch, str(os.getpid())],
                 input=json.dumps({"files": files, "steps": steps, "outputs": outputs}).encode(),
                 capture_output=True, env={"LANG": "C.UTF-8"}, cwd="/", close_fds=True,
                 timeout=min(timeout, 20),

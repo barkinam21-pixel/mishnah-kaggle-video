@@ -1,10 +1,24 @@
 # Agent Cloud Pilot — final integration acceptance
 
+## Connected mobile workflow (PR #33 follow-up)
+
+The active `hermes_mobile_runtime.py` worker now consumes mobile multi-step workflows through `mobile_queue.run_worker`. `HermesPlanner` asks the existing loopback-only Qwen route for a bounded JSON plan of one to four sequential steps. Each child uses the existing coding executor and publishes its artifacts atomically; the next step receives those files. Plans, child identities, artifact hashes, progress and a snapshot of selected notes are saved in the same private SQLite queue. The scheduler checks child specifications and receipts before continuing. The model's goal verdict is **not** independent verification, and the UI explicitly says so.
+
+The phone's `/workflow` form accepts a synthetic goal, `input.txt`, `note.txt` and an optional memory scope. `/memory` manages explicitly confirmed synthetic notes, with revision-checked updates/deletion. Only notes in the selected scope whose key or value shares a word with the goal are included; up to three notes and 1,200 serialized bytes are snapshotted at submission. They are treated as untrusted task data, not permissions or instructions. They are not sent to external providers. The local queue remains limited to 20 retained workflows, five active workflows and eight files per step. Existing model prompt, file-size, token and time limits still apply.
+
+After an actual worker interruption, the exclusive worker lock and existing file-task recovery reconcile the old task and resume the same workflow. The WASI host also requests a Linux parent-death signal and checks its parent identity, so it cannot continue running after its worker dies. A failed child does not retry automatically: the phone can request one bounded retry, keeping the old child row and an audit record. Integrity failures require investigation. A text-only worker leaves these workflows queued. The supervisor must remain available for automatic continuation; no always-on host was deployed or verified.
+
+Focused validation: `PILOT_CODING_WASI_ROOT=/path/to/pinned-wasi-archives python3 .devcontainer/test_autonomous.py` passed nine cases, including HTTP submission and replay rejection, scoped memory snapshot, adapter routing with a scripted Hermes stand-in, actual termination of a separate worker process while a child was reserved, automatic recovery using the same task ID, cross-step code import in real Wasmtime/WASI, completed-artifact tampering detection, and bounded explicit retry. A separate interrupted-worker case confirmed that its WASI host exits. The process-recovery test uses a scripted planner, **not** live Hermes/Qwen. V29 WASI (8), V30 (5), V31 (10), V29 profile (5), V27 mobile and V26 repair regressions passed after the changes.
+
+The pinned Hermes source was fetched at `1c995639c17da957365945abb9967d30c7cc0cca`, but its runtime and local Qwen weights are not installed here. The documented Qwen download and `hf-mirror.com` both failed DNS resolution, and Python 3.14 required by the pinned Hermes runtime is not installed. Therefore no real Hermes/Qwen workflow or live semantic acceptance was run. No paid inference, Codespace, M3, personal machine, billing change or service deployment was used. This workflow is connected in code but must not be presented as production-ready or independently verified until a real model run and independent validation succeed in an authorized zero-cost environment.
+
+## Earlier V31 acceptance record
+
 ## Scope and safety
 
 This work starts from V31 commit `a5fdac4af1c2c6c7b8916e209718e5203754c0ec` on `agent-cloud-pilot-v31-integrity`. No existing task rows, model credentials, Codespace, or user machine were accessed or changed. No model inference, Codespace startup, paid service, payment method, or GitHub Actions run was used.
 
-V30 and V31 remain opt-in foundations, not a fully autonomous mobile agent. The existing mobile worker reaches the pinned Hermes planner, authenticated local Qwen endpoint, and explicit WASI executor through `hermes_mobile_runtime.py`; it does not connect the V31 DAG scheduler or its memory to Hermes. Workflow verification requires a trusted, deterministic verifier, which arbitrary model-generated tasks do not currently provide. Memory therefore remains explicit local storage and is not automatically inserted into prompts.
+At this checkpoint V30 and V31 were opt-in foundations, not a fully autonomous mobile agent. The V31 DAG scheduler still requires a trusted independent verifier and is unchanged. The later connected mobile workflow above uses a separate bounded sequential scheduler and explicit memory snapshots; it does not claim independent semantic verification.
 
 ## Changes
 
@@ -49,7 +63,7 @@ Sources: [DeepSeek metadata](https://github.com/anomalyco/models.dev/blob/dev/pr
 
 - The current environment cannot confirm the account's Codespaces included compute/storage balance or enforced zero-dollar spend. Existing runtime gates require operator confirmation but cannot independently verify account billing settings. Do not start or resume a Codespace until those account settings and private-port visibility are verified.
 - Cloudflare Workers Free currently documents 100,000 requests/day and 10 ms CPU per invocation. That is not a suitable always-on host for a supervised Hermes/Qwen process and WASI worker. Public GitHub-hosted Actions standard runners are free for public repositories but are ephemeral jobs, not a persistent queue or worker. Neither service was deployed or invoked.
-- The V31 DAG scheduler still lacks an autonomous Hermes planning/admission loop, and mobile UI does not create or resume multi-step workflows. A trusted independent verifier for general code tasks, verified account-level zero-spend controls, and a live existing-Codespace Hermes/Qwen test remain prerequisites. Until those are resolved, the full mobile autonomous-agent acceptance is blocked.
+- The V31 DAG scheduler itself is not connected to the mobile worker; see the later sequential integration above. A trusted independent verifier for general code tasks, verified account-level zero-spend controls, and a live Hermes/Qwen test remain prerequisites. Until those are resolved, full mobile autonomous-agent acceptance is blocked.
 
 ## Offline test setup
 

@@ -2,8 +2,10 @@
 import hashlib
 import json
 import os
+import ctypes
 from pathlib import Path
 import resource
+import signal
 import stat
 import sys
 import zipfile
@@ -26,6 +28,15 @@ path_filestat_get path_filestat_set_times path_link path_open path_readlink
 path_remove_directory path_rename path_symlink path_unlink_file
 poll_oneoff proc_exit sched_yield random_get sock_accept sock_recv sock_send sock_shutdown
 """.split())
+
+
+def require_parent(parent):
+    """Do not leave a guest executing after its worker dies."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "Cannot bind WASI host to worker lifetime")
+    if os.getppid() != parent:
+        raise RuntimeError("WASI worker exited before host initialization")
 
 
 def extract(source, destination, pin):
@@ -122,6 +133,7 @@ def run(root, directory, request):
             return {"files": {name: files[name] for name in request["outputs"]}}
 
 if __name__ == "__main__":
+    require_parent(int(sys.argv[3]))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     # Independent CPU and virtual-address limits for the compiler/host process.
     resource.setrlimit(resource.RLIMIT_CPU, (18, 18))

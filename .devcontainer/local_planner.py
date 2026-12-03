@@ -18,6 +18,9 @@ def _object(properties,required=None):
 
 def response_schema(phase,data):
     """Constrain syntax without encoding the answer; deterministic checks still apply."""
+    if phase=="workflow_plan" and data.get("kind")=="workflow":
+        return _object({"steps":{"type":"array","minItems":1,"maxItems":4,
+                                 "items":_object({"goal":{"type":"string","minLength":1,"maxLength":350}})}})
     if data.get("kind") not in ("files","coding") or phase=="plan":return None
     if data["kind"]=="coding" and phase!="verify":
         path={"type":"string","minLength":1,"maxLength":96}
