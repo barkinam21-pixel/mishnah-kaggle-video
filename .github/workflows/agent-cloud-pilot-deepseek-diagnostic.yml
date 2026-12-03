@@ -1,0 +1,114 @@
+name: One authorized anonymous DeepSeek diagnostic
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-deepseek-diagnostic.yml']
+permissions: {}
+jobs:
+  acceptance:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Run the official anonymous client and score the output in WASI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf -- "$root"' EXIT
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 79862500 \
+            https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64-baseline.tar.gz -o "$root/release.tar.gz"
+          echo "8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3  $root/release.tar.gz" | sha256sum -c -
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 25 --max-filesize 33554432 \
+            https://models.opencode.ai/api.json -o "$root/models.json"
+          ROOT="$root" python3 - <<'PY'
+          import os, pathlib, tarfile, shutil
+          root = pathlib.Path(os.environ['ROOT'])
+          with tarfile.open(root/'release.tar.gz', 'r:gz') as t:
+              members=[m for m in t.getmembers() if m.name.removeprefix('./')=='opencode']
+              assert len(members)==1 and members[0].isfile() and 0 < members[0].size < 300_000_000
+              with t.extractfile(members[0]) as src,(root/'opencode').open('xb') as dst:
+                  shutil.copyfileobj(src,dst)
+          (root/'opencode').chmod(0o700)
+          PY
+          cd "$root"
+          grep -q . models.json
+          mkdir wasi trusted
+          curl --disable -fLsS --proto '=https' --proto-redir '=https' --max-time 45 https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.9/python-3.14.9-wasi_sdk-24.zip -o wasi/python-3.14.9-wasi_sdk-24.zip
+          curl --disable -fsS --proto '=https' --max-time 20 https://pypi.org/pypi/wasmtime/51.0.0/json -o wheel-index.json
+          wheel_url="$(python3 -c 'import json; print(next(x["url"] for x in json.load(open("wheel-index.json"))["urls"] if x["filename"]=="wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl" and x["digests"]["sha256"]=="cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c"))')"
+          case "$wheel_url" in https://files.pythonhosted.org/*) ;; *) exit 1;; esac
+          curl --disable -fsS --proto '=https' --max-time 30 "$wheel_url" -o wasi/wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl
+          for file in coding_tasks.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py acceptance.py client_timeout_diagnostics.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/823b02df630fb40f6c5f1162fadf2ead3fbe8f44/.devcontainer/$file" -o "trusted/$file"
+          done
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I - "$root" <<'PY'
+          import json, os, pathlib, subprocess, sys, hashlib, ast, re
+          root = pathlib.Path(sys.argv[1])
+          assert os.getuid() != 0
+          name = 'deepseek-v4.1-flash-free'
+          model = 'opencode/' + name
+          db = json.loads((root / 'models.json').read_bytes())
+          entry = db['opencode']['models'][name]
+          cost = entry['cost']
+          assert {'input', 'output'} <= cost.keys() and all(type(v) in (int, float) and v == 0 for v in cost.values())
+          assert not entry.get('status') == 'deprecated'
+          # Keep the official provider endpoint, with its built-in anonymous public marker.
+          profile = root / 'profile'
+          for d in ['home','config','data','cache','state','work']:
+              (profile / d).mkdir(parents=True, exist_ok=True)
+          config = {'enabled_providers':['opencode'],'provider':{'opencode':{'whitelist':[name]}},
+                    'model':model,'small_model':model,'permission':{'*':'deny'},'mcp':{},
+                    'autoupdate':False,'agent':{a:{'model':model} for a in ('title','summary','compaction')}}
+          config_path = profile / 'settings.json'
+          config_path.write_text(json.dumps(config))
+          env = {'HOME':str(profile/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8',
+                 **{'XDG_'+k+'_HOME':str(profile/v) for k,v in [('CONFIG','config'),('DATA','data'),('CACHE','cache'),('STATE','state')]},
+                 'OPENCODE_CONFIG':str(config_path),'OPENCODE_MODELS_PATH':str(root/'models.json'),
+                 'OPENCODE_DISABLE_MODELS_FETCH':'1','OPENCODE_DISABLE_PROJECT_CONFIG':'1',
+                 'OPENCODE_DISABLE_AUTOUPDATE':'1','OPENCODE_DISABLE_DEFAULT_PLUGINS':'1',
+                 'OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX':'1024','OPENCODE_DISABLE_AUTOCOMPACT':'1'}
+          sys.path.insert(0,str(root/'trusted'))
+          import coding_tasks, acceptance
+          from client_timeout_diagnostics import run_once
+          os.environ['PILOT_CODING_WASI_ROOT'] = str(root/'wasi')
+          cases = [
+              dict(input='"19",bad\n-2,+4,4\n',note='?',expected_input='-2,4,19\n',expected_note='count=3;sum=21\n'),
+              dict(input='bad,NaN\n,\n',note='?',expected_input='',expected_note='count=0;sum=0\n'),
+              dict(input='"7,8", "23"\r\n-17,+3,3\r\n',note='?',expected_input='-17,3,23\n',expected_note='count=3;sum=9\n'),
+          ]
+          prompt = ("Return only a complete Python main.py, without Markdown or tools. Read input.txt as standard CSV "
+                    "with quoted fields and multiple records, using csv.reader with skipinitialspace=True. Strip each field, keep only signed or unsigned ASCII "
+                    "integers, discard invalid fields, sort and deduplicate by numeric value. Rewrite input.txt with "
+                    "comma-separated values followed by one LF, or zero bytes when empty. Write note.txt as "
+                    "'count=N;sum=S' followed by one LF, using the distinct values. Use standard library only.")
+          # Verify existing pinned acceptance archives before sending the one live request.
+          for file, expected in [('python-3.14.9-wasi_sdk-24.zip','8de7834105edef8db8a13299e2587cf8945021dd8764f2691d83bbc25129dfa2'),('wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl','cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c')]:
+              assert hashlib.sha256((root/'wasi'/file).read_bytes()).hexdigest()==expected
+          print('ANONYMOUS_DEEPSEEK_REQUEST',model,flush=True)
+          result, diagnostic = run_once([str(root/'opencode'),'--pure','--print-logs','--log-level','INFO','run','--model',model,'--agent','plan','--title',
+                                   'Synthetic CSV acceptance','--format','json',prompt],env=env,cwd=profile/'work',timeout=75)
+          print('CLIENT_DIAGNOSTIC',json.dumps(diagnostic,sort_keys=True),flush=True)
+          if result is None:
+              print('DEEPSEEK_DIAGNOSTIC_TIMEOUT; no retry',flush=True)
+              raise SystemExit(1)
+          events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+          errors = [e for e in events if e.get('type') in ('error','tool_use','tool_call')]
+          if result.returncode or errors:
+              print('MODEL_REQUEST_FAILED',result.returncode,[e.get('type') for e in errors],flush=True)
+              raise SystemExit(1)
+          finish = [e.get('part',{}) for e in events if e.get('type')=='step_finish']
+          assert len(finish)==1 and finish[0].get('reason')=='stop', 'Unexpected generation completion'
+          assert type(finish[0].get('cost')) in (int,float) and finish[0]['cost'] == 0, 'Client did not report zero cost'
+          print('MODEL_ZERO_COST_REPORTED',finish[0].get('tokens'),flush=True)
+          code = ''.join(e.get('part',{}).get('text','') for e in events if e.get('type')=='text').strip()
+          fence = re.fullmatch(r'\x60\x60\x60(?:python)?\s*\n(.*)\n\x60\x60\x60',code,re.S)
+          if fence:
+              code = fence.group(1)
+          assert 0 < len(code.encode()) <= 6000
+          # Parse only inside the existing bounded WASI interpreter; no host execution.
+          receipt = acceptance.check(cases,{'main.py':code},coding_tasks.execute)
+          print('INDEPENDENT_WASI_PASS',json.dumps(receipt),hashlib.sha256(code.encode()).hexdigest(),flush=True)
+          print('VERIFIED_SOURCE_JSON',json.dumps(code),flush=True)
+          PY
