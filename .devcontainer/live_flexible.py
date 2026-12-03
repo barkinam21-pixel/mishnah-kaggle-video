@@ -10,6 +10,10 @@ def build_prompt(phase,data):
     if phase=="workflow_plan":
         if data.get("kind")!="workflow":raise ValueError("workflow kind")
         return ("Plan a synthetic coding task as one to four ordered, distinct, practical steps. "
+                "Use ONE self-contained implementation-and-validation step for a single transformation. "
+                "Do not split reading, transforming, writing and checking into separate steps. "
+                "Use multiple steps only for distinct deliverables explicitly required by the goal. "
+                "Do not introduce temporary output files or stdout as the final result. "
                 "Each step receives the files exported by the preceding step; retain input.txt and note.txt "
                 "and export any additional files needed by later steps. At most eight files; keep the "
                 "serialized workspace under 5000 characters for the next step. "
