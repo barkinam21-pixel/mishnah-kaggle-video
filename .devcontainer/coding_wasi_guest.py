@@ -9,6 +9,9 @@ import re
 import sys
 import traceback
 
+if 'syntax_diagnostic' not in globals():
+    from coding_syntax import syntax_diagnostic
+
 MAX_FILE = 32_768
 MAX_TOTAL = 65_536
 MAX_FILES = 8
@@ -121,6 +124,11 @@ class Log(io.TextIOBase):
 
 
 def main(request):
+    diagnostic = syntax_diagnostic(request["files"])
+    if diagnostic is not None:
+        return {"error": diagnostic}
+    if request["step"] is None:
+        return {"files": request["files"]}
     workspace = Workspace(request["files"])
     path = request["step"]
     source = workspace.files[path]

@@ -61,7 +61,10 @@ def build_prompt(phase,data):
                          'Edits maps each path to its complete file contents. Steps name up to two '
                          'Python scripts to run in order, e.g. a program and its test. Outputs name final files to '
                          'publish. All edited files are also exported. Create reusable code for processing tasks. '
-                         'Repair using the prior candidate and error. Every attempt starts from the original files.')
+                         'Python source must decode from JSON to real line breaks; use parentheses rather than backslash line continuations. '
+                         'Preserve intentional string escapes. On repair, fix the exact file, line and column in the diagnostic; '
+                         'do not repeat invalid source or omit required execution merely to hide the error. '
+                         'Return complete corrected source. Every attempt starts from the original files.')
     return intro+" "+instruction+" Phase: "+phase+" Data: "+payload
 
 class FreePlanner:

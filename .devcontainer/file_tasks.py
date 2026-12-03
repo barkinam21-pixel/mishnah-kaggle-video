@@ -124,6 +124,9 @@ def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None,acceptance_ch
                 # Give the next model attempt the failed candidate and what actually
                 # happened, not just a generic error. Bound persisted feedback.
                 failure={"attempt":attempt+1,"error":str(exc)[:500]}
+                if (coding_executor and attempt and failure["error"].startswith("SyntaxError:")
+                        and history[-1].get("error")==failure["error"]):
+                    failure["repeated_syntax_diagnostic"]=True
                 if isinstance(raw,str):failure["candidate"]=raw[:coding_tasks.MAX_REPLY if coding_executor else 800]
                 if outputs is not None:
                     failure["observed_outputs"]={name:value[:160] for name,value in outputs.items()}

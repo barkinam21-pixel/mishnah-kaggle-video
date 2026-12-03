@@ -23,6 +23,7 @@ WASI_ROOT = "PILOT_CODING_WASI_ROOT"
 WASI_HOST = pathlib.Path(__file__).with_name("coding_wasi_host.py").resolve()
 WASI_FILE_BUDGET = 65_536
 RUNNER = pathlib.Path(__file__).with_name("coding_sandbox_runner.py").resolve()
+SYNTAX = pathlib.Path(__file__).with_name("coding_syntax.py").resolve()
 
 
 def file_name(name):
@@ -99,10 +100,9 @@ def sandbox_command():
         "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
         "--ro-bind-try", "/usr/lib64", "/usr/lib64",
         "--ro-bind", "/dev/null", "/dev/null",
-        "--ro-bind", str(RUNNER), "/runner.py",
         "--size", str(8 * 1024 * 1024), "--tmpfs", "/work",
         "--remount-ro", "/", "--chdir", "/work",
-        "--", "/usr/bin/python3", "-I", "-S", "-B", "/runner.py",
+        "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", SYNTAX.read_text() + "\n" + RUNNER.read_text(),
     ]
 
 
