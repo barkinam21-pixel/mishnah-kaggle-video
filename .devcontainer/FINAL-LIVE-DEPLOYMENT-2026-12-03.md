@@ -1,3 +1,23 @@
+# Final observed state — 2026-12-03, after real stop/start
+
+**NOT READY for final autonomous phone acceptance.** The genuine small Hermes→local Qwen→WASI accept trial passed, but both required CSV tasks failed final independent checks. No failed task was manually marked passed, no retry cap was cleared, and earlier model-passing stages are explicitly historical.
+
+The existing Codespace was actually stopped and started again: the kernel boot ID changed. All seven queue/history/memory table snapshots matched exactly; their canonical digest remained `f7f0f1aee95c884d7fe7495cf0c6bb368c8839a825872564a2699c1e6ecb764a`. All stored artifact bytes/SHA256 and existing installation file size/mtime metadata matched, and the pinned Hermes Git commit remained unchanged. This proves persistence of the observed **failed** task states, not recovery of successfully completed complex tasks.
+
+The original `0d317420e2bb474e8f93360a5c497bbb` has 23 history entries and final phase **failed**. The constrained JSON plan fix passed a real Hermes/Qwen trial (83 completion tokens). The subsequent missing-io execution error entered actual model repair; repaired code executed and the model approved it, but independent exact acceptance rejected the summary's missing terminal newline. Further real fresh WASI revalidation found a substantive no-valid-number error too: input becomes a newline and summary uses None for extrema. Quote/plus-signed normal cases produced the correct sorted values, but this is not full acceptance.
+
+Workflow `30c35a51d4064905bd7c066383394c4d` is **failed**. Its replacement final child `3aa1c11b0dc54a2695db8f3ccad02de9` twice used `csv.reader([text])`; fresh multi-line input failed even though normalized initial input and the model verdict passed. Its one-retry boundary remains intact. Synthetic memory `final-live/csv_summary` revision 1 and the exact snapshot persisted.
+
+The private dashboard was restarted after the whole-Codespace restart as PID1320, listening only on 127.0.0.1:8765. Official gh reports the forwarded port private. Its session password rotated and remains only in /home/node/final-phone-private.log. The empty queue does not reload the model. This is a running private dashboard, **not** a claim that phone visual interaction or general autonomous coding acceptance passed. The cloud-browser private app origin restriction was not bypassed or retried.
+
+Final signed-in GitHub billing UI: Codespaces consumed $1.85, discounts $1.85, billable $0; zero-dollar Codespaces budget still says Usage blocked. Account month-to-date figures may lag. No purchase, new paid AI route, M3 operation, personal-machine operation, or Hermes/Qwen reinstall was performed. One anonymous OpenCode synthetic diagnostic passed the existing exact zero-price metadata/catalog checks; it did not receive private data or replace the offline production route.
+
+Raw synthetic task histories, prior artifacts, genuine accept sources, SHA256 receipts, independent observations and real-restart evidence are committed under [evidence/final-live-2026-12-03](evidence/final-live-2026-12-03/README.md), evidence commit `c4ac0a8422a8865eee87f7525f658af871ee3884`.
+
+Next work is substantive coding-agent repair reliability, not installation: preserve the current IDs/history and failed evidence; address repeated faulty CSV generation, faithful use of exception feedback, empty-result handling and exact output formatting under the existing bounds. Do not clear retry counters or weaken acceptance/isolation to get a green state. Retest targeted live compatibility only; do not repeat the passed small accept or the old nine regressions without a new reason. Actual phone UI acceptance remains outstanding. No always-on free host or keep-alive bypass was introduced.
+
+---
+
 # Final live deployment — 2026-12-03
 
 ## Real acceptance passed
