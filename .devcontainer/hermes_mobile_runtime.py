@@ -90,6 +90,15 @@ def require_private_port():
     if len(matches)!=1 or matches[0].get("visibility")!="private":
         raise RuntimeError("Dashboard port 8765 is not verified private")
 
+def pending_work(root):
+    """Do not reload a local model merely to poll an empty durable queue."""
+    db=live_flexible.open_queue(root)
+    try:
+        autonomous.initialize(db)
+        return bool(db.execute("SELECT 1 FROM flexible WHERE phase IN ('queued','reserved','planned','repair') LIMIT 1").fetchone()
+                    or db.execute("SELECT 1 FROM autonomous_jobs WHERE phase IN ('queued','planning','running') LIMIT 1").fetchone())
+    finally:db.close()
+
 def serve():
     local_cpu.gates()
     installed(INSTALL)
@@ -104,6 +113,9 @@ def serve():
     failures=0
     try:
         while True:
+            if not pending_work(QUEUE):
+                time.sleep(2)
+                continue
             try:
                 result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,1,600),check=False,timeout=920)
                 print("V29_WORKER_EXIT",result.returncode,flush=True)
