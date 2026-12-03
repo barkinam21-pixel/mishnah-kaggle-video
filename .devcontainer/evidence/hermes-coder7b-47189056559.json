@@ -1,0 +1,15 @@
+{
+  "kind": "native_hermes_repair_candidate",
+  "run_id": 47189056559,
+  "job_id": 144549110962,
+  "parent_source_sha256": "f0f72d8c6e9d3dfb748a4596a8345916a0912cd5166831150cf95cabe7360372",
+  "source_sha256": "b4e041a570c1fc3fbed3b72328ea538f42839b93b818a15594a69866d7e88a1f",
+  "source": "import json\n\n totals = {}\n for line in open('input.txt', 'r', encoding='utf-8'):\n     try:\n         item = json.loads(line)\n         if isinstance(item, dict) and 'name' in item and 'quantity' in item and isinstance(item['name'], str) and isinstance(item['quantity'], int) and not isinstance(item['quantity'], bool):\n             name = item['name'].strip()\n             if name:\n                 totals[name] = totals.get(name, 0) + item['quantity']\n     except json.JSONDecodeError:\n         continue\n\n with open('input.txt', 'w', encoding='utf-8') as f:\n     f.write(json.dumps(totals, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\\n')\n\n with open('note.txt', 'w', encoding='utf-8') as f:\n     f.write(f\"distinct={len(totals)}\\n\")",
+  "accepted": false,
+  "observed_failure": "Independent acceptance case 1 failed: Check Python syntax and escaped newlines.",
+  "output_demonstrated_pilot_memory_prefix": "distinct=",
+  "generation_seconds": 112.29,
+  "completion_tokens": 226,
+  "model_peak_kib": 5127020,
+  "combined_sampled_rss_kib": 5443908
+}
