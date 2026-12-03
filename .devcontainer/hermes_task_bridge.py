@@ -66,6 +66,7 @@ class HermesPlanner:
         print("V25_NATIVE_PHASE_BEGIN",phase,flush=True)
         result=agent.run_conversation(prompt)
         raw=result.get("final_response")
+        raw=local_planner.plan_text(phase,data,raw)
         tokens=getattr(agent,"session_completion_tokens",None)
         complete=result.get("completed") is not False and not result.get("partial") and not result.get("failed")
         status="complete" if complete else "incomplete"
