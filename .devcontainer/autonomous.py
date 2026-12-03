@@ -279,6 +279,10 @@ def advance(db, root, job):
         task = uuid.uuid4().hex
         spec = {"kind": "files", "goal": waiting["goal"] + " Output input.txt, note.txt and files needed by later steps.",
                 "files": files, "workflow_goal": state["goal"], "memory": state["context"]}
+        prior = db.execute("SELECT error FROM autonomous_attempts WHERE job=? AND position=? ORDER BY created DESC LIMIT 1",
+                           (job, waiting["position"])).fetchone()
+        if prior:
+            spec["retry_feedback"] = prior[0][:500]
         if waiting["position"] == state["steps"][-1]["position"] and state["acceptance"] is not None:
             spec["acceptance"] = state["acceptance"]
         db.execute("INSERT INTO flexible VALUES(?,?,?,?)", (task, dump(spec), "queued", "[]"))
