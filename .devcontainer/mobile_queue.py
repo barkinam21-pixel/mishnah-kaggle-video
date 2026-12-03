@@ -231,7 +231,7 @@ def run_worker(root,planner_factory,limit=5,seconds=600,*,coding_executor=None,s
                     if not hasattr(ask,"planner"):ask.planner=planner_factory()
                     return ask.planner.ask(phase,data)
                 checks=spec.get("acceptance")
-                if checks is not None and (not is_workflow or coding_executor is None):raise RuntimeError("Independent acceptance requires workflow coding executor")
+                if checks is not None and coding_executor is None:raise RuntimeError("Independent acceptance requires workflow coding executor")
                 check=(lambda outputs:acceptance.check(checks,outputs,coding_executor,deadline)) if checks is not None else None
                 try:result=file_tasks.run(db,tid,ask,root,owner,coding_executor=coding_executor,
                                           deadline=deadline if coding_executor else None,acceptance_check=check)
