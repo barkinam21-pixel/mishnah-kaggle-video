@@ -86,6 +86,11 @@ jobs:
           env -i PATH="$PATH" HOME="$root/install-home" LANG=C.UTF-8 CI=1 GIT_TERMINAL_PROMPT=0 HERMES_HOME="$root/install-home/.hermes" \
             timeout 650s bash "$root/hermes-install.sh" --commit "$hermes_pin" --dir "$root/install-home/.hermes/hermes-agent" --hermes-home "$root/install-home/.hermes" --non-interactive --skip-browser --skip-computer-use
           test "$(git -C "$root/install-home/.hermes/hermes-agent" rev-parse HEAD)" = "$hermes_pin"
+          dotenv="$root/install-home/.hermes/.env"
+          if test -f "$dotenv"; then
+            cmp -s "$dotenv" "$root/install-home/.hermes/hermes-agent/.env.example"
+          fi
+          : > "$dotenv"
           cp "$root/hermes_child.py" "$root/install-home/.hermes/hermes-agent/pilot_coder7b_experiment.py"
           curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/87b97934594735149b5b622a8a70c148fcd1178b/.devcontainer/workflow_state.py -o "$root/trusted/workflow_state.py"
           cat > "$root/probe.py" <<'PY'
@@ -181,10 +186,7 @@ jobs:
                   # Switching data roots would ask the launcher to install packages again offline.
                   home=root/'install-home'
                   profile=home/'.hermes'
-                  dotenv=profile/'.env'
-                  if dotenv.is_file() and any(line.strip() and not line.lstrip().startswith('#')
-                                              for line in dotenv.read_text().splitlines()):
-                      raise RuntimeError('Unexpected active settings in the fresh Hermes dotenv')
+
                   work=root/'hermes-work'
                   work.mkdir(mode=0o700)
                   source=root/'install-home/.hermes/hermes-agent'
