@@ -1,7 +1,7 @@
 """Separate opt-in phone supervisor. Old runtime/queue schema remain unchanged."""
 import fcntl,json,os,pathlib,secrets,socket,subprocess,sys,tempfile,threading,time,uuid
 import coder7b_model,coder7b_snapshot,coding_tasks,local_cpu,pilot,mobile_queue,hermes_mobile_runtime as old
-import hermes_local_gate
+import hermes_local_gate,coder7b_promotion
 
 HERE=pathlib.Path(__file__).resolve()
 STAGE=pilot.DEFAULT_ROOT/'hermes-coder7b-stage'
@@ -30,6 +30,12 @@ def gates():
 
 def prepare():
     gates()
+    subprocess.run(['sudo','-n','unshare','--net','--','true'],check=True,timeout=10)
+    with (STAGE/'supervisor.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        _prepare()
+
+def _prepare():
     coder7b_model.prepare(MODEL,local_cpu.ROOT/'llama.tar.gz')
     home=INSTALL/'install-home';profile=home/'.hermes';source=profile/'hermes-agent'
     if not home.exists():
@@ -45,6 +51,21 @@ def prepare():
     dotenv.write_bytes(b'');dotenv.chmod(0o600)
     print('CODER7B_PREPARED_NOT_ACTIVATED',flush=True)
 
+
+def resident_tree_kib():
+    entries={}
+    for path in pathlib.Path('/proc').glob('[0-9]*/status'):
+        try:
+            data=dict(line.split(':',1) for line in path.read_text().splitlines() if ':' in line)
+            entries[int(path.parent.name)]=(int(data['PPid']),int(data.get('VmRSS','0 kB').split()[0]))
+        except (OSError,KeyError,ValueError):continue
+    owned={os.getpid()}
+    while True:
+        new=owned|{pid for pid,(parent,_) in entries.items() if parent in owned}
+        if new==owned:return sum(entries.get(pid,(0,0))[1] for pid in owned)
+        owned=new
+
+
 def offline(install,model,queue,wasi):
     hermes_local_gate.require_network_gate(allow_guard=False)
     if os.environ.get('PILOT_OFFLINE_REQUIRED')!='1':raise RuntimeError('Missing offline gate')
@@ -58,15 +79,24 @@ def offline(install,model,queue,wasi):
     previous=config.read_bytes() if config.exists() else None
     marker.touch(mode=0o600,exist_ok=False)
     module='pilot_coder7b_'+uuid.uuid4().hex;shim=source/(module+'.py')
+    stop=threading.Event();peaks=[]
+    def sample():
+        while not stop.is_set():
+            peaks.append(resident_tree_kib());stop.wait(.25)
+    sampler=threading.Thread(target=sample,daemon=True);sampler.start()
     try:
         with coder7b_model.session(model) as token,tempfile.TemporaryDirectory(prefix='worker-',dir=install) as d:
             shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
             env={'HOME':str(home),'HERMES_HOME':str(profile),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONNOUSERSITE':'1','PILOT_OFFLINE_REQUIRED':'1','PILOT_BOUNDED_CONTEXT':'8192','HF_HUB_OFFLINE':'1','PILOT_QUEUE':str(queue),coding_tasks.WASI_ROOT:str(wasi)}
             subprocess.run([str(launcher),'--run-module',module,str(HERE)],input=token,text=True,env=env,cwd=d,check=True,timeout=1080)
     finally:
+        stop.set();sampler.join(timeout=2)
+        peak=max(peaks+[resident_tree_kib()])
+        print('CODER7B_COMBINED_PEAK_KIB',peak,flush=True)
         shim.unlink(missing_ok=True);marker.unlink(missing_ok=True)
         if previous is None:config.unlink(missing_ok=True)
         else:config.write_bytes(previous);config.chmod(0o600)
+    if peak>7*1024**2:raise RuntimeError('Combined sampled RSS above limit')
 
 def isolated_command(queue,wasi):
     subprocess.run(['sudo','-n','unshare','--net','--','true'],check=True,timeout=10)
@@ -74,8 +104,63 @@ def isolated_command(queue,wasi):
             'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 1190 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7"',
             'sh',str(os.getuid()),str(os.getgid()),str(HERE),str(INSTALL),str(MODEL),str(queue),str(wasi)]
 
+
+def trial():
+    """Use the real mobile worker on a NEW synthetic queue; never consume the old one."""
+    import acceptance,autonomous,live_flexible,workflow_state
+    wasi=gates();coder7b_model.verify(MODEL);old.installed(INSTALL)
+    command_check=isolated_command(QUEUE,wasi)
+    with (STAGE/'supervisor.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reserve:
+            reserve.bind(('127.0.0.1',8765));reserve.listen()
+            root=STAGE/'trials'/uuid.uuid4().hex
+            root.mkdir(mode=0o700,parents=True)
+            queue=root/'queue'
+            # Starting a fresh trial invalidates previous approval; retain evidence.
+            receipt_path=STAGE/'trial-receipt.json'
+            if receipt_path.exists():
+                receipt_path.rename(root/'previous-trial-receipt.json')
+            note='For summary output in note.txt use the exact prefix rows= before the count, followed by one LF.'
+            db=live_flexible.open_queue(queue)
+            try:
+                workflow_state.remember(db,'cutover','summary',note,user_confirmed=True)
+            finally:db.close()
+            cases=[
+                dict(input='   \n\t\n',note='?',expected_input='',expected_note='rows=0\n'),
+                dict(input=' A \n B\n A\n\n',note='?',expected_input='A\nB\nA\n',expected_note='rows=3\n'),
+                dict(input='  ים  \n\nא\n',note='?',expected_input='ים\nא\n',expected_note='rows=2\n')]
+            db=live_flexible.open_queue(queue)
+            try:
+                job=autonomous.submit(db,'In exactly ONE step create reusable main.py. Read fresh input.txt, trim each line, discard blank lines, preserve order and duplicates, rewrite input.txt with one LF per retained line (zero bytes if empty). Write note.txt with the summary prefix from retrieved memory followed by the number of retained lines and one LF. Export main.py, input.txt, note.txt.',
+                    {'input.txt':' A \n\n b\nA\n','note.txt':'?'},'cutover',synthetic_confirmed=True,cases=cases)
+            finally:db.close()
+            log=root/'worker.log'
+            with log.open('xb') as out:
+                subprocess.run(isolated_command(queue,wasi),stdout=out,stderr=out,check=True,timeout=1210)
+            lines=log.read_text(errors='replace').splitlines()
+            peaks=[int(x.split()[-1]) for x in lines if x.startswith('CODER7B_COMBINED_PEAK_KIB ')]
+            if len(peaks)!=1 or not 0<peaks[0]<=7*1024**2:raise RuntimeError('Combined peak gate failed')
+            db=live_flexible.open_queue(queue)
+            try:
+                state=autonomous.status(db,job)
+                if state['phase']!='complete' or len(state['steps'])!=1:raise RuntimeError('Isolated workflow did not complete')
+                if not any(n['value']==note for n in state['context']):raise RuntimeError('Reopened memory not selected')
+                if state['steps'][0]['receipt']['verification']!='user_cases_v1':raise RuntimeError('Independent acceptance missing')
+                outputs=autonomous.completed_outputs(db,queue,job)
+                if outputs.get('input.txt')!='A\nb\nA\n' or outputs.get('note.txt')!='rows=3\n':raise RuntimeError('Initial artifact mismatch')
+                expected=acceptance.receipt(cases)
+                task=state['steps'][0]['task']
+                manifest=json.loads((queue/'file-runs'/task/'.manifest.json').read_text())
+                if manifest.get('independent_acceptance')!=expected:raise RuntimeError('Receipt mismatch')
+            finally:db.close()
+            coder7b_promotion.write_receipt(receipt_path,SPACE,HERE.parent,job,expected,peaks[0])
+            print('CODER7B_CUTOVER_TRIAL_PASS',job,flush=True)
+
+
 def serve():
     wasi=gates();coder7b_model.verify(MODEL);old.installed(INSTALL)
+    coder7b_promotion.require_receipt(STAGE/'trial-receipt.json',SPACE,HERE.parent)
     # Fail closed if a true offline namespace is unavailable; do not substitute the old preload guard.
     command=isolated_command(QUEUE,wasi)
     with (STAGE/'supervisor.lock').open('a') as lock:
@@ -108,6 +193,7 @@ if __name__=='__main__':
     os.umask(0o077)
     mode=sys.argv[1]
     if mode=='prepare':prepare()
+    elif mode=='trial':trial()
     elif mode=='serve':serve()
     elif mode=='offline':
         offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:6]))
@@ -117,4 +203,4 @@ if __name__=='__main__':
         if len(token)!=64:raise RuntimeError('Invalid local token')
         result=mobile_queue.run_worker(pathlib.Path(os.environ['PILOT_QUEUE']),lambda:Coder7BPlanner(token),1,900,coding_executor=coding_tasks.execute,stop_when_idle=True)
         if any(phase!='passed' for _,phase in result):raise RuntimeError('Worker task failed')
-    else:raise SystemExit('prepare | serve | offline | child')
+    else:raise SystemExit('prepare | trial | serve | offline | child')
