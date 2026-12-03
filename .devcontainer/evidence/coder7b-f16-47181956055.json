@@ -1,0 +1,10 @@
+{
+  "kind": "failed_model_candidate",
+  "run_id": 47181956055,
+  "job_id": 144523370897,
+  "model": "Qwen2.5-Coder-7B-Instruct-Q4_K_M",
+  "source_sha256_reported": "297a34099c1041c57c3b487f0fea4efbf42da90837c590a9eedd8e702e1a312b",
+  "source": "import json\n\ntotals = {}\nfor line in open('input.txt'):\n    try:\n        item = json.loads(line)\n        if isinstance(item, dict) and 'name' in item and 'quantity' in item and isinstance(item['name'], str) and isinstance(item['quantity'], int):\n            totals[item['name']] = totals.get(item['name'], 0) + item['quantity']\n    except json.JSONDecodeError:\n        continue\n\nwith open('input.txt', 'w') as f:\n    f.write(json.dumps(totals, ensure_ascii=False, sort_keys=True, indent=None))\n\nwith open('note.txt', 'w') as f:\n    f.write(f\"count={len(totals)}\\n\")",
+  "accepted": false,
+  "observed_failure": "Independent acceptance case 1 failed: input.txt: content mismatch; note.txt: content mismatch"
+}
