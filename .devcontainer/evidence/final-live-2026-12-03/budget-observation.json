@@ -1,0 +1,11 @@
+{
+  "observed_utc": "2026-12-03T09:30:29.856792+00:00",
+  "source": "operator transcribed from signed-in GitHub billing UI",
+  "codespaces_consumed_usd": 1.85,
+  "codespaces_discounts_usd": 1.85,
+  "codespaces_billable_usd": 0,
+  "codespaces_budget_usd": 0,
+  "codespaces_budget_status": "Usage blocked",
+  "ai_credit_budget_spent_usd": 0,
+  "note": "Account month-to-date UI figures may lag; not a per-session meter. No new purchase or billing setting change."
+}
