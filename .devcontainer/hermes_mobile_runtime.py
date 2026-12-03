@@ -136,8 +136,14 @@ def accept():
                                   {"input.txt":"hello world","note.txt":"?"},"fixture",
                                   synthetic_confirmed=True,cases=cases)
         finally:db.close()
-        subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,root,4,600,stop_when_idle=True),
-                       check=True,timeout=920)
+        try:
+            subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,root,4,600,stop_when_idle=True),
+                           check=True,timeout=920)
+        finally:
+            # Preserve synthetic queue/history and published artifacts, never the model key/profile.
+            evidence=INSTALL/"acceptance-evidence"
+            evidence.mkdir(mode=0o700,parents=True,exist_ok=True)
+            shutil.copytree(root,evidence/root.name)
         db=live_flexible.open_queue(root)
         try:
             result=autonomous.status(db,job)
