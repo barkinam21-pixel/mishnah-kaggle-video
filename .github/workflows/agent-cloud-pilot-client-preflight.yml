@@ -53,6 +53,7 @@ jobs:
           PY
           uid="$(id -u)"; gid="$(id -g)"
           test "$uid" != 0
+          parent_net="$(readlink /proc/self/ns/net)"
           for label in four one; do
             p="$root/$label"
             (
@@ -63,7 +64,7 @@ jobs:
                 OPENCODE_CONFIG="$p/config.json" OPENCODE_MODELS_PATH="$root/models.json" \
                 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
                 OPENCODE_DISABLE_DEFAULT_PLUGINS=1 \
-                /bin/sh -c 'test "$(id -u)" != 0 && test "$(ls /sys/class/net | wc -l)" -eq 1 && test -e /sys/class/net/lo && exec "$1" models' sh "$root/opencode"
+                /usr/bin/python3 -I -c 'import os, socket, sys; interfaces = socket.if_nameindex(); current = os.readlink("/proc/self/ns/net"); print("NET_NAMESPACE", current, "interfaces", interfaces, "uid", os.getuid(), file=sys.stderr, flush=True); assert os.getuid()!=0 and current!=sys.argv[1] and interfaces==[(1,"lo")], "network isolation not verified"; os.execv(sys.argv[2],[sys.argv[2],"models"])' "$parent_net" "$root/opencode"
             ) > "$p/actual"
             sort "$p/actual" > "$p/sorted"
             diff -u "$p/expected" "$p/sorted"

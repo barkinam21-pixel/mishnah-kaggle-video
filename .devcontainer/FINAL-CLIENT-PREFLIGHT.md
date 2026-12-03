@@ -12,3 +12,6 @@ Source inspection at v1.19.6:
 - Current official https://opencode.ai/docs/models/ and https://opencode.ai/docs/console/models/ describe free models and requirement to use OpenCode client. https://opencode.ai/docs/console/budgets/ documents zero budget for authenticated account spend, but no account setting was accessed.
 
 Stop before live inference until actual official client preflight passes and the live anonymous route and account isolation/no-paid-route behavior can be justified. Offline allowlist alone is not a provider-side billing guarantee. No benchmark scores exist. No Work, Codex, M3, PC or Codespaces; standard public runner only. Production unchanged.
+
+## First run and targeted correction
+Run 47124183781, job 144315935368: official archive SHA256 verified; all four live metadata prices zero; exited 1 before catalog output. The shell's sysfs interface test may not reflect the current network namespace (the existing sysfs mount can show host interfaces). Exact failing predicate was not logged. Replace it with socket.if_nameindex() and a distinct /proc/self/ns/net identity check; both must pass under a non-root UID before launching the client. No isolation relaxation or live inference. A fresh ephemeral runner necessarily re-verifies downloads and prices.
