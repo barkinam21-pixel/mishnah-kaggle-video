@@ -64,3 +64,20 @@ The cloud browser policy rejected opening the private app.github.dev dashboard. 
 Therefore the current background process/task states after the last observations are unknown. Do not infer that the original CSV task or the new multi-step workflow passed, that the phone page rendered successfully, or that a stop/start recovery test passed. No post-success real shutdown/restart was performed in this round. The last known service state was running under a zero-dollar blocked Codespaces budget.
 
 Continuation requires restored authority for the existing Codespace terminal and, separately, user review of the private phone page if its cloud-browser origin remains disallowed. Then inspect the existing service before starting anything; read logs while redacting the password; independently validate original CSV output and fresh inputs; inspect workflow 30c35a51d4064905bd7c066383394c4d and its three-case receipt; record all hashes; perform actual Codespace stop/start and compare task IDs, histories, notes and hashes; restart the private service and verify credential rotation. Do not reinstall Hermes/Qwen, alter M3, enable a paid provider, rerun old suites unnecessarily, mark tasks passed manually or repeat accept now that its real success is established.
+
+
+## Continuation after explicit terminal authorization
+
+The user explicitly reauthorized the existing Codespace terminal. Direct terminal access succeeded; the private dashboard browser origin was not retried or bypassed. Codespaces remained zero-budget Usage blocked. A later UI read showed included Codespaces compute discount $1.67 of approximately $10.80 / 120 core hours and storage $0.05 of approximately $1.05 / 15 GB. Figures can lag. Port 8765 was rechecked through official gh and is private.
+
+The original task reached passed with its eight-entry history preserved. The new workflow completed three real Hermes/Qwen/WASI children: 85ec3c601b814c4584cf3fccbd390ba0, 0ad9a1ff30144147ac45849a765934eb and 653805ceeeda4bdca6739682f74e26bd. It preserved the selected csv_summary revision-1 memory snapshot, returned input -1,2,3,4 and note count=4;sum_squares=30, and passed its three initial independent cases. This completion was NOT sufficient for final acceptance: the quoted-value case redundantly included the same value unquoted, masking missing CSV quote support.
+
+Fresh real WASI revalidation with input `"11",+5,-3\n` exposed both defects: the original returned only -3.0, and the multi-step output returned -3,5. Expected values are -3,5,11. These are failed independent generalization checks, not successes. Prior artifacts, queue and receipts were backed up privately before repair. The original same task ID and history were retained, with an operator-revalidation failure event; the prior published folder was archived. The workflow retained its identity, memory and earlier children; the prior final child receipt was retained in autonomous_attempts and the final stage was reopened with failure feedback. The redundant quoted-case input was replaced with a case requiring quote support. No phase was manually changed to passed or complete.
+
+Live fixes in this continuation:
+
+- 967e8c3: one child per 600-second worker, preventing a later child from being admitted into the previous task's almost-exhausted budget. Bounds and isolation unchanged.
+- 79650af: the replacement child receives bounded persisted retry failure feedback.
+- d453652: operator-reviewed standalone coding tasks can use the same independent-case checker; a coding executor remains mandatory. The ordinary phone form does not accept arbitrary extra fields.
+
+py_compile and git diff --check passed after update. No old regression suites or passed accept rerun. The existing installation is running the real model repairs under the bounded supervisor, private log /home/node/final-serve-repair-private.log. Repair completion and deliberate stop/start verification are still pending at this checkpoint. Do not publish the dashboard password.
