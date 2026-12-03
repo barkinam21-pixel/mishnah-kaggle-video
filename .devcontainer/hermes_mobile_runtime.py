@@ -50,10 +50,11 @@ def isolated_command(root,model,queue,limit,seconds,*,stop_when_idle=False):
     if os.getuid()==0:raise RuntimeError("Non-root launcher required")
     wasi_args=[os.environ[coding_tasks.WASI_ROOT]] if coding_tasks.WASI_ROOT in os.environ else []
     if stop_when_idle:wasi_args.append("--once")
-    base=["/usr/bin/timeout","--kill-after=10","900","/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds),*wasi_args]
+    wall=str(seconds+300)
+    base=["/usr/bin/timeout","--kill-after=10",wall,"/usr/bin/python3",str(HERE),"offline",str(root),str(model),str(queue),str(limit),str(seconds),*wasi_args]
     probe=subprocess.run(["sudo","-n","unshare","--net","--","true"],capture_output=True,timeout=10)
     if probe.returncode==0:
-        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 900 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8" "${@:9}"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds),*wasi_args]
+        return ["sudo","-n","unshare","--net","--","/bin/bash","-c",'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 "$9" /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7" "$8" "${@:10}"','_',str(os.getuid()),str(os.getgid()),str(HERE),str(root),str(model),str(queue),str(limit),str(seconds),wall,*wasi_args]
     guard=INSTALL/"loopback_guard.so"
     if not guard.is_file():raise RuntimeError("Loopback guard is not prepared")
     return ["setpriv","--no-new-privs","/usr/bin/env","-i","PATH=/usr/bin:/bin","LANG=C.UTF-8","PILOT_OFFLINE_REQUIRED=1","PILOT_LOOPBACK_GUARD_REQUIRED=1","LD_PRELOAD="+str(guard),*base]
@@ -117,7 +118,7 @@ def serve():
                 time.sleep(2)
                 continue
             try:
-                result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,1,600),check=False,timeout=920)
+                result=subprocess.run(isolated_command(INSTALL,local_cpu.ROOT,QUEUE,1,900),check=False,timeout=1220)
                 print("V29_WORKER_EXIT",result.returncode,flush=True)
                 failures=failures+1 if result.returncode else 0
             except subprocess.TimeoutExpired:
