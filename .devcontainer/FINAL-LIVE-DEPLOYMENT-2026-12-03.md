@@ -81,3 +81,12 @@ Live fixes in this continuation:
 - d453652: operator-reviewed standalone coding tasks can use the same independent-case checker; a coding executor remains mandatory. The ordinary phone form does not accept arbitrary extra fields.
 
 py_compile and git diff --check passed after update. No old regression suites or passed accept rerun. The existing installation is running the real model repairs under the bounded supervisor, private log /home/node/final-serve-repair-private.log. Repair completion and deliberate stop/start verification are still pending at this checkpoint. Do not publish the dashboard password.
+
+
+### CPU deadline and reply-size evidence
+
+The original live repair produced a complete 724-token implementation (finish_reason stop, cap1024), so the earlier 512-token coding cap would have been insufficient for that reply. Its real WASI run failed with NameError for unimported isfinite and entered the real model repair phase. The old outer 900-second launcher then terminated with exit124 before completion. This is not a successful self-repair claim. The old supervisor and its one prematurely restarted worker/model were explicitly stopped so they could not repeat the same deadline failure.
+
+Commits 2eb6b2d and 3eddbdf use the worker's already-supported 900-second live budget, a finite 1200-second outer startup/run bound, and a 1220-second supervisor timeout, with one child per launch. Both namespace and loopback-guard launcher argument paths passed a focused mocked boundary check; this check is not model inference. Concise-code guidance removes unnecessary comments/docstrings and repeated script execution. Network, WASI fuel/memory, task call count, provider routing and billing boundaries are unchanged. Commit b0a97c0 avoids loading a model to poll an empty queue; focused temporary-queue admission checks passed for empty, queued, completed and running-workflow states.
+
+The original row and history were preserved and recovered automatically under the new supervisor (PID8972 at startup), with 14 history entries at the reserved phase. Private log /home/node/final-serve-bounded-private.log. Final repair outcomes and deliberate whole-Codespace stop/start remain pending.
