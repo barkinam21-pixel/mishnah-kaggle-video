@@ -48,7 +48,7 @@ def build_prompt(phase,data):
                "Preserve the runtime note.txt unless the goal requests changing it; do not reset it to fixture text. "
                "Export input.txt and note.txt in outputs. Apply the workflow_goal as well as the current step goal.")
         if phase=="plan":
-            instruction="Return a concise plan under 400 characters, including how to validate it."
+            instruction='Return only JSON {"plan":"a concise plan including validation"}, with the plan at most 400 characters.'
         elif phase=="verify":
             instruction=('Compare artifacts against the goal and original inputs. Reject hard-coded sample solutions, '
                          'wrong output and missing deliverables. Return only JSON '
