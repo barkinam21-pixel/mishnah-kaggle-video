@@ -64,6 +64,7 @@ jobs:
           cp "$root/trusted/coder7b_rootless_child.py" "$root/install-home/.hermes/hermes-agent/pilot_coder7b_experiment.py"
           cp "$root/trusted/coder7b_pipe_broker.py" "$root/install-home/.hermes/hermes-agent/"
           curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/87b97934594735149b5b622a8a70c148fcd1178b/.devcontainer/workflow_state.py -o "$root/trusted/workflow_state.py"
+          curl --disable -fsS --proto '=https' --max-time 20 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/122f5792c4bc0a7649d61dfab3d2cfe6e61f08c0/.devcontainer/evidence/hermes-rootless-47199027043.json -o "$root/failed.json"
           cat > "$root/probe.py" <<'PY'
           import os, pathlib, socket, sys, time, json, secrets, subprocess, http.client, hashlib, sqlite3, threading, contextlib
           root=pathlib.Path(sys.argv[1])
@@ -132,10 +133,15 @@ jobs:
                   assert peak_kib()<=6*1024**2, 'No safe memory headroom for 8 GiB deployment'
                   broker=Broker(root/'ipc',sock,key)
                   broker.start()
-                  prompt=("Return a JSON object with just main.py containing complete Python source. "
-                          "Use only standard library and relative paths. Read input.txt, trim each line, discard blank lines, preserve order and duplicates. "
-                          "Write input.txt as the retained lines with a newline after each; write zero bytes if none. "
-                          "Write note.txt as lines=N followed by one newline, where N is the number of retained lines.")
+                  evidence=json.loads((root/'failed.json').read_bytes())
+                  prior=evidence['source']
+                  assert hashlib.sha256(prior.encode()).hexdigest()=='c58c38fc50477b85d5748d2a39fcca3eacfa12bc1f55c1caff7df09543e8e2a0'
+                  prompt=("Repair the failed program below. Return only a JSON object with main.py containing the complete Python source. "
+                          "Independent WASI rejected a literal line break inside a single-quoted Python string. "
+                          "Use chr(10) for line feeds in the code instead of a backslash escape or a literal line break in a string. "
+                          "Use UTF-8. Trim input.txt lines, discard blanks, retain order and duplicates. Write one newline per retained line, "
+                          "zero bytes if none. Write note.txt as lines=N followed by exactly one newline. "
+                          "Prior failed source as JSON string, for diagnosis: "+json.dumps(prior))
                   cases=[
                     dict(input='  oak  \n\npine\n oak\n',note='?',expected_input='oak\npine\noak\n',expected_note='lines=3\n'),
                     dict(input=' \n\t\n',note='?',expected_input='',expected_note='lines=0\n'),
