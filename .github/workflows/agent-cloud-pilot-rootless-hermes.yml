@@ -1,0 +1,208 @@
+name: Native Hermes Coder 7B kernel pipe transport
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-rootless-hermes.yml']
+permissions: {}
+jobs:
+  offline-coder:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - name: Run real Hermes and Coder 7B under rootless socket restrictions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir "$root/wasi" "$root/trusted" "$root/runtime" "$root/home"
+          cd "$root"
+          curl --disable -fLsS --proto '=https' --proto-redir '=https' --max-time 45 https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.9/python-3.14.9-wasi_sdk-24.zip -o wasi/python-3.14.9-wasi_sdk-24.zip
+          curl --disable -fsS --proto '=https' --max-time 20 https://pypi.org/pypi/wasmtime/51.0.0/json -o wheel-index.json
+          wheel_url="$(python3 -c 'import json; print(next(x["url"] for x in json.load(open("wheel-index.json"))["urls"] if x["filename"]=="wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl" and x["digests"]["sha256"]=="cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c"))')"
+          case "$wheel_url" in https://files.pythonhosted.org/*) ;; *) exit 1;; esac
+          curl --disable -fsS --proto '=https' --max-time 30 "$wheel_url" -o wasi/wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl
+          for file in coding_tasks.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py acceptance.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/41e529f2bf24cb4726a4952b352c22841548cd2b/.devcontainer/$file" -o "trusted/$file"
+          done
+          echo '8de7834105edef8db8a13299e2587cf8945021dd8764f2691d83bbc25129dfa2  wasi/python-3.14.9-wasi_sdk-24.zip' | sha256sum -c -
+          echo 'cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c  wasi/wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl' | sha256sum -c -
+          uid="$(id -u)"; gid="$(id -g)"; test "$uid" != 0
+          parent_net="$(readlink /proc/self/ns/net)"
+          python3 - <<'PY'
+          import pathlib,shutil
+          mem=int(next(x.split()[1] for x in pathlib.Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:')))*1024
+          limit=pathlib.Path('/sys/fs/cgroup/memory.max')
+          if limit.is_file() and limit.read_text().strip()!='max':
+              mem=min(mem,int(limit.read_text())-int(limit.with_name('memory.current').read_text()))
+          print('AVAILABLE_BYTES',mem,'DISK_FREE_BYTES',shutil.disk_usage('.').free,flush=True)
+          assert mem>=7*1024**3 and shutil.disk_usage('.').free>=6*1024**3, 'Insufficient bounded resource headroom'
+          PY
+          curl --disable -fLsS --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 23668950 https://github.com/ggml-org/llama.cpp/releases/download/b12909/llama-b12909-bin-ubuntu-x64.tar.gz -o llama.tar.gz
+          echo 'ccccd27421ff50287d7cccc4a6e333f519693cbe5077f2c6af333fc562b7457d  llama.tar.gz' | sha256sum -c -
+          python3 -c 'import tarfile; t=tarfile.open("llama.tar.gz"); t.extractall("runtime",filter="data")'
+          echo MODEL_DOWNLOAD_START
+          curl --disable -fLsS --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 4700000000 https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf -o model.gguf
+          echo '509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c  model.gguf' | sha256sum -c -
+          echo CODER7B_WEIGHTS_VERIFIED
+          for f in coder7b_socket_guard.py coder7b_pipe_broker.py coder7b_rootless_child.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/$GITHUB_SHA/.devcontainer/$f" -o "$root/trusted/$f"
+          done
+          hermes_pin=1c995639c17da957365945abb9967d30c7cc0cca
+          mkdir "$root/install-home"
+          curl --disable -fsS --proto '=https' --max-time 30 "https://raw.githubusercontent.com/NousResearch/hermes-agent/$hermes_pin/scripts/install.sh" -o "$root/hermes-install.sh"
+          env -i PATH="$PATH" HOME="$root/install-home" LANG=C.UTF-8 CI=1 GIT_TERMINAL_PROMPT=0 HERMES_HOME="$root/install-home/.hermes" \
+            timeout 650s bash "$root/hermes-install.sh" --commit "$hermes_pin" --dir "$root/install-home/.hermes/hermes-agent" --hermes-home "$root/install-home/.hermes" --non-interactive --skip-browser --skip-computer-use
+          test "$(git -C "$root/install-home/.hermes/hermes-agent" rev-parse HEAD)" = "$hermes_pin"
+          dotenv="$root/install-home/.hermes/.env"
+          if test -f "$dotenv"; then
+            cmp -s "$dotenv" "$root/install-home/.hermes/hermes-agent/.env.example"
+          fi
+          : > "$dotenv"
+          cp "$root/trusted/coder7b_rootless_child.py" "$root/install-home/.hermes/hermes-agent/pilot_coder7b_experiment.py"
+          cp "$root/trusted/coder7b_pipe_broker.py" "$root/install-home/.hermes/hermes-agent/"
+          curl --disable -fsS --proto '=https' --max-time 15 https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/87b97934594735149b5b622a8a70c148fcd1178b/.devcontainer/workflow_state.py -o "$root/trusted/workflow_state.py"
+          cat > "$root/probe.py" <<'PY'
+          import os, pathlib, socket, sys, time, json, secrets, subprocess, http.client, hashlib, sqlite3, threading, contextlib
+          root=pathlib.Path(sys.argv[1])
+          assert os.getuid()!=0
+          sys.path.insert(0,str(root/'trusted'))
+          import acceptance,coding_tasks,workflow_state
+          from coder7b_pipe_broker import Broker,local_request
+          os.environ['PILOT_CODING_WASI_ROOT']=str(root/'wasi')
+          exe,=list((root/'runtime').rglob('llama-server'))
+          key=secrets.token_hex(32)
+          keyfile=root/'key'; keyfile.write_text(key+'\n')
+          alias='pilot-coder7b-trial'
+          env={'HOME':str(root/'home'),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','LD_LIBRARY_PATH':str(exe.parent),'HF_HUB_OFFLINE':'1'}
+          sock=root/'model.sock'
+          guard=[sys.executable,str(root/'trusted/coder7b_socket_guard.py')]
+          def call(method,path,token,body=None,timeout=5):
+              status,ctype,raw=local_request(sock,token,method,path,body,timeout)
+              return status,raw
+          def resident_tree_kib():
+              entries={}
+              for status in pathlib.Path('/proc').glob('[0-9]*/status'):
+                  try:
+                      data=dict(line.split(':',1) for line in status.read_text().splitlines() if ':' in line)
+                      entries[int(status.parent.name)]=(int(data['PPid']),int(data.get('VmRSS','0 kB').split()[0]))
+                  except (OSError, KeyError, ValueError):
+                      continue
+              owned={os.getpid()}
+              while True:
+                  updated=owned | {pid for pid,(parent,_) in entries.items() if parent in owned}
+                  if updated==owned:
+                      return sum(entries.get(pid,(0,0))[1] for pid in owned)
+                  owned=updated
+
+          stop=threading.Event()
+          peaks=[]
+          def sample_memory():
+              while not stop.is_set():
+                  peaks.append(resident_tree_kib())
+                  stop.wait(.25)
+          sampler=threading.Thread(target=sample_memory,daemon=True)
+          sampler.start()
+          with (root/'server.log').open('wb') as log:
+              p=subprocess.Popen(guard+['server',str(exe),'-m',str(root/'model.gguf'),'--alias',alias,'--host',str(sock),'--api-key-file',str(keyfile),'--no-webui','--no-context-shift','--ctx-size','8192','--parallel','1','--threads','2','--n-gpu-layers','0','--no-repack','--flash-attn','on','--cache-type-k','f16','--cache-type-v','f16','--batch-size','128','--ubatch-size','64'],cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+              try:
+                  deadline=time.monotonic()+100
+                  while time.monotonic()<deadline:
+                      if p.poll() is not None: raise RuntimeError('server exited before ready')
+                      try:
+                          status,raw=call('GET','/v1/models',key)
+                          if status==200: break
+                      except OSError: pass
+                      time.sleep(2)
+                  else: raise RuntimeError('local readiness timeout')
+                  catalog=json.loads(raw)
+                  assert len(catalog['data'])==1 and catalog['data'][0]['id']==alias
+                  assert catalog['data'][0]['meta']['n_ctx']==8192
+                  assert call('GET','/v1/models','invalid')[0] in (401,403)
+                  assert sock.is_socket()
+                  status=pathlib.Path(f'/proc/{p.pid}/status').read_text()
+                  assert 'NoNewPrivs:\t1' in status and 'Seccomp:\t2' in status
+                  print('ROOTLESS_MODEL_UDS_AUTH_READY',flush=True)
+                  def peak_kib():
+                      lines=pathlib.Path(f'/proc/{p.pid}/status').read_text().splitlines()
+                      return int(next(x.split()[1] for x in lines if x.startswith('VmHWM:')))
+                  print('COMPACT_READY_PEAK_KIB',peak_kib(),flush=True)
+                  assert peak_kib()<=6*1024**2, 'No safe memory headroom for 8 GiB deployment'
+                  broker=Broker(root/'ipc',sock,key)
+                  broker.start()
+                  prompt=("Return a JSON object with just main.py containing complete Python source. "
+                          "Use only standard library and relative paths. Read input.txt, trim each line, discard blank lines, preserve order and duplicates. "
+                          "Write input.txt as the retained lines with a newline after each; write zero bytes if none. "
+                          "Write note.txt as lines=N followed by one newline, where N is the number of retained lines.")
+                  cases=[
+                    dict(input='  oak  \n\npine\n oak\n',note='?',expected_input='oak\npine\noak\n',expected_note='lines=3\n'),
+                    dict(input=' \n\t\n',note='?',expected_input='',expected_note='lines=0\n'),
+                    dict(input=' ים \n א \n',note='?',expected_input='ים\nא\n',expected_note='lines=2\n')]
+                  schema={'type':'object','properties':{'main.py':{'type':'string','minLength':1,'maxLength':6000}},'required':['main.py'],'additionalProperties':False}
+                  start=time.monotonic()
+                  # The install and launch share only this runner's temporary data root.
+                  # Switching data roots would ask the launcher to install packages again offline.
+                  home=root/'install-home'
+                  profile=home/'.hermes'
+
+                  work=root/'hermes-work'
+                  work.mkdir(mode=0o700)
+                  source=root/'install-home/.hermes/hermes-agent'
+                  launcher=source/'.hermes/bin/hermes'
+                  request={'token':key,'profile':str(profile),'broker':str(root/'ipc'),'result':str(root/'hermes-result.json'),
+                           'prompt':prompt,'overrides':{'response_format':{'type':'json_schema',
+                               'json_schema':{'name':'repair_source','strict':True,'schema':schema}}}}
+                  childenv={'HOME':str(home),'HERMES_HOME':str(profile),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8',
+                            'PYTHONNOUSERSITE':'1','HF_HUB_OFFLINE':'1'}
+                  print('NATIVE_HERMES_REPAIR_BEGIN',flush=True)
+                  with (root/'hermes-child.log').open('w') as log:
+                      proc=subprocess.run(guard+['worker',str(launcher),'--run-module','pilot_coder7b_experiment'],
+                                          cwd=work,env=childenv,input=json.dumps(request),text=True,
+                                          stdout=log,stderr=log,timeout=220)
+                  if proc.returncode:
+                      diagnostic=(root/'hermes-child.log').read_text(errors='replace').replace(key,'<local-key>')
+                      print('NATIVE_HERMES_CHILD_FAILED',proc.returncode,diagnostic[-4000:],flush=True)
+                      raise RuntimeError('Native Hermes repair failed')
+                  assert broker.error is None and broker.posts==1
+                  assert 'HERMES_KERNEL_SOCKET_DENIAL_PASS' in (root/'hermes-child.log').read_text(errors='replace')
+                  print('ROOTLESS_HERMES_SINGLE_BROKER_REQUEST_PASS',broker.gets,broker.posts,flush=True)
+                  result=json.loads((root/'hermes-result.json').read_bytes())
+                  print('NATIVE_HERMES_REPAIR_COMPLETE',round(time.monotonic()-start,2),result['completion_tokens'],flush=True)
+                  raw_source=result['final_response']
+                  assert isinstance(raw_source,str) and 0<len(raw_source.encode())<=16000
+                  print('STRUCTURED_CANDIDATE_JSON',json.dumps(raw_source),hashlib.sha256(raw_source.encode()).hexdigest(),flush=True)
+                  def unique(items):
+                      result={}
+                      for k,v in items:
+                          if k in result: raise ValueError('duplicate candidate key')
+                          result[k]=v
+                      return result
+                  candidate=json.loads(raw_source,object_pairs_hook=unique)
+                  assert isinstance(candidate,dict) and set(candidate)=={'main.py'}
+                  code=candidate['main.py']
+                  assert isinstance(code,str) and 0<len(code.encode())<=6000
+                  print('CANDIDATE_SOURCE_JSON',json.dumps(code),hashlib.sha256(code.encode()).hexdigest(),flush=True)
+                  print('COMPACT_GENERATION_PEAK_KIB',peak_kib(),flush=True)
+                  assert peak_kib()<=6*1024**2, 'Model peak exceeds conservative deployment ceiling'
+                  receipt=acceptance.check(cases,{'main.py':code},coding_tasks.execute)
+                  stop.set(); sampler.join(timeout=2)
+                  peak=max(peaks+[resident_tree_kib()])
+                  print('COMBINED_SAMPLED_RSS_PEAK_KIB',peak,flush=True)
+                  assert peak <= 7*1024**2, 'Combined peak exceeds 7 GiB budget'
+                  print('ROOTLESS_HERMES_CODER7B_WASI_PASS',json.dumps(receipt),hashlib.sha256(code.encode()).hexdigest(),flush=True)
+                  print('VERIFIED_SOURCE_JSON',json.dumps(code),flush=True)
+              finally:
+                  stop.set(); sampler.join(timeout=2)
+                  print('COMBINED_SAMPLED_RSS_OBSERVED_KIB',max(peaks+[resident_tree_kib()]),flush=True)
+                  status=pathlib.Path(f'/proc/{p.pid}/status')
+                  if status.exists(): print('CODER7B_MEMORY',' '.join(x.strip() for x in status.read_text().splitlines() if x.startswith(('VmRSS:','VmHWM:'))),flush=True)
+                  if p.poll() is not None:
+                      print('SERVER_EXIT',p.returncode,flush=True)
+                  if p.poll() is None:
+                      p.terminate()
+                      try:p.wait(timeout=10)
+                      except subprocess.TimeoutExpired:p.kill();p.wait()
+          PY
+          env -i HOME="$root/home" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/timeout --kill-after=10 400 /usr/bin/python3 -I "$root/probe.py" "$root"
