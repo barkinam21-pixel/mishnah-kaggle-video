@@ -105,10 +105,11 @@ def offline(install,model,queue,wasi,*,rootless=False):
                     broker.start()
                     env['PILOT_CODER7B_PIPE']=str(broker.root)
                     command=[sys.executable,str(HERE.with_name('coder7b_socket_guard.py')),'worker',*command]
-                subprocess.run(command,input=token,text=True,env=env,cwd=d,check=True,timeout=1080)
+                result=subprocess.run(command,input=token,text=True,env=env,cwd=d,timeout=1080)
                 if rootless:
-                    if broker.error is not None:raise RuntimeError('Restricted broker rejected a request')
                     print('CODER7B_BROKER_POSTS',broker.posts,flush=True)
+                    if broker.error is not None:raise RuntimeError('Restricted broker rejected a request')
+                result.check_returncode()
     finally:
         stop.set();sampler.join(timeout=2)
         peak=max(peaks+[resident_tree_kib()])
@@ -157,7 +158,7 @@ def trial(*,rootless=False):
                 dict(input='  ים  \n\nא\n',note='?',expected_input='ים\nא\n',expected_note='rows=2\n')]
             db=live_flexible.open_queue(queue)
             try:
-                job=autonomous.submit(db,'In exactly ONE step create reusable main.py. Read fresh input.txt, trim each line, discard blank lines, preserve order and duplicates, rewrite input.txt with one LF per retained line (zero bytes if empty). Write note.txt with the summary prefix from retrieved memory followed by the number of retained lines and one LF. Export main.py, input.txt, note.txt.',
+                    job=autonomous.submit(db,'In exactly ONE step create reusable main.py. Trim each line of fresh input.txt and discard blank lines. Keep the original order and every occurrence of repeated lines. Always open input.txt for writing, then write each retained line plus one LF. Write note.txt with the prefix from retrieved memory, the count of all retained occurrences and one LF. Export main.py, input.txt and note.txt.',
                     {'input.txt':' A \n\n b\nA\n','note.txt':'?'},'cutover',synthetic_confirmed=True,cases=cases)
             finally:db.close()
             log=root/'worker.log'

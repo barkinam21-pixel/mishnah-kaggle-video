@@ -54,6 +54,13 @@ def mismatch_hint(actual, expected):
         return "terminal line-ending mismatch"
     if not actual or not expected:
         return "empty/nonempty output mismatch"
+    actual_lines, expected_lines = actual.splitlines(), expected.splitlines()
+    if len(actual_lines) < len(expected_lines):
+        if actual_lines == list(dict.fromkeys(expected_lines)):
+            return "duplicate lines were removed; keep and count each required occurrence"
+        return "too few output lines"
+    if len(actual_lines) > len(expected_lines):
+        return "too many output lines"
     return "content mismatch"
 
 
