@@ -1,0 +1,10 @@
+{
+  "kind": "failed_model_repair_candidate",
+  "run_id": 47187512303,
+  "job_id": 144543504851,
+  "parent_source_sha256": "297a34099c1041c57c3b487f0fea4efbf42da90837c590a9eedd8e702e1a312b",
+  "source_sha256_reported": "f0f72d8c6e9d3dfb748a4596a8345916a0912cd5166831150cf95cabe7360372",
+  "source": "import json\n\ntotals = {}\nfor line in open('input.txt', 'r', encoding='utf-8'):\n    try:\n        item = json.loads(line)\n        if isinstance(item, dict) and 'name' in item and 'quantity' in item and isinstance(item['name'], str) and isinstance(item['quantity'], int) and not isinstance(item['quantity'], bool):\n            name = item['name'].strip()\n            if name:\n                totals[name] = totals.get(name, 0) + item['quantity']\n    except json.JSONDecodeError:\n        continue\n\nwith open('input.txt', 'w', encoding='utf-8') as f:\n    f.write(json.dumps(totals, ensure_ascii=False, sort_keys=True, indent=None))\n\nwith open('note.txt', 'w', encoding='utf-8') as f:\n    f.write(f\"count={len(totals)}\\n\")",
+  "accepted": false,
+  "observed_failure": "Independent acceptance case 1 failed: input.txt: content mismatch"
+}

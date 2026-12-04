@@ -2,11 +2,15 @@
 import hashlib
 import json
 import concurrent.futures
+import http.client
+import re
 import threading
+import urllib.parse
 import unittest
 import test_v30_foundations as fixtures
 from test_v30_foundations import node
 import flexible
+import mobile_queue
 import workflow_state as w
 
 
@@ -107,6 +111,61 @@ class Integrity(unittest.TestCase):
             second = pool.submit(submit)
             self.assertCountEqual([first.result(timeout=15),second.result(timeout=15)],["submitted","waiting"])
         self.assertEqual(self.db.execute("SELECT count(*) FROM flexible").fetchone()[0],1)
+
+    def test_mobile_nonce_allows_only_one_concurrent_submission(self):
+        server = mobile_queue.Server(("127.0.0.1", 0), self.root, ("pilot.test",))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def request(method="GET", data=None, path="/"):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                body = urllib.parse.urlencode(data) if data is not None else None
+                conn.request(method, path, body, {"Host": "pilot.test",
+                             "Content-Type": "application/x-www-form-urlencoded"})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        try:
+            status, form = request()
+            self.assertEqual(status, 200)
+            form = form.decode()
+            csrf = re.search(r'name="csrf" value="([^"]+)"', form).group(1)
+            nonce = re.search(r'name="nonce" value="([^"]+)"', form).group(1)
+            payload = {"csrf": csrf, "nonce": nonce, "goal": "test",
+                       "input": "synthetic input", "note": "synthetic note",
+                       "synthetic": "yes"}
+            barrier = threading.Barrier(2)
+
+            def submit():
+                barrier.wait(timeout=5)
+                return request("POST", payload)[0]
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(submit)
+                second = pool.submit(submit)
+                statuses = [first.result(timeout=10), second.result(timeout=10)]
+            self.assertCountEqual(statuses, [303, 409])
+            mobile_db = flexible.connect(self.root / "flexible.sqlite3")
+            try:
+                self.assertEqual(mobile_db.execute("SELECT count(*) FROM flexible").fetchone()[0], 1)
+                tid = mobile_db.execute("SELECT id FROM flexible").fetchone()[0]
+                mobile_db.execute("UPDATE flexible SET phase='failed',history=? WHERE id=?",
+                                  (json.dumps([{"error": "RuntimeError",
+                                                "detail": "<private failure>"}]), tid))
+                mobile_db.commit()
+            finally:
+                mobile_db.close()
+            status, body = request(path="/status")
+            self.assertEqual(status, 200)
+            self.assertIn(b"&lt;private failure&gt;", body)
+            self.assertNotIn(b"<private failure>", body)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
     def test_initialize_does_not_commit_callers_transaction(self):
         self.db.execute("BEGIN")

@@ -1,0 +1,17 @@
+{
+  "kind": "verified_model_repair_candidate",
+  "run_id": 47188003179,
+  "job_id": 144545285634,
+  "parent_source_sha256": "f0f72d8c6e9d3dfb748a4596a8345916a0912cd5166831150cf95cabe7360372",
+  "source_sha256": "eee4c7c30080d553108ce59c6ff419776f1d6c2aae7eeb5e491ad1c9abb38dc3",
+  "source": "import json\n\ntotals = {}\nfor line in open('input.txt', 'r', encoding='utf-8'):\n    try:\n        item = json.loads(line)\n        if isinstance(item, dict) and 'name' in item and 'quantity' in item and isinstance(item['name'], str) and isinstance(item['quantity'], int) and not isinstance(item['quantity'], bool):\n            name = item['name'].strip()\n            if name:\n                totals[name] = totals.get(name, 0) + item['quantity']\n    except json.JSONDecodeError:\n        continue\n\nwith open('input.txt', 'w', encoding='utf-8') as f:\n    f.write(json.dumps(totals, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\\n')\n\nwith open('note.txt', 'w', encoding='utf-8') as f:\n    f.write(f\"count={len(totals)}\\n\")",
+  "accepted": true,
+  "receipt": {
+    "kind": "user_cases_v1",
+    "cases_sha256": "967fc84622e8782f8937b3c2295ba5d97b0ec5d96e07e80ad7b7fe629bea76dd",
+    "count": 3
+  },
+  "generation_seconds": 79.61,
+  "completion_tokens": 228,
+  "model_peak_kib": 5126312
+}

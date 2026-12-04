@@ -48,8 +48,9 @@ class HermesPlanner:
 
     def ask(self, phase, data):
         if self.calls>=5:raise RuntimeError("Hermes inference call limit")
-        if data.get("kind") not in ("files","coding"):raise ValueError("Only bounded file tasks")
-        generating=coding_tasks.coding_generation(phase,data)
+        if data.get("kind") not in ("files","coding","workflow"):raise ValueError("Only bounded tasks")
+        if data.get("kind")=="workflow" and phase!="workflow_plan":raise ValueError("Invalid workflow phase")
+        generating=coding_tasks.coding_generation(phase,data) or phase=="workflow_plan"
         cap=coding_tasks.CODING_TOKENS if generating else coding_tasks.STANDARD_TOKENS
         prompt=live_flexible.build_prompt(phase,data)
         schema=local_planner.response_schema(phase,data)
@@ -65,6 +66,7 @@ class HermesPlanner:
         print("V25_NATIVE_PHASE_BEGIN",phase,flush=True)
         result=agent.run_conversation(prompt)
         raw=result.get("final_response")
+        raw=local_planner.plan_text(phase,data,raw)
         tokens=getattr(agent,"session_completion_tokens",None)
         complete=result.get("completed") is not False and not result.get("partial") and not result.get("failed")
         status="complete" if complete else "incomplete"
@@ -74,11 +76,11 @@ class HermesPlanner:
         metric={"phase":phase,"finish_reason":finish,"seconds":round(time.monotonic()-start,2),"token_cap":cap,
                 "completion_tokens":tokens if type(tokens) is int else None,"status":status}
         self.metrics.append(metric)
-        if data["kind"]=="coding":
+        if data["kind"] in ("coding","workflow"):
             print("V29_CODING_GENERATION",json.dumps(metric),flush=True)
             if not complete or finish=="length" or (type(tokens) is int and tokens>cap):
                 raise ValueError("Hermes incomplete or over-budget generation")
-        limit=coding_tasks.MAX_REPLY if generating else 800
+        limit=3000 if phase=="workflow_plan" else (coding_tasks.MAX_REPLY if generating else 800)
         if not isinstance(raw,str) or not 1<=len(raw.strip())<=limit:raise ValueError("Hermes response bound")
         print("V25_NATIVE_PHASE_COMPLETE",phase,flush=True)
         return raw.strip()

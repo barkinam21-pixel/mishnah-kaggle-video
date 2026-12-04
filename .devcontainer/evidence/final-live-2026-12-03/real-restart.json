@@ -1,0 +1,15 @@
+{
+  "captured_utc": "2026-12-03T09:28:05.533001+00:00",
+  "codespace": "fluffy-disco-xr9x5v466q99h9qw",
+  "queue_history_memory_identical": true,
+  "artifact_bytes_and_sha256_identical": true,
+  "existing_installation_metadata_identical": true,
+  "hermes_pin": "1c995639c17da957365945abb9967d30c7cc0cca",
+  "kernel_boot_id_changed": true,
+  "table_digest_sha256": "f7f0f1aee95c884d7fe7495cf0c6bb368c8839a825872564a2699c1e6ecb764a",
+  "original_phase": "failed",
+  "workflow_phase": "failed",
+  "session_password_rotated": true,
+  "private_port": 8765,
+  "dashboard_restarted": true
+}

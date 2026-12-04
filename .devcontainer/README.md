@@ -1,4 +1,8 @@
-# Agent Cloud Pilot V11 — browser-based pilot
+# Agent Cloud Pilot
+
+The current bounded Hermes mobile workflow, memory and recovery behavior is documented in [FINAL-ACCEPTANCE.md](FINAL-ACCEPTANCE.md). The instructions below describe the older V11 fixture, not the current worker. Neither path establishes a zero-charge hosting environment; do not start a Codespace or expose a dashboard based on this document.
+
+## V11 — browser-based pilot (historical)
 Before creating a Codespace, verify that this is a personal account, the Codespaces budget is zero with stop-usage enabled (or no valid payment method exists), and included compute AND storage remain. Do not add a card or upgrade. The repository cannot enforce account billing.
 Choose the smallest 2-core Codespace, short idle timeout, and keep all ports private. No server is launched. From the browser terminal:
 ```sh

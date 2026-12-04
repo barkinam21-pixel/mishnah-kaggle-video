@@ -1,0 +1,20 @@
+{
+  "source": "operator transcribed from actual fresh WASI revalidation, not model claims",
+  "original_case_1": {
+    "input_exact": true,
+    "summary_ignoring_terminal_newline": true,
+    "exact_acceptance": false
+  },
+  "original_case_2": {
+    "input_exact": true,
+    "summary_ignoring_terminal_newline": true
+  },
+  "original_case_3": {
+    "input_exact": false,
+    "summary_ignoring_terminal_newline": false,
+    "actual_input": "\n",
+    "actual_note": "Number of unique values: 0\nSorted values: []\nMin value: None\nMax value: None"
+  },
+  "workflow_final_child": "3aa1c11b0dc54a2695db8f3ccad02de9",
+  "workflow_failure": "csv.reader([text]) repeats multi-line CSV error; one retry cap retained"
+}

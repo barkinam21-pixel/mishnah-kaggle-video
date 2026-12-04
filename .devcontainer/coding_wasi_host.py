@@ -2,8 +2,10 @@
 import hashlib
 import json
 import os
+import ctypes
 from pathlib import Path
 import resource
+import signal
 import stat
 import sys
 import zipfile
@@ -16,6 +18,7 @@ FUEL = 5_000_000_000
 MEMORY = 96 * 1024 * 1024
 MAX_STREAM = 512 * 1024
 GUARD = Path(__file__).with_name("coding_wasi_guest.py")
+SYNTAX = Path(__file__).with_name("coding_syntax.py")
 # Exact WASIp1 function surface of the audited, pinned interpreter.
 IMPORTS = frozenset("""
 args_get args_sizes_get environ_get environ_sizes_get clock_res_get clock_time_get
@@ -26,6 +29,15 @@ path_filestat_get path_filestat_set_times path_link path_open path_readlink
 path_remove_directory path_rename path_symlink path_unlink_file
 poll_oneoff proc_exit sched_yield random_get sock_accept sock_recv sock_send sock_shutdown
 """.split())
+
+
+def require_parent(parent):
+    """Do not leave a guest executing after its worker dies."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "Cannot bind WASI host to worker lifetime")
+    if os.getppid() != parent:
+        raise RuntimeError("WASI worker exited before host initialization")
 
 
 def extract(source, destination, pin):
@@ -56,7 +68,7 @@ def guest_step(w, engine, linker, module, stdlib, directory, request):
         store.set_limits(memory_size=MEMORY, memories=1, instances=1, tables=1)
         store.set_fuel(FUEL)
         wasi = w.WasiConfig()
-        wasi.argv = ["/usr/local/python.wasm", "-I", "-S", "-B", "-c", GUARD.read_text()]
+        wasi.argv = ["/usr/local/python.wasm", "-I", "-S", "-B", "-c", SYNTAX.read_text() + "\n" + GUARD.read_text()]
         wasi.env = []
         wasi.stdin_file = str(source)
         wasi.stdout_file = str(output)
@@ -105,8 +117,9 @@ def run(root, directory, request):
             # Only stdout and stderr are writable capabilities inside the guest.
             resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_STREAM, MAX_STREAM))
             files = request["files"]
-            for step in request["steps"]:
-                if step not in files:
+            # Even export-only candidates must compile every Python source.
+            for step in request["steps"] or [None]:
+                if step is not None and step not in files:
                     return {"error": "Next script missing from workspace"}
                 result = guest_step(w, engine, linker, module, directory / "guest/lib", directory,
                                     {"files": files, "step": step})
@@ -122,6 +135,7 @@ def run(root, directory, request):
             return {"files": {name: files[name] for name in request["outputs"]}}
 
 if __name__ == "__main__":
+    require_parent(int(sys.argv[3]))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     # Independent CPU and virtual-address limits for the compiler/host process.
     resource.setrlimit(resource.RLIMIT_CPU, (18, 18))
