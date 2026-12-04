@@ -54,6 +54,8 @@ def mismatch_hint(actual, expected):
         return "terminal line-ending mismatch"
     if not actual or not expected:
         return "empty/nonempty output mismatch"
+    if actual != expected and actual.endswith(expected):
+        return "unexpected leading text; write only the required output"
     actual_lines, expected_lines = actual.splitlines(), expected.splitlines()
     if len(actual_lines) < len(expected_lines):
         if actual_lines == list(dict.fromkeys(expected_lines)):

@@ -147,7 +147,7 @@ def trial(*,rootless=False):
             receipt_path=STAGE/'trial-receipt.json'
             if receipt_path.exists():
                 receipt_path.rename(root/'previous-trial-receipt.json')
-            note='For summary output in note.txt use the exact prefix rows= before the count, followed by one LF.'
+            note='The literal summary prefix is rows=. Use this literal in Python; it does not come from any file.'
             db=live_flexible.open_queue(queue)
             try:
                 workflow_state.remember(db,'cutover','summary',note,user_confirmed=True)
@@ -158,7 +158,7 @@ def trial(*,rootless=False):
                 dict(input='  ים  \n\nא\n',note='?',expected_input='ים\nא\n',expected_note='rows=2\n')]
             db=live_flexible.open_queue(queue)
             try:
-                    job=autonomous.submit(db,'In ONE step create reusable main.py. Build an ordered list of stripped nonblank input.txt lines. Use a list with no set and no deduplication. Open input.txt in write mode unconditionally and write each list item plus chr(10). Write note.txt as the retrieved prefix plus the length of that same list and chr(10). Export main.py, input.txt and note.txt.',
+                    job=autonomous.submit(db,'In ONE step create reusable main.py. Build an ordered list of stripped nonblank input.txt lines. Use a list with no set or deduplication. Always open input.txt in write mode and write each item plus chr(10). Never read note.txt. Overwrite it with only the literal prefix from the memory note, the list length and chr(10). Export main.py, input.txt and note.txt.',
                     {'input.txt':' A \n\n b\nA\n','note.txt':'?'},'cutover',synthetic_confirmed=True,cases=cases)
             finally:db.close()
             log=root/'worker.log'

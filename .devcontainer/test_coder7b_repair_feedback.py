@@ -20,6 +20,10 @@ class RepairFeedbackTest(unittest.TestCase):
     def test_other_missing_lines_do_not_report_deduplication(self):
         self.assertEqual(mismatch_hint("oak\n", "oak\npine\n"), "too few output lines")
 
+    def test_extra_text_before_result_is_reported_without_values(self):
+        self.assertEqual(mismatch_hint("sensitive-previous-prefix count=0\n","count=0\n"),
+                         "unexpected leading text; write only the required output")
+
     def test_independent_failure_reaches_repair_before_model_verdict(self):
         with tempfile.TemporaryDirectory() as directory:
             root=pathlib.Path(directory)
