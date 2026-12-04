@@ -102,9 +102,9 @@ def run(db,tid,ask,root,owner,*,coding_executor=None,deadline=None,acceptance_ch
                     outputs=dict(spec["files"])
                     for name,pipeline in changes.items():outputs[name]=text_tasks.apply(text_tasks.parse(json.dumps(pipeline)),outputs[name])
                     if any(len(value.encode())>LIMIT for value in outputs.values()):raise ValueError("output bound")
+                independent=acceptance_check(outputs) if acceptance_check is not None else None
                 evidence=_verify(request("verify",{**task,"files":outputs,"inputs":spec["files"]} if coding_executor else
                                          {"kind":"files","goal":spec["goal"],"files":outputs}),outputs)
-                independent=acceptance_check(outputs) if acceptance_check is not None else None
                 base=pathlib.Path(root)/"file-runs";base.mkdir(mode=0o700,parents=True,exist_ok=True)
                 stage=base/(".stage-"+tid+"-"+uuid.uuid4().hex);stage.mkdir(mode=0o700)
                 hashes={}

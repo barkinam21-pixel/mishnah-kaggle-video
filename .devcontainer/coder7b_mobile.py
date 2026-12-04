@@ -158,7 +158,7 @@ def trial(*,rootless=False):
                 dict(input='  ים  \n\nא\n',note='?',expected_input='ים\nא\n',expected_note='rows=2\n')]
             db=live_flexible.open_queue(queue)
             try:
-                    job=autonomous.submit(db,'In exactly ONE step create reusable main.py. Trim each line of fresh input.txt and discard blank lines. Keep the original order and every occurrence of repeated lines. Always open input.txt for writing, then write each retained line plus one LF. Write note.txt with the prefix from retrieved memory, the count of all retained occurrences and one LF. Export main.py, input.txt and note.txt.',
+                    job=autonomous.submit(db,'In ONE step create reusable main.py. Build an ordered list of stripped nonblank input.txt lines. Use a list with no set and no deduplication. Open input.txt in write mode unconditionally and write each list item plus chr(10). Write note.txt as the retrieved prefix plus the length of that same list and chr(10). Export main.py, input.txt and note.txt.',
                     {'input.txt':' A \n\n b\nA\n','note.txt':'?'},'cutover',synthetic_confirmed=True,cases=cases)
             finally:db.close()
             log=root/'worker.log'
