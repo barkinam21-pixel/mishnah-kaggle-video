@@ -2,6 +2,7 @@
 import base64,http.client,json,os,pathlib,socket,stat,threading
 MAX_REQUEST=128*1024
 MAX_RESPONSE=512*1024
+QUEUE_POST_LIMIT=6
 MODEL='pilot-coder7b-trial'
 ENDPOINT='http://127.0.0.1:8081'
 class UnixHTTP(http.client.HTTPConnection):
@@ -39,7 +40,10 @@ def line_write(f,obj):
     f.write(json.dumps(obj,separators=(',',':')).encode()+b'\n');f.flush()
 
 class Broker:
-    def __init__(self,root,model_socket,token):
+    def __init__(self,root,model_socket,token,*,post_limit=1):
+        if type(post_limit) is not int or not 1<=post_limit<=QUEUE_POST_LIMIT:
+            raise ValueError('Invalid broker inference limit')
+        self.post_limit=post_limit
         self.root=pathlib.Path(root);self.root.mkdir(mode=0o700)
         self.model_socket=pathlib.Path(model_socket)
         self.token=token;self.posts=0;self.gets=0;self.error=None
@@ -59,8 +63,8 @@ class Broker:
                     self.gets+=1
                     if self.gets>8:raise ValueError('Catalog request limit')
                 elif method=='POST':
+                    if self.posts>=self.post_limit:raise ValueError('Inference request limit')
                     self.posts+=1
-                    if self.posts>1:raise ValueError('Inference request limit')
                 else:raise ValueError('Invalid broker method')
                 body=base64.b64decode(q['body'],validate=True) if q['body'] is not None else None
                 status,ctype,raw=local_request(self.model_socket,self.token,method,route,body)

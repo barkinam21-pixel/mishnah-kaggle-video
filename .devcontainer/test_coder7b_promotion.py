@@ -26,5 +26,12 @@ class GateTests(unittest.TestCase):
     def test_public_receipt_refused(self):
         self.write();self.path.chmod(0o644)
         with self.assertRaises(RuntimeError):p.require_receipt(self.path,'space',self.root)
+    def test_rootless_receipt_requires_exact_transport_and_broker(self):
+        for name in p.ROOTLESS_SOURCES:(self.root/name).write_text(name)
+        p.write_receipt(self.path,'space',self.root,'b'*32,self.receipt,5446384,transport='seccomp-pipe')
+        p.require_receipt(self.path,'space',self.root,transport='seccomp-pipe')
+        with self.assertRaises(RuntimeError):p.require_receipt(self.path,'space',self.root)
+        (self.root/'coder7b_pipe_broker.py').write_text('changed')
+        with self.assertRaises(RuntimeError):p.require_receipt(self.path,'space',self.root,transport='seccomp-pipe')
 
 if __name__=='__main__':unittest.main(verbosity=2)

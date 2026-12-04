@@ -43,8 +43,9 @@ def available_memory():
     return mem
 
 @contextlib.contextmanager
-def session(root):
-    hermes_local_gate.require_network_gate(allow_guard=False)
+def session(root,*,ipc=None):
+    if ipc is None:
+        hermes_local_gate.require_network_gate(allow_guard=False)
     if available_memory()<6*1024**3:raise RuntimeError('Insufficient memory for Coder and worker')
     verify(root)
     root=pathlib.Path(root)
@@ -54,16 +55,32 @@ def session(root):
         exe,=list(runtime.rglob('llama-server'))
         token=secrets.token_hex(32);key=base/'key';key.write_text(token+'\n');key.chmod(0o600)
         env={'HOME':d,'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','LD_LIBRARY_PATH':str(exe.parent),'HF_HUB_OFFLINE':'1'}
-        with socket.socket() as probe:
-            probe.settimeout(1)
-            if probe.connect_ex(('127.0.0.1',8081))==0:raise RuntimeError('Occupied model port')
+        prefix=[]
+        listen=['--host','127.0.0.1','--port','8081']
+        get=None
+        if ipc is None:
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                if probe.connect_ex(('127.0.0.1',8081))==0:raise RuntimeError('Occupied model port')
+        else:
+            from coder7b_pipe_broker import local_request
+            sock=ipc/'model.sock'
+            prefix=[os.sys.executable,str(pathlib.Path(__file__).with_name('coder7b_socket_guard.py')),'server']
+            listen=['--host',str(sock)]
+            def get(_port,auth,timeout):
+                status,_,body=local_request(sock,auth,'GET','/v1/models',timeout=timeout)
+                return status,body
         with (base/'server.log').open('wb') as log:
-            p=subprocess.Popen([str(exe),'-m',str(root/'model.gguf'),'--alias',MODEL,'--host','127.0.0.1','--port','8081','--api-key-file',str(key),'--no-webui','--no-context-shift','--ctx-size','8192','--parallel','1','--threads','2','--n-gpu-layers','0','--no-repack','--flash-attn','on','--cache-type-k','f16','--cache-type-v','f16','--batch-size','128','--ubatch-size','64'],env=env,cwd=base,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+            p=subprocess.Popen([*prefix,str(exe),'-m',str(root/'model.gguf'),'--alias',MODEL,*listen,'--api-key-file',str(key),'--no-webui','--no-context-shift','--ctx-size','8192','--parallel','1','--threads','2','--n-gpu-layers','0','--no-repack','--flash-attn','on','--cache-type-k','f16','--cache-type-v','f16','--batch-size','128','--ubatch-size','64'],env=env,cwd=base,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
             def peak():
                 status=pathlib.Path(f'/proc/{p.pid}/status').read_text().splitlines()
                 return int(next(x.split()[1] for x in status if x.startswith('VmHWM:')))
             try:
-                catalog=model_readiness.verify(token,MODEL,8081,timeout=120,process=p)
+                catalog=model_readiness.verify(token,MODEL,8081,timeout=120,process=p,get=get)
+                if ipc is not None:
+                    status=pathlib.Path(f'/proc/{p.pid}/status').read_text().splitlines()
+                    if not sock.is_socket() or 'Seccomp:\t2' not in status or 'NoNewPrivs:\t1' not in status:
+                        raise RuntimeError('Model kernel filter not active')
                 if catalog['data'][0].get('meta',{}).get('n_ctx')!=8192 or peak()>6*1024**2:
                     raise RuntimeError('Model context or readiness memory gate')
                 yield token

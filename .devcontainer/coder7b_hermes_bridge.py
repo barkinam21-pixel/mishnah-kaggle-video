@@ -2,24 +2,35 @@
 
 The planner has no native tools. The queue executes generated Python separately.
 """
-import os, json, pathlib, socket, time
+import errno, os, json, pathlib, socket, time
 import coding_tasks, model_readiness, local_planner, live_flexible, hermes_local_gate
 
 MODEL = 'pilot-coder7b-trial'
 
 ENDPOINT="http://127.0.0.1:8081/v1"
 
+def require_socket_filter():
+    status=pathlib.Path('/proc/self/status').read_text().splitlines()
+    if os.getuid()==0 or 'Seccomp:\t2' not in status or 'NoNewPrivs:\t1' not in status:
+        raise RuntimeError('Non-root Seccomp worker required')
+    for family in (socket.AF_INET,socket.AF_INET6,socket.AF_UNIX):
+        try:
+            probe=socket.socket(family,socket.SOCK_STREAM)
+        except OSError as exc:
+            if exc.errno!=errno.EPERM:raise
+        else:
+            probe.close()
+            raise RuntimeError('Unexpected worker socket access')
+
+
 class Coder7BPlanner:
-    def __init__(self, token):
+    def __init__(self, token, *, broker=None):
         if os.environ.get("PILOT_OFFLINE_REQUIRED")!="1":
             raise RuntimeError("Offline gate missing")
         profile=os.environ.get("PILOT_BOUNDED_CONTEXT")
         if profile not in (None,"8192","65536"):raise RuntimeError("Unexpected bounded context profile")
         expected_context=int(profile) if profile is not None else None
-        allow_guard=False
         if expected_context!=8192:raise RuntimeError('Explicit Coder 7B 8192 context required')
-        mode=hermes_local_gate.require_network_gate(allow_guard=allow_guard)
-        print("V29_NETWORK_GATE",mode,flush=True)
         if len(token)!=64 or any(c not in "0123456789abcdef" for c in token):
             raise ValueError("Ephemeral local key required")
         home=pathlib.Path(os.environ["HERMES_HOME"])
@@ -27,9 +38,23 @@ class Coder7BPlanner:
             raise RuntimeError("Isolated profile required")
         if (home/".env").is_file() and (home/".env").read_text().strip():
             raise RuntimeError("Unexpected profile credentials")
+        self.call_limit=5
+        if broker is None:
+            mode=hermes_local_gate.require_network_gate(allow_guard=False)
+            catalog=model_readiness.verify(token,MODEL,8081)
+        else:
+            require_socket_filter()
+            from coder7b_pipe_broker import QUEUE_POST_LIMIT, install_httpx
+            import httpx
+            install_httpx(broker)
+            catalog=httpx.get(ENDPOINT+'/models',trust_env=False).raise_for_status().json()
+            mode='seccomp-pipe'
+            self.call_limit=QUEUE_POST_LIMIT
+        if [entry.get('id') for entry in catalog.get('data',[])]!=[MODEL]:
+            raise RuntimeError('Unexpected Coder model')
+        print("V29_NETWORK_GATE",mode,flush=True)
         from hermes_cli.config import DEFAULT_CONFIG
         from run_agent import AIAgent
-        catalog=model_readiness.verify(token,MODEL,8081)
         if catalog['data'][0].get('meta',{}).get('n_ctx')!=8192:raise RuntimeError('Unexpected Coder context')
         cfg={'model':{'provider':'lmstudio','default':MODEL,'base_url':ENDPOINT,'context_length':8192},'fallback_providers':[]}
         # Match Hermes' documented local explicit-context route so its own
@@ -51,7 +76,7 @@ class Coder7BPlanner:
         self.metrics=[]
 
     def ask(self, phase, data):
-        if self.calls>=5:raise RuntimeError("Hermes inference call limit")
+        if self.calls>=self.call_limit:raise RuntimeError("Hermes inference call limit")
         if data.get("kind") not in ("files","coding","workflow"):raise ValueError("Only bounded tasks")
         if data.get("kind")=="workflow" and phase!="workflow_plan":raise ValueError("Invalid workflow phase")
         generating=coding_tasks.coding_generation(phase,data) or phase=="workflow_plan"

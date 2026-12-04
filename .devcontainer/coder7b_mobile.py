@@ -1,5 +1,5 @@
 """Separate opt-in phone supervisor. Old runtime/queue schema remain unchanged."""
-import fcntl,json,os,pathlib,secrets,socket,subprocess,sys,tempfile,threading,time,uuid
+import contextlib,fcntl,json,os,pathlib,secrets,shutil,socket,subprocess,sys,tempfile,threading,time,uuid
 import coder7b_model,coder7b_snapshot,coding_tasks,local_cpu,pilot,mobile_queue,hermes_mobile_runtime as old
 import hermes_local_gate,coder7b_promotion
 
@@ -66,14 +66,18 @@ def resident_tree_kib():
         owned=new
 
 
-def offline(install,model,queue,wasi):
-    hermes_local_gate.require_network_gate(allow_guard=False)
+def offline(install,model,queue,wasi,*,rootless=False):
+    if not rootless:hermes_local_gate.require_network_gate(allow_guard=False)
     if os.environ.get('PILOT_OFFLINE_REQUIRED')!='1':raise RuntimeError('Missing offline gate')
     os.environ[coding_tasks.WASI_ROOT]=str(wasi)
     coding_tasks.preflight()
     source,launcher=old.installed(install)
-    profile=source.parent;home=profile.parent
-    if (profile/'.env').read_bytes()!=b'':raise RuntimeError('Unexpected candidate credentials')
+    if rootless:
+        profile=source.parent/'profiles'/('pilot-coder7b-'+uuid.uuid4().hex)
+        profile.mkdir(mode=0o700,parents=True)
+    else:
+        profile=source.parent;home=profile.parent
+        if (profile/'.env').read_bytes()!=b'':raise RuntimeError('Unexpected candidate credentials')
     marker=profile/'pilot-fresh-profile';config=profile/'config.yaml'
     if marker.exists():raise RuntimeError('Candidate worker profile in use or interrupted')
     previous=config.read_bytes() if config.exists() else None
@@ -85,31 +89,52 @@ def offline(install,model,queue,wasi):
             peaks.append(resident_tree_kib());stop.wait(.25)
     sampler=threading.Thread(target=sample,daemon=True);sampler.start()
     try:
-        with coder7b_model.session(model) as token,tempfile.TemporaryDirectory(prefix='worker-',dir=install) as d:
+        ipc_dir=tempfile.TemporaryDirectory(prefix='pc7-') if rootless else contextlib.nullcontext()
+        with ipc_dir as ipc_path,tempfile.TemporaryDirectory(prefix='worker-',dir=install) as d:
+            ipc=pathlib.Path(ipc_path) if rootless else None
+            if rootless:
+                home=pathlib.Path(d)/'home'
+                home.mkdir(mode=0o700)
             shim.write_text("import pathlib,runpy,sys\np=pathlib.Path(sys.argv[1]).resolve()\nsys.path.insert(0,str(p.parent))\nsys.argv=[str(p),'child']\nrunpy.run_path(str(p),run_name='__main__')\n")
             env={'HOME':str(home),'HERMES_HOME':str(profile),'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONNOUSERSITE':'1','PILOT_OFFLINE_REQUIRED':'1','PILOT_BOUNDED_CONTEXT':'8192','HF_HUB_OFFLINE':'1','PILOT_QUEUE':str(queue),coding_tasks.WASI_ROOT:str(wasi)}
-            subprocess.run([str(launcher),'--run-module',module,str(HERE)],input=token,text=True,env=env,cwd=d,check=True,timeout=1080)
+            command=[str(launcher),'--run-module',module,str(HERE)]
+            with coder7b_model.session(model,ipc=ipc) as token:
+                if rootless:
+                    from coder7b_pipe_broker import Broker, QUEUE_POST_LIMIT
+                    broker=Broker(ipc/'pipe',ipc/'model.sock',token,post_limit=QUEUE_POST_LIMIT)
+                    broker.start()
+                    env['PILOT_CODER7B_PIPE']=str(broker.root)
+                    command=[sys.executable,str(HERE.with_name('coder7b_socket_guard.py')),'worker',*command]
+                subprocess.run(command,input=token,text=True,env=env,cwd=d,check=True,timeout=1080)
+                if rootless:
+                    if broker.error is not None:raise RuntimeError('Restricted broker rejected a request')
+                    print('CODER7B_BROKER_POSTS',broker.posts,flush=True)
     finally:
         stop.set();sampler.join(timeout=2)
         peak=max(peaks+[resident_tree_kib()])
         print('CODER7B_COMBINED_PEAK_KIB',peak,flush=True)
         shim.unlink(missing_ok=True);marker.unlink(missing_ok=True)
-        if previous is None:config.unlink(missing_ok=True)
+        if rootless:shutil.rmtree(profile)
+        elif previous is None:config.unlink(missing_ok=True)
         else:config.write_bytes(previous);config.chmod(0o600)
     if peak>7*1024**2:raise RuntimeError('Combined sampled RSS above limit')
 
-def isolated_command(queue,wasi):
+def isolated_command(queue,wasi,*,rootless=False):
+    if rootless:
+        return ['/usr/bin/env','-i','PATH=/usr/bin:/bin','LANG=C.UTF-8','PILOT_OFFLINE_REQUIRED=1',
+                '/usr/bin/timeout','--kill-after=10','1190','/usr/bin/python3',str(HERE),
+                'offline-rootless',str(old.INSTALL),str(MODEL),str(queue),str(wasi)]
     subprocess.run(['sudo','-n','unshare','--net','--','true'],check=True,timeout=10)
     return ['sudo','-n','unshare','--net','--','/bin/bash','-c',
             'set -e; ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PILOT_OFFLINE_REQUIRED=1 /usr/bin/timeout --kill-after=10 1190 /usr/bin/python3 "$3" offline "$4" "$5" "$6" "$7"',
             'sh',str(os.getuid()),str(os.getgid()),str(HERE),str(INSTALL),str(MODEL),str(queue),str(wasi)]
 
 
-def trial():
+def trial(*,rootless=False):
     """Use the real mobile worker on a NEW synthetic queue; never consume the old one."""
     import acceptance,autonomous,live_flexible,workflow_state
-    wasi=gates();coder7b_model.verify(MODEL);old.installed(INSTALL)
-    command_check=isolated_command(QUEUE,wasi)
+    wasi=gates();coder7b_model.verify(MODEL);old.installed(old.INSTALL if rootless else INSTALL)
+    transport='seccomp-pipe' if rootless else 'namespace'
     with (STAGE/'supervisor.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reserve:
@@ -137,10 +162,13 @@ def trial():
             finally:db.close()
             log=root/'worker.log'
             with log.open('xb') as out:
-                subprocess.run(isolated_command(queue,wasi),stdout=out,stderr=out,check=True,timeout=1210)
+                subprocess.run(isolated_command(queue,wasi,rootless=rootless),stdout=out,stderr=out,check=True,timeout=1210)
             lines=log.read_text(errors='replace').splitlines()
             peaks=[int(x.split()[-1]) for x in lines if x.startswith('CODER7B_COMBINED_PEAK_KIB ')]
             if len(peaks)!=1 or not 0<peaks[0]<=7*1024**2:raise RuntimeError('Combined peak gate failed')
+            if rootless:
+                posts=[int(x.split()[-1]) for x in lines if x.startswith('CODER7B_BROKER_POSTS ')]
+                if len(posts)!=1 or posts[0]<2:raise RuntimeError('Multi-request broker acceptance missing')
             db=live_flexible.open_queue(queue)
             try:
                 state=autonomous.status(db,job)
@@ -154,17 +182,17 @@ def trial():
                 manifest=json.loads((queue/'file-runs'/task/'.manifest.json').read_text())
                 if manifest.get('independent_acceptance')!=expected:raise RuntimeError('Receipt mismatch')
             finally:db.close()
-            coder7b_promotion.write_receipt(receipt_path,SPACE,HERE.parent,job,expected,peaks[0])
+            coder7b_promotion.write_receipt(receipt_path,SPACE,HERE.parent,job,expected,peaks[0],transport=transport)
             print('CODER7B_CUTOVER_TRIAL_PASS',job,flush=True)
 
 
-def serve():
-    wasi=gates();coder7b_model.verify(MODEL);old.installed(INSTALL)
-    coder7b_promotion.require_receipt(STAGE/'trial-receipt.json',SPACE,HERE.parent)
-    # Fail closed if a true offline namespace is unavailable; do not substitute the old preload guard.
-    command=isolated_command(QUEUE,wasi)
+def serve(*,rootless=False):
+    wasi=gates();coder7b_model.verify(MODEL);old.installed(old.INSTALL if rootless else INSTALL)
+    transport='seccomp-pipe' if rootless else 'namespace'
+    command=isolated_command(QUEUE,wasi,rootless=rootless)
     with (STAGE/'supervisor.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        coder7b_promotion.require_receipt(STAGE/'trial-receipt.json',SPACE,HERE.parent,transport=transport)
         # Reserve the old dashboard port while snapshotting; active old server -> refuse,
         # never kill it. Worker lock held internally by snapshot.
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as reserve:
@@ -194,13 +222,17 @@ if __name__=='__main__':
     mode=sys.argv[1]
     if mode=='prepare':prepare()
     elif mode=='trial':trial()
+    elif mode=='trial-rootless':trial(rootless=True)
     elif mode=='serve':serve()
-    elif mode=='offline':
-        offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:6]))
+    elif mode=='serve-rootless':serve(rootless=True)
+    elif mode in ('offline','offline-rootless'):
+        offline(*(pathlib.Path(x).resolve() for x in sys.argv[2:6]),rootless=mode=='offline-rootless')
     elif mode=='child':
         from coder7b_hermes_bridge import Coder7BPlanner
         token=sys.stdin.read()
         if len(token)!=64:raise RuntimeError('Invalid local token')
-        result=mobile_queue.run_worker(pathlib.Path(os.environ['PILOT_QUEUE']),lambda:Coder7BPlanner(token),1,900,coding_executor=coding_tasks.execute,stop_when_idle=True)
+        broker=os.environ.get('PILOT_CODER7B_PIPE')
+        planner=Coder7BPlanner(token,broker=broker) if broker else None
+        result=mobile_queue.run_worker(pathlib.Path(os.environ['PILOT_QUEUE']),lambda:planner or Coder7BPlanner(token),1,900,coding_executor=coding_tasks.execute,stop_when_idle=True)
         if any(phase!='passed' for _,phase in result):raise RuntimeError('Worker task failed')
-    else:raise SystemExit('prepare | trial | serve | offline | child')
+    else:raise SystemExit('prepare | trial | trial-rootless | serve | serve-rootless')
