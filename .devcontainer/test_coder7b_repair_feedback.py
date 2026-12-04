@@ -1,6 +1,11 @@
+import json
+import pathlib
+import tempfile
 import unittest
 
 from acceptance import mismatch_hint
+import file_tasks
+import flexible
 
 
 class RepairFeedbackTest(unittest.TestCase):
@@ -14,6 +19,37 @@ class RepairFeedbackTest(unittest.TestCase):
 
     def test_other_missing_lines_do_not_report_deduplication(self):
         self.assertEqual(mismatch_hint("oak\n", "oak\npine\n"), "too few output lines")
+
+    def test_independent_failure_reaches_repair_before_model_verdict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            db=flexible.connect(root/'tasks.sqlite3')
+            try:
+                task=file_tasks.submit(db,'Preserve repeated lines.',{'input.txt':'oak\noak\n','note.txt':'?'})
+                calls=[]
+                def ask(phase,data):
+                    calls.append(phase)
+                    if phase=='plan':
+                        return 'Preserve each occurrence.'
+                    if phase=='verify':
+                        return json.dumps({'satisfied':True,'evidence':[{'file':'input.txt','contains':'oak\noak'}]})
+                    if phase=='repair':
+                        self.assertIn('duplicate lines were removed',data['previous']['error'])
+                    source='print(2)' if phase=='repair' else 'print(1)'
+                    return json.dumps({'edits':{'main.py':source},'steps':['main.py'],
+                                       'outputs':['main.py','input.txt','note.txt']})
+                def execute(files,steps,exports,timeout):
+                    text='oak\noak\n' if files['main.py']=='print(2)' else 'oak\n'
+                    return {'main.py':files['main.py'],'input.txt':text,'note.txt':'?'}
+                def accept(outputs):
+                    if outputs['input.txt']!='oak\noak\n':
+                        raise ValueError(mismatch_hint(outputs['input.txt'],'oak\noak\n'))
+                    return {'count':1}
+                result=file_tasks.run(db,task,ask,root,'test',coding_executor=execute,acceptance_check=accept)
+                self.assertEqual(result['phase'],'passed')
+                self.assertEqual(calls,['plan','implement','repair','verify'])
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":
