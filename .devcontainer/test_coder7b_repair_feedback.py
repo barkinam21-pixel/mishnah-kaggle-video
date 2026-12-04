@@ -36,7 +36,7 @@ class RepairFeedbackTest(unittest.TestCase):
                     if phase=='plan':
                         return 'Preserve each occurrence.'
                     if phase=='verify':
-                        return json.dumps({'satisfied':True,'evidence':[{'file':'input.txt','contains':'oak\noak'}]})
+                        raise AssertionError('A model verdict must not overrule passed independent cases')
                     if phase=='repair':
                         self.assertIn('duplicate lines were removed',data['previous']['error'])
                     source='print(2)' if phase=='repair' else 'print(1)'
@@ -51,7 +51,8 @@ class RepairFeedbackTest(unittest.TestCase):
                     return {'count':1}
                 result=file_tasks.run(db,task,ask,root,'test',coding_executor=execute,acceptance_check=accept)
                 self.assertEqual(result['phase'],'passed')
-                self.assertEqual(calls,['plan','implement','repair','verify'])
+                self.assertEqual(calls,['plan','implement','repair'])
+                self.assertEqual(result['history'][-1]['independent_acceptance'],{'count':1})
             finally:
                 db.close()
 
