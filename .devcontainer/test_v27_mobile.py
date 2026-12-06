@@ -1,5 +1,5 @@
 """HTTP-to-queue-to-worker test. Real inference only in explicit live mode."""
-import http.client,json,pathlib,re,sys,tempfile,threading,urllib.parse
+import base64,http.client,json,pathlib,re,sys,tempfile,threading,urllib.parse
 import mobile_queue,flexible,live_flexible
 
 class ScriptedPlanner:
@@ -48,7 +48,43 @@ def exercise(root,execute):
         print("V27_HTTP_QUEUE_OUTPUTS_VERIFIED",flush=True)
     finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
+
+
+def exercise_tracked_links(root):
+    password = "x" * 32
+    authorization = "Basic " + base64.b64encode(("pilot:" + password).encode()).decode()
+    server = mobile_queue.Server(("127.0.0.1", 0), root, ("pilot.test",), auth_token=password)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def status(path, method="GET", headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            connection.request(method, path, headers=headers or {"Host": "pilot.test"})
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    try:
+        headers = {"Host": "pilot.test", "Authorization": authorization}
+        query = "?utm_source=chatgpt.com"
+        assert status("/" + query) == 401
+        assert status("/" + query, headers={**headers, "Host": "wrong.test"}) == 403
+        for page in ("/", "/workflow", "/memory", "/status"):
+            assert status(page + query, headers=headers) == 200, page
+        assert status("/missing" + query, headers=headers) == 404
+        assert status("/" + query, method="POST", headers=headers) == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as d:
         exercise(d,lambda root:mobile_queue.run_worker(root,ScriptedPlanner,limit=1,seconds=10))
+    with tempfile.TemporaryDirectory() as d:
+        exercise_tracked_links(d)
     print("V27_SCRIPTED_MOBILE_REGRESSION_PASS",flush=True)

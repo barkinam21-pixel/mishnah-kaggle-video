@@ -59,20 +59,21 @@ class Handler(dashboard.Handler):
 
     def do_GET(self):
         if not self.authorize():return
-        if self.path=="/":
+        path = self.path.partition("?")[0]
+        if path=="/":
             csrf=html.escape(self.server.csrf);nonce=html.escape(self.server.nonce)
             return self.reply(200,page(f'''<h1>Hermes — משימות</h1><p>ניסוי קבצים מלאכותיים בלבד. אין להזין מידע אישי. אפשר לסגור את הדף לאחר השליחה.</p><form method="post" action="/"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>הוראות<textarea name="goal" maxlength="500" required>Trim and lowercase input.txt. Uppercase note.txt.</textarea></label><label>input.txt<textarea name="input" maxlength="1000" required>  HELLO World  </textarea></label><label>note.txt<textarea name="note" maxlength="1000" required>mixed Case</textarea></label><label><input type="checkbox" name="synthetic" value="yes" required> תוכן מלאכותי בלבד</label><button>שלח משימה</button></form><a href="/workflow">משימה רב־שלבית</a><a href="/memory">זיכרון מקומי</a><a href="/status">התקדמות ותוצאות</a>'''))
-        if self.path=="/workflow":
+        if path=="/workflow":
             csrf=html.escape(self.server.csrf);nonce=html.escape(self.server.nonce)
             return self.reply(200,page(f'''<h1>משימה רב־שלבית</h1><p>הסוכן יתכנן עד ארבעה שלבים. אין להזין מידע אישי. מספקים דוגמאות קבלה עצמאיות ל-main.py.</p><form method="post" action="/workflow"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>מטרה<textarea name="goal" maxlength="500" required></textarea></label><label>input.txt<textarea name="input" maxlength="1000" required></textarea></label><label>note.txt<textarea name="note" maxlength="1000" required></textarea></label><label>בדיקות קבלה JSON (1–3)<textarea dir="ltr" name="cases" maxlength="6000" required placeholder='[{{"input":"abc","note":"?","expected_input":"ABC","expected_note":"?"}}]'></textarea></label><label>תחום זיכרון לשימוש מפורש (אופציונלי)<input name="scope" maxlength="32"></label><label><input type="checkbox" name="synthetic" value="yes" required> תוכן מלאכותי בלבד</label><button>שלח ותכנן</button></form><a href="/status">התקדמות ותוצאות</a>'''))
-        if self.path=="/memory":
+        if path=="/memory":
             csrf=html.escape(self.server.csrf);nonce=html.escape(self.server.nonce)
             db=live_flexible.open_queue(self.server.root)
             try:notes=db.execute("SELECT scope,key,value,revision FROM v30_memory ORDER BY scope,key LIMIT 100").fetchall()
             finally:db.close()
             entries="".join("<article><b>"+html.escape(scope+"/"+key)+"</b> (rev "+str(rev)+")<pre>"+html.escape(value)+"</pre></article>" for scope,key,value,rev in notes)
             return self.reply(200,page(f'''<h1>זיכרון מקומי</h1><p>פתקים מלאכותיים בלבד. לכל עדכון או מחיקה יש לציין את מספר הגרסה הנוכחי. פתקים נשלפים רק במשימה שבוחרת תחום.</p><form method="post" action="/memory"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="nonce" value="{nonce}"><label>תחום<input name="scope" maxlength="32" required></label><label>מפתח<input name="key" maxlength="32" required></label><label>תוכן<textarea name="value" maxlength="1000"></textarea></label><label>גרסה קיימת (ריק ליצירה)<input name="revision" inputmode="numeric"></label><label><input type="checkbox" name="synthetic" value="yes" required> תוכן מלאכותי בלבד</label><button name="action" value="save">שמור</button><button name="action" value="delete">מחק</button></form>{entries}<a href="/">משימות</a>'''))
-        if self.path!="/status":return self.reply(404)
+        if path!="/status":return self.reply(404)
         db=live_flexible.open_queue(self.server.root)
         try:
             rows=db.execute("""SELECT f.id FROM flexible f WHERE NOT EXISTS
