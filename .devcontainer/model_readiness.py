@@ -31,10 +31,11 @@ def _reason(raw):
     except (ValueError,UnicodeError):pass
     return "other_response"
 
-def verify(token,model,port,timeout=30,process=None):
+def verify(token,model,port,timeout=30,process=None,*,get=None):
     if not isinstance(token,str) or len(token)!=64 or any(ch not in "0123456789abcdef" for ch in token):
         raise ValueError("Invalid ephemeral model key")
     if not 0<timeout<=120:raise ValueError("Readiness timeout bound")
+    if get is None:get=_get
     deadline=time.monotonic()+timeout
     delay=.25
     invalid="invalid-"+secrets.token_hex(16)
@@ -47,7 +48,7 @@ def verify(token,model,port,timeout=30,process=None):
         return min(5,left)
     while True:
         try:
-            status,raw=_get(port,invalid,remaining())
+            status,raw=get(port,invalid,remaining())
             last="wrong_key_http_%s_%s"%(status,_reason(raw))
             print("V29_CATALOG_PROBE",last,flush=True)
             if status==503:
@@ -55,7 +56,7 @@ def verify(token,model,port,timeout=30,process=None):
             elif status not in (401,403):
                 raise RuntimeError("Model endpoint does not reject wrong key: "+last)
             else:
-                status,raw=_get(port,token,remaining())
+                status,raw=get(port,token,remaining())
                 last="valid_key_http_%s_%s"%(status,_reason(raw))
                 print("V29_CATALOG_PROBE",last,flush=True)
                 if status==200:

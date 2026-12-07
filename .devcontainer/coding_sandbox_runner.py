@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tempfile
 
+if 'syntax_diagnostic' not in globals():
+    from coding_syntax import syntax_diagnostic
+
 MAX_FILE = 32_768
 PYTHON = "/usr/bin/python3"
 
@@ -83,6 +86,9 @@ def read_artifact(name):
 
 def main():
     request = json.load(sys.stdin)
+    diagnostic = syntax_diagnostic(request["files"])
+    if diagnostic is not None:
+        raise ValueError(diagnostic)
     for name, content in request["files"].items():
         path = Path(name)
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -18,6 +18,11 @@ def _object(properties,required=None):
 
 def response_schema(phase,data):
     """Constrain syntax without encoding the answer; deterministic checks still apply."""
+    if phase=="plan" and data.get("kind")=="coding":
+        return _object({"plan":{"type":"string","minLength":1,"maxLength":400}})
+    if phase=="workflow_plan" and data.get("kind")=="workflow":
+        return _object({"steps":{"type":"array","minItems":1,"maxItems":4,
+                                 "items":_object({"goal":{"type":"string","minLength":1,"maxLength":350}})}})
     if data.get("kind") not in ("files","coding") or phase=="plan":return None
     if data["kind"]=="coding" and phase!="verify":
         path={"type":"string","minLength":1,"maxLength":96}
@@ -28,7 +33,10 @@ def response_schema(phase,data):
     names=list(data["files"])
     if not names or len(names)>8:raise ValueError("file names")
     if phase=="verify":
-        evidence=_object({"file":{"type":"string","enum":names},"contains":{"type":"string","minLength":1,"maxLength":100}})
+        # Ground syntactic citations in actual artifacts; this does not judge correctness.
+        pairs=[_object({"file":{"const":name},"contains":{"const":value[:80]}})
+               for name,value in data["files"].items() if isinstance(value,str) and value]
+        evidence={"anyOf":pairs} if pairs else _object({"file":{"type":"string","enum":names},"contains":{"type":"string","minLength":1,"maxLength":100}})
         return _object({"satisfied":{"type":"boolean"},"evidence":{"type":"array","items":evidence,"maxItems":8}})
     short={"type":"string","maxLength":80}
     op={"anyOf":[
@@ -37,6 +45,17 @@ def response_schema(phase,data):
         _object({"op":{"const":"replace"},"old":{"type":"string","minLength":1,"maxLength":80},"new":short})
     ]}
     return _object({name:{"type":"array","items":op,"minItems":1,"maxItems":8} for name in names},required=[])
+
+def plan_text(phase,data,raw):
+    if phase!="plan" or data.get("kind")!="coding":
+        return raw
+    parsed=json.loads(raw)
+    if not isinstance(parsed,dict) or set(parsed)!={"plan"}:
+        raise ValueError("Coding plan schema")
+    value=parsed["plan"]
+    if type(value) is not str or not 1<=len(value)<=400:
+        raise ValueError("Coding plan bound")
+    return value
 
 class LocalPlanner:
     def __init__(self,token,port=PORT,*,coding_tokens=coding_tasks.CODING_TOKENS):
@@ -82,7 +101,7 @@ class LocalPlanner:
             if finish!="stop" or msg.get("tool_calls"):
                 reason="length" if finish=="length" else "unexpected response"
                 raise ValueError("Local generation incomplete: "+reason)
-            result=msg.get("content")
+            result=plan_text(phase,data,msg.get("content"))
             limit=coding_tasks.MAX_REPLY if generating else 800
             if not isinstance(result,str) or not 0<len(result.strip())<=limit:raise ValueError("response bound")
             return result.strip()

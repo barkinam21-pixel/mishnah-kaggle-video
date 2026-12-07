@@ -1,0 +1,18 @@
+{
+  "kind": "rootless_native_hermes_repair_wasi_pass",
+  "run_id": 47201755421,
+  "job_id": 144595029657,
+  "workflow_commit": "38138424ef8026e3990dcd1bc0f66eda6ef73abf",
+  "parent_source_sha256": "2312268f76f9f71cc6d677f5859e0a86b4a8c98ea80afbc3dfe48cc64afb544e",
+  "source_sha256": "a1123d037235ff313472116784cd996a96a8f628a2234bc7374230a4a1bca57b",
+  "source": "import os\nwith open('input.txt', 'r') as file:\n    lines = [line.strip() for line in file]\n    lines = [line for line in lines if line]\nwith open('input.txt', 'w') as file:\n    for line in lines:\n        file.write(line + '\\n')\nwith open('note.txt', 'w') as file:\n    file.write(f'lines={len(lines)}\\n')",
+  "inference_seconds": 65.71,
+  "completion_tokens": 111,
+  "model_peak_rss_kib": 5126828,
+  "sampled_summed_process_tree_peak_rss_kib": 5434708,
+  "wasi_acceptance": {
+    "kind": "user_cases_v1",
+    "cases_sha256": "5bd717134c9829e44c7fa41f01e0318447ec01bb064fdefa6db6d6ee9e42dc93",
+    "count": 3
+  }
+}

@@ -5,6 +5,8 @@ After verification only, create the smallest Codespace from this branch. The V11
 PILOT_PRIVATE_PORT_CONFIRMED=1 python3 .devcontainer/dashboard.py
 ```
 Open the printed HTTPS private-port URL on your phone with your GitHub login. The dashboard binds loopback only, rejects unexpected Host and invalid CSRF, but relies on the GitHub private port for authentication; never expose it publicly. It offers only a fixed synthetic repair task, no custom prompts or private data. Status is saved in SQLite. Stop the codespace when done; storage still counts. Delete only after preserving any desired state.
+
+After a Codespace restart, `postStartCommand` starts the bounded supervisor automatically. It reuses the existing Hermes/model files and queue, prevents duplicate listeners, and records recovery output in `~/.agent-cloud-pilot-v11/hermes-supervisor.log`. Port 8765 must remain **Private**; do not forward port 8081.
 Optional Hermes integration after the budget check, from the same Codespace:
 ```sh
 bash .devcontainer/setup-hermes.sh

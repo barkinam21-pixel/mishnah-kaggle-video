@@ -1,0 +1,26 @@
+name: Coder 7B promotion gate checks
+on:
+  push:
+    branches: [agent-cloud-pilot-final]
+    paths: ['.github/workflows/agent-cloud-pilot-promotion-check.yml']
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'barkinam21-pixel/mishnah-kaggle-video' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check new promotion gate only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          for f in coder7b_mobile.py coder7b_promotion.py test_coder7b_promotion.py; do
+            curl --disable -fsS --proto '=https' --max-time 15 "https://raw.githubusercontent.com/barkinam21-pixel/mishnah-kaggle-video/$GITHUB_SHA/.devcontainer/$f" -o "$f"
+          done
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -m py_compile *.py
+          env -i HOME="$root" PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 test_coder7b_promotion.py
+          echo NEW_CUTOVER_PROMOTION_CHECKS_PASS
