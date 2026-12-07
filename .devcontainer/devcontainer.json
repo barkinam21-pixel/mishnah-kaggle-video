@@ -2,6 +2,7 @@
   "name": "Agent Cloud Pilot V11",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
   "postCreateCommand": "bash .devcontainer/bootstrap.sh",
+  "postStartCommand": "setsid bash .devcontainer/start-hermes-supervisor.sh >/dev/null 2>&1 < /dev/null &",
   "forwardPorts": [],
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
