@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.end_headers();self.wfile.write(data)
     def do_GET(self):
-        if not self.check() and not (self.path=='/' and self.headers.get('Host')==host):return self.send_error(403)
+        if self.path!='/' and not self.check():return self.send_error(403)
         if self.path=='/':return self.send(HTML.encode(),'text/html')
         if self.path!='/jobs':return self.send_error(404)
         with db() as c:rows=c.execute('select chat,prompt,reply,state from jobs order by id desc limit 150').fetchall()
