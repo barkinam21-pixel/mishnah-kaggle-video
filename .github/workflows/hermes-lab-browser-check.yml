@@ -1,0 +1,40 @@
+name: Hermes lab targeted browser verification
+on:
+  push:
+    branches: [hermes-lab-browser-check]
+    paths:
+      - '.github/workflows/hermes-lab-browser-check.yml'
+      - '.devcontainer/pilot_chat.py'
+      - '.devcontainer/test_pilot_lab.py'
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare browser-only test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hermes-browser-venv"
+          "$RUNNER_TEMP/hermes-browser-venv/bin/python" -m pip install --disable-pip-version-check 'playwright==1.56.0' 'Pillow==12.0.0'
+          if [ ! -x /usr/bin/chromium ]; then
+            sudo ln -s "$(command -v google-chrome)" /usr/bin/chromium
+          fi
+          /usr/bin/chromium --version
+      - name: Run only previously blocked browser checks
+        working-directory: .devcontainer
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u OPENCODE_GO_API_KEY -u GITHUB_TOKEN "$RUNNER_TEMP/hermes-browser-venv/bin/python" - <<'PY'
+          import pathlib, tempfile
+          from test_pilot_lab import browser
+          with tempfile.TemporaryDirectory() as directory:
+              browser(pathlib.Path(directory))
+          PY
