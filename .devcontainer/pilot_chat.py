@@ -910,6 +910,7 @@ header strong{font-size:22px;letter-spacing:-.7px;margin-left:12px}
 nav{display:flex;justify-content:center;flex-wrap:wrap;gap:4px;margin:10px auto;color:var(--muted);font-size:.95em}
 #status{font-size:.93em;color:var(--mint);text-align:center;padding:0 12px}
 #status:empty{display:none}
+#connect:not([hidden]){display:block;position:sticky;top:75px;z-index:3;background:#84ebcc;color:#062920;margin:10px auto;min-height:56px;padding:13px 26px;font-size:1.08em;font-weight:700}
 main,form,details{max-width:820px;width:calc(100% - 32px);margin:auto}
 main{min-height:calc(100vh - 382px);min-height:calc(100dvh - 382px);padding:14px 0}
 #welcome{padding:clamp(12px,5vh,68px) 0 20px;text-align:center}
@@ -984,7 +985,7 @@ article[data-state=partial]{border-color:#edb66e}
 </style>
 <header><svg id=brand viewBox="0 0 40 40" aria-hidden=true><path fill=currentColor d="M4 8L14 3V17L26 11V5L36 0V32L26 37V21L14 27V34L4 39Z"/></svg><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new aria-label="שיחה חדשה">＋ <span>שיחה חדשה</span></button><button id=theme aria-label="מצב בהיר או כהה">☼</button></header>
 <nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=install>קיצור דרך</button></nav>
-<div id=status role=status></div><main></main>
+<div id=status role=status></div><button id=connect hidden>הפעלה וחיבור מחדש</button><main></main>
 <template id=intro><div id=welcome>
 <svg viewBox="0 0 640 160" id=orbit aria-hidden=true>
 <defs><linearGradient id=aurora><stop stop-color="#709fff" stop-opacity="0"/><stop offset=".33" stop-color="#709fff"/><stop offset=".55" stop-color="#69e6cc"/><stop offset=".72" stop-color="#20c6ac"/><stop offset="1" stop-color="#20c6ac" stop-opacity="0"/></linearGradient>
@@ -1014,6 +1015,9 @@ const $=q=>document.querySelector(q), box=$('textarea'), main=$('main'), sel=$('
 const node=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;return n}
 const button=(t,f)=>{const n=node('button',t);n.onclick=f;return n}
 let chat=location.pathname==='/home'||location.hash==='#home'||!localStorage.pilotV2?newId():(localStorage.chat||newId()),csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
+const returning=sessionStorage.hermesReturn
+if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
+delete sessionStorage.hermesReturn
 localStorage.pilotV2='1';localStorage.chat=chat
 const paths={
 tasks:'M4 6l2 2 4-5M13 6h8M4 16l2 2 4-5M13 16h8',
@@ -1292,15 +1296,91 @@ function tasks(){
 }
 $('#tasks').onclick=tasks
 $('#files').onclick=displayFiles
+// A single trusted tap opens the waiting chat in front. The old tab handles GitHub.
+// Only the active chat id is passed, never text, keys, attachments or authorization.
+function launchHermes(id){
+ const github='https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw'
+ const waiting=window.open('about:blank','_blank')
+ if(!waiting)return false
+ try{
+   waiting.opener=null
+   if(id)waiting.sessionStorage.setItem('hermesReturn',id)
+   waiting.location.replace('/home?joining')
+ }catch{waiting.close();return false}
+ location.replace(github)
+ return true
+}
+const connect=$('#connect')
+let failures=0,accessNeeded=false,inFlight,attempted=new Map()
+function reconnect(){
+ if(accessNeeded){
+   if(!box.value){sessionStorage.hermesReturn=chat;location.replace('/home')}
+   else window.open('/home','_blank','noopener')
+   return
+ }
+ // Keep an unsent draft in memory if this tab must remain open.
+ if(box.value||!navigator.serviceWorker?.controller){
+   window.open('https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw','_blank','noopener')
+   failures=0;refresh()
+ }else if(!launchHermes(chat))statusBox.textContent='הדפדפן חסם חלון נוסף. יש לאפשר חלונות לאתר זה.'
+}
+connect.onclick=reconnect
+async function timedFetch(url,options,ms=9000){
+ const ctrl=new AbortController(),limit=setTimeout(()=>ctrl.abort(),ms)
+ try{return await fetch(url,{...options,signal:ctrl.signal,redirect:'manual'})}
+ finally{clearTimeout(limit)}
+}
+function rejoin(){
+ failures=0
+ clearTimeout(timer)
+ timer=setTimeout(refresh,80)
+}
+async function submitOnce(id,p){
+ const prior=attempted.get(id)
+ const request=prior?.p===p?prior.request:newId()
+ attempted.set(id,{p,request})
+ try{
+  for(let i=0;i<2;i++){
+    if(!csrf||i){
+      previous=''
+      await refresh()
+      if(!csrf||id!==chat)break
+    }
+    const r=await timedFetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify({chat:id,prompt:p,request})},15000)
+    if(r.status===403&&!i){csrf='';continue}
+    if(!r.ok)break
+    const ack=await r.json()
+    if(!/^[1-9][0-9]*$/.test(ack.id))break
+    attempted.delete(id)
+    return ack
+  }
+ }catch{}
+ throw Error('unconfirmed')
+}
 async function refresh(){
  clearTimeout(timer);let g=++generation
  try{
- let r=await fetch('/jobs',{headers:previous?{'If-None-Match':previous}:{},cache:'no-store'})
+ inFlight?.abort()
+ let r
+ const ctrl=inFlight=new AbortController(),limit=setTimeout(()=>ctrl.abort(),10500)
+ try{
+ r=await fetch('/jobs',{headers:previous?{'If-None-Match':previous}:{},cache:'no-store',redirect:'manual',signal:ctrl.signal})
  if(g!==generation)return
- if(r.status===304){if(!rows.some(row=>row[0]===chat)&&!main.children.length)welcome();return}
- if(!r.ok)throw Error()
+ accessNeeded=r.type==='opaqueredirect'||[401,403].includes(r.status)
+ if(accessNeeded)throw Error()
+ if(r.status===304&&csrf){
+    connect.hidden=true;failures=0
+    csrf=r.headers.get('X-Pilot-CSRF')||csrf
+    if(!rows.some(row=>row[0]===chat)&&!main.children.length)welcome()
+    return
+ }
+ if(!r.ok||!r.headers.get('X-Pilot-CSRF'))throw Error()
  let data=await r.json();if(g!==generation)return
+ if(!Array.isArray(data))throw Error()
+ delete sessionStorage.hermesAuth
+ connect.hidden=true;failures=0
  csrf=r.headers.get('X-Pilot-CSRF');rows=data
+ }finally{clearTimeout(limit)}
  if(!chat)chat=localStorage.chat=newId()
  let resumable=new Set((r.headers.get('X-Pilot-Resume')||'').split(','))
  let ids=(r.headers.get('X-Pilot-Ids')||'').split(',')
@@ -1345,17 +1425,24 @@ main.append(t)}
 receiptsFor(chat,deliveries)
 if(!main.children.length)welcome()
 if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document.body.scrollHeight)
-}catch{if(g===generation){csrf='';previous='';statusBox.textContent='אין חיבור. הטיוטה נשמרת בחלון זה.'}}
-finally{if(g===generation&&!document.hidden&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:6000)}}
+ }catch{if(g===generation){
+    csrf='';previous='';failures++
+    connect.hidden=!navigator.onLine||(!accessNeeded&&failures<2)
+    connect.textContent=accessNeeded?'חיבור מחדש דרך GitHub':'הפעלה וחיבור מחדש'
+    statusBox.textContent=!navigator.onLine?'ממתין לרשת. הטיוטה נשארת כאן.':accessNeeded?'נדרש חיבור לחשבון GitHub':failures>=24?'אין חיבור. אפשר לנסות שוב.':'מתחבר מחדש… הטיוטה נשארת כאן.'
+    if(accessNeeded&&!box.value&&!document.hidden&&Date.now()-Number(sessionStorage.hermesAuth||0)>90000){
+      sessionStorage.hermesAuth=Date.now();sessionStorage.hermesReturn=chat;location.replace('/home')
+    }
+ }}
+ finally{if(g===generation&&!document.hidden&&navigator.onLine&&failures<24&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:Math.min(8000,1200*failures))}}
 async function send(p,clear,voice=false){cancelVoice();if(!p.trim()||$('#send').disabled)return
 if(p.trimStart().startsWith('/')&&p.includes('קובץ מצורף:')){statusBox.textContent='לא ניתן לשלב קובץ פרטי ופקודה';return}
-if(!csrf){statusBox.textContent='ממתין לחיבור. הטיוטה נשמרת בחלון זה.';return}
 let id=chat;$('#send').disabled=true
-try{let r=await fetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify([id,p])});if(!r.ok)throw Error()
-if(voice&&hands.checked&&id===chat&&!document.hidden){voiceJob=(await r.json()).id;previous=''}
+try{const ack=await submitOnce(id,p)
+if(voice&&hands.checked&&id===chat&&!document.hidden){voiceJob=ack.id;previous=''}
 if(clear&&id===chat&&box.value===p)box.value=''
 if(clear&&id!==chat&&drafts.get(id)===p)drafts.delete(id)
-await refresh();if(id===chat)window.scrollTo(0,document.body.scrollHeight)}catch{statusBox.textContent='השליחה לא אושרה. בדוק לפני שליחה חוזרת.'}finally{$('#send').disabled=false}}
+await refresh();if(id===chat)window.scrollTo(0,document.body.scrollHeight)}catch{rejoin();statusBox.textContent='השליחה לא אושרה. בדוק לפני שליחה חוזרת.'}finally{$('#send').disabled=false}}
 $('#research').onclick=()=>{cancelVoice();if(box.value.includes('קובץ מצורף:')){statusBox.textContent='הסר את הקובץ הפרטי לפני מחקר ציבורי';return}if(!box.value.startsWith('/research '))box.value='/research '+box.value;box.focus();statusBox.textContent='מחקר ציבורי בלבד. אין לכלול פרטים אישיים. השיחה והזיכרון לא יצורפו.'}
 async function memoryPanel(){
  show('זיכרון אישי')
@@ -1412,11 +1499,11 @@ $('#memory').onclick=memoryPanel
 $('form').onsubmit=e=>{e.preventDefault();if(rec){if(hands.checked){abortVoice();return}rec.stop();statusBox.textContent='בסיום ההכתבה לחץ שוב לשליחה';return}send(box.value,true)}
 box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
 window.onhashchange=()=>{if(location.hash==='#home')choose(newId())}
-window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(document.hidden)abortVoice();else refresh()};if(location.pathname==='/home'||location.hash==='#home')welcome();refresh()
+window.onfocus=rejoin;window.ononline=rejoin;window.onpageshow=e=>{if(e.persisted)rejoin()};document.onvisibilitychange=()=>{if(document.hidden){abortVoice();clearTimeout(timer)}else rejoin()};if(location.pathname==='/home'||location.hash==='#home')welcome();refresh()
 </script></html>
 """
-WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">כשהשיחה תהיה זמינה היא תיפתח כאן אוטומטית.</p>\n<a id="start" target="_blank" rel="noopener noreferrer" href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת הענן דרך GitHub</a>\n<button id="check">כבר הפעלתי, בדוק עכשיו</button>\n<small>אם נפתח עורך הקוד ונשאר על המסך, חזור לכאן פעם אחת. אין צורך להקליד פקודה.</small></main>\n<script>\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\')\nlet launchTab=null,timer,attempt=0,busy=false,done=false\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),4500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.type===\'opaqueredirect\'){\n     titleEl.textContent=\'נדרש חיבור מחדש\'\n     note.textContent=\'פתח את השיחה והתחבר דרך GitHub אם תתבקש.\'\n     start.textContent=\'חיבור מחדש\';start.href=\'/\';start.target=\'_self\'\n     clearTimeout(timer);return\n   }\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'){\n     done=true\n     titleEl.textContent=\'השיחה מוכנה\'\n     try{if(launchTab&&!launchTab.closed)launchTab.close()}catch{}\n     location.reload();return\n   }\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(++attempt<22)timer=setTimeout(probe,attempt<5?1800:4500)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה האוטומטית נעצרה. אפשר לבדוק שוב בלי להפעיל סביבה נוספת.\'\n   start.hidden=false\n }\n}\nfunction restart(){attempt=0;titleEl.textContent=\'מתחבר לשיחה…\';probe()}\nstart.onclick=e=>{\n if(start.target===\'_self\')return\n e.preventDefault()\n if(!launchTab||launchTab.closed){\n    launchTab=window.open(\'about:blank\',\'_blank\')\n    if(!launchTab){location.assign(start.href);return}\n    launchTab.opener=null\n    launchTab.location.replace(start.href)\n }\n start.hidden=true\n note.textContent=\'הענן עולה. השיחה תיפתח כאן כשהשירות יהיה מוכן.\'\n restart()\n}\ndocument.querySelector(\'#check\').onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden)restart()})\nwindow.addEventListener(\'pageshow\',()=>{if(!done)probe()})\nprobe()\n</script></html>\n'
-WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n e.respondWith(fetch(e.request).then(r=>[404,408].includes(r.status)||r.status>=500?wake():r).catch(wake))\n})".replace("WAKE",json.dumps(WAKE))
+WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">החלון הזה ימשיך לשיחה כשהשרת יהיה מוכן.</p>\n<button style="background:#84ebcc;color:#082820" id="start" hidden>הפעלה וכניסה לשיחה</button>\n<button id="check" hidden>בדיקת חיבור</button>\n</main><script>\n// A single trusted tap opens the waiting chat in front. The old tab handles GitHub.\n// Only the active chat id is passed, never text, keys, attachments or authorization.\nfunction launchHermes(id){\n const github=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n const waiting=window.open(\'about:blank\',\'_blank\')\n if(!waiting)return false\n try{\n   waiting.opener=null\n   if(id)waiting.sessionStorage.setItem(\'hermesReturn\',id)\n   waiting.location.replace(\'/home?joining\')\n }catch{waiting.close();return false}\n location.replace(github)\n return true\n}\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\'),check=document.querySelector(\'#check\')\nlet timer,attempt=0,busy=false,done=false,auth=false\nconst joining=location.search===\'?joining\'\nfunction login(){\n auth=true\n titleEl.textContent=\'חיבור לחשבון GitHub\'\n note.textContent=\'החיבור הפרטי פג. לאחר ההזדהות תוחזר לשיחה.\'\n start.textContent=\'המשך לכניסה\'\n start.hidden=false\n if(!document.hidden){\n   try{\n     if(Date.now()-Number(sessionStorage.hermesAuth||0)>90000){\n       sessionStorage.hermesAuth=Date.now()\n       location.replace(\'/home\')\n     }\n   }catch{}\n }\n}\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),5500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'&&await r.text()===\'true\'){\n     done=true\n     if(joining)location.replace(\'/home\')\n     else location.reload()\n     return\n   }\n   if((r.type===\'opaqueredirect\'||[401,403].includes(r.status))&&(!joining||attempt>3))return login()\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(!navigator.onLine){\n   titleEl.textContent=\'ממתין לחיבור לאינטרנט\'\n   note.textContent=\'נמשיך אוטומטית כשהרשת תחזור.\'\n   check.hidden=false\n   return\n }\n if(joining){\n   titleEl.textContent=\'מכין את השיחה…\'\n   note.textContent=\'ממתין לשרת הפרטי. אין צורך לעבור בין חלונות.\'\n }else{\n   titleEl.textContent=\'השרת עדיין לא זמין\'\n   note.textContent=\'אם השרת במנוחה, אפשר להפעיל אותו כאן.\'\n   start.hidden=false\n }\n if(++attempt<32)timer=setTimeout(probe,attempt<=6?1500:4000)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה הושהתה כדי לחסוך במשאבים.\'\n   start.hidden=false;check.hidden=false\n }\n}\nfunction restart(){attempt=0;auth=false;start.textContent=\'הפעלה וכניסה לשיחה\';check.hidden=true;probe()}\nstart.onclick=()=>{\n if(auth){location.replace(\'/home\');return}\n if(!launchHermes()){\n   note.textContent=\'הדפדפן חסם חלון נוסף. אפשר לאפשר חלונות לאתר זה או לפתוח את GitHub בנפרד.\'\n   let link=document.createElement(\'a\')\n   link.href=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n   link.target=\'_blank\';link.rel=\'noopener noreferrer\';link.textContent=\'פתיחה דרך GitHub\'\n   start.replaceWith(link)\n }\n}\ncheck.onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden&&!done)restart()})\nwindow.addEventListener(\'online\',restart)\nwindow.addEventListener(\'pageshow\',e=>{if(e.persisted)restart()})\nprobe()\n</script></html>\n'
+WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.search==='?joining'){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     // Leave GitHub authentication redirects to the top-level browser.\n     if(r.type==='opaqueredirect'||r.status===401||r.status===403)return r\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
 port_ok=threading.Event()
@@ -1490,6 +1577,7 @@ class Handler(BaseHTTPRequestHandler):
         if zipped:self.send_header('Content-Encoding','gzip')
         self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Type',mime+'; charset=utf-8')
+        if mime=='text/html':self.send_header('X-Hermes-Page','1')
         if self.path=='/ready':self.send_header('X-Hermes-Ready','1')
         if self.path=='/jobs':self.send_header('X-Pilot-CSRF',csrf)
         self.send_header('X-Content-Type-Options','nosniff')
@@ -1514,6 +1602,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
     def do_GET(self):
         if self.blocked():return
+        if self.path=='/home?joining':return self.send(WAKE.encode(),'text/html')
         if self.path not in ('/','/home') and not self.check():return self.send_error(403)
         if self.path in ('/','/home'):
             zipped=self.accepts_gzip()
