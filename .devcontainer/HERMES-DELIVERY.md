@@ -1,3 +1,59 @@
+# Verified consolidation and 403 recovery · 2026-12-15 20:12 UTC
+
+## Active release and source identity
+
+- Active code commit: `56a5f4f25c35af4150ef74494b82a26b733664ad`; the delivery-note commit is a documentation-only child on the same branch.
+- Live profile: `~/.agent-cloud-pilot-v11/hermes-go-profile/`.
+- Direct private URL: `https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/home`.
+- Running listener: Python 3.11 on `127.0.0.1:8765`; GitHub visibility remains `private`.
+- `/ready` proves `X-Hermes-Release: 56a5f4f` and `X-Hermes-SHA256: ff5990e6d5d72c7ad0323607b20a69049ec3497f2487b71b475c2ef0741fa6c0`.
+- The SHA-256 above was independently generated from `.devcontainer/pilot_chat.py` at the remote commit and is identical to the live response header. This is process evidence, not a symlink inference.
+- The configured worker provider/model remain `opencode-go` / `deepseek-v4.1-flash`; no paid live-model call was made in this consolidation round.
+
+## Correction to the previous deployment record
+
+The earlier record immediately below reported `6ce1720` as live because `current-chat.py` pointed there. That was incomplete evidence: PID 400 started at 19:04 while the release file/symlink was installed at 19:44, so Python had loaded the previous `7a7a381b` code. PID 400 was stopped only after an online SQLite backup and a zero-queue check; it was then replaced with a supervised process from the verified `56a5f4f` release.
+
+## Connection fix
+
+- A request without a GitHub private-port session receives a `302` to `github.dev/pf-signin`; this is GitHub proxy authentication, not a Hermes response.
+- Hermes-local Host/Sec-Fetch-Site/CSRF violations receive a standard Python `403`. A local request with valid same-origin/Host state receives `200`, while an expired CSRF token receives `403` as intended.
+- The service worker now converts stale top-level private-port `401/403` navigation into Hermes's recoverable wake/login page. It does not bypass GitHub authentication and does not expose the port publicly.
+- The durable profile `pilot-autostart.sh` now delegates to the bounded `pilot-start.sh` supervisor; the devcontainer `postStartCommand` uses the same supervisor. The profile still refuses missing release dependencies and non-private port visibility.
+
+## Deployment and recovery evidence
+
+- Pre-cutover online backup: `backups/pilot-chat-before-56a5f4f-1797365370.sqlite`; SQLite backup API, `PRAGMA integrity_check=ok`, SHA-256 `1bd9cba0844cb75d32331f65c9e4b8dac932465fa3a0d503109f2af14b1c46d5`.
+- Before restart: 11 completed, 3 paused, 0 queued/running jobs.
+- Four new jobs (`15` through `18`) from the actual new process completed arithmetic, `/remember`, `/notes`, and `/undo`; the synthetic memory note is inactive.
+- The queue then held 18 unique jobs, 0 active jobs, and passed SQLite `integrity_check`.
+- A forced kill of server PID 31224 was recovered automatically by supervisor PID 31192. PID 32137 returned the same `56a5f4f` release/hash; log recorded exit 137 and one bounded restart.
+- Rollback is `before-56a5f4f.py -> releases/6ce1720/pilot_chat.py`.
+
+## Focused verification
+
+- 19 offline Python regressions passed, covering exact-ZIP verification, stale context removal, streaming events/snapshots, pause cancellation of process groups, detached descendant cleanup, reconnect/CSRF, semantic recall, and learning.
+- Supervisor shell test and embedded browser/service-worker script test passed.
+- Live SSE opened and emitted retry/keepalive frames. This verifies the transport; a paid DeepSeek token stream was not invoked.
+- The pinned WASI archives matched the host's audited SHA-256 values and a real isolated run returned `703`.
+- Real release-local renderers produced valid ZIP-backed `docx`, `xlsx`, and `pptx` files (70,173 total bytes).
+- Actual model-dependent autonomy, multi-reviewer calls, and paid DeepSeek streaming remain unverified in this round.
+
+## Access, budget, and remaining acceptance boundary
+
+- A GitHub-authenticated physical computer or phone browser was not available in this shell. The proxy redirect, private-port policy, wake page, service-worker path, and reconnect scripts were verified; interactive login on both device classes remains for Work/Codex.
+- Full Codespace stop/resume was deliberately not induced from this session. The persistent `postStartCommand` and profile autostart are installed; actual cold-resume timing still needs a future authorized UI stop/start.
+- The official billing usage API returned `403 Resource not accessible by integration`. Current Codespaces quota, included minutes/storage, and paid-model balance are therefore **unverified**, not zero and not inferred from old flags. No model call or billable restart action was taken on a guessed balance.
+- The external private URL is the same for phone and computer; if GitHub authentication expires, the repaired wake page requests the owner to authenticate and then returns to the private session.
+
+## Work/Codex continuation
+
+1. Use `56a5f4f25c35af4150ef74494b82a26b733664ad`; do not redeploy `aa57d90` or treat a symlink as proof.
+2. Before any DeepSeek call, obtain independent billing/quota evidence through an authorized GitHub UI or API scope. If unavailable, keep live-model testing disabled.
+3. Test the direct URL once on computer and phone, including expired private-port auth, browser close/reopen, and a cold Codespace resume. Do not make port 8765 public.
+4. Then run only the minimum DeepSeek checks: Hebrew token streaming, cancellation of one active worker, one multi-step task, and one reviewer task.
+5. If any live cutover fails, stop the owned supervisor, point `current-chat.py` to `before-56a5f4f.py`, and start `pilot-start.sh`; never restore the old database over newer jobs. Use the pre-cutover backup only for diagnosis or a separately verified restore.
+
 # Copilot live deployment of 6ce1720 · 2026-12-15 19:44 UTC
 
 **DEPLOYED**: Commit `6ce172031e887ebfb076470d41e0e00d1a30d491` ("Add progress ledger, failure recovery and verify-on-stop") is now live in fluffy-disco Codespace, `~/.agent-cloud-pilot-v11/hermes-go-profile`.
