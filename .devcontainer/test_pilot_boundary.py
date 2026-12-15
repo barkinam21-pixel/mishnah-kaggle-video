@@ -47,6 +47,11 @@ class Boundary(TestCase):
         self.assertEqual(self.call('/home?x',host='fake.invalid')[1]['X-Hermes-Denial'],'host')
         self.assertEqual(self.call('/jobs','same-origin',post=True,Origin='https://untrusted.invalid',**{'X-Pilot-CSRF':app.csrf,'Content-Type':'application/json'})[1]['X-Hermes-Denial'],'origin')
         self.assertEqual(self.call('/jobs','same-origin',post=True,**{'X-Pilot-CSRF':'stale','Content-Type':'application/json'})[1]['X-Hermes-Denial'],'csrf')
+        loopback={'Origin':'https://localhost:8765','Content-Type':'application/json','X-Pilot-CSRF':app.csrf}
+        self.assertEqual(self.call('/jobs','same-origin',post=True,**loopback)[0],400)  # invalid payload reaches parser
+        self.assertEqual(self.call('/jobs',post=True,**loopback)[0],403)
+        loopback['X-Pilot-CSRF']='stale'
+        self.assertEqual(self.call('/jobs','same-origin',post=True,**loopback)[0],403)
         self.assertEqual(self.call('/home?x',post=True)[0],403)
         app.port_ok.clear()
         for path in ['/entry','/home?x','/jobs']:
