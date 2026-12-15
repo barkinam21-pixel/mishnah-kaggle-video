@@ -2,6 +2,16 @@
 
 Current source f16eab7dcaa00084653061e3b14fd63e600bbc72. Tests through 48fd181f6e28e8b6e332cae06844ba71e8fa53ce. Earlier release notes below are historical.
 
+## Copilot continuation · 2026-12-15
+
+- Commit `b7c97d8f98c2417a85ec5154b63206db0e9faee5` continued from PR #35 head `d6b076ecad0d9f9deffac9ef649f8366b2752c26`; it changed only `.devcontainer/pilot-start.sh` and its fixture.
+- `gh codespace ports` is now bounded to 14 seconds per attempt. A private-port result plus a successful command exit is still required before the selected chat starts; timeout, malformed JSON, missing visibility and a public port all fail closed.
+- The selected chat remains protected by one `chat.lock`, but a crash is now relaunched up to three consecutive startup failures. A process that stayed up for 30 seconds resets the rapid-failure count. Explicit HUP/INT/TERM stops are not retried.
+- The chat runs in its own `setsid` process group. The guard terminates and reaps the chat and any remaining worker descendants before exit or restart, preserving the existing selected-database path and queue state.
+- Offline regressions passed: `cd .devcontainer && bash -n pilot-start.sh test_pilot_boot.sh && bash test_pilot_boot.sh`; the fixture covers private/public/failed/stalled GitHub CLI, outer timeout, duplicate lock, supervisor stop during port wait, descendant cleanup, intentional stop and three-failure cap. Existing `test_pilot_reconnect.py`, `test_pilot_entry.py` and `node test_pilot_launch.cjs` also passed without model calls.
+- This continuation was not installed or tested in the real `fluffy-disco` Codespace, did not inspect billing, did not change its private-port setting, and made no provider/model request. It is not evidence of authenticated real-device cold wake. The active selected release remains the previously recorded f16eab7d build until an idle, quiescent, zero-budget-verified promotion selects this commit.
+- Exact next gate: in the existing authorized Codespace only, recheck the $0 stop budget, remaining quota, private 8765 and live queue backup; switch `current-chat.py` with the documented quiescent procedure; verify `/ready`, one real stop/start from a fully stopped Codespace, foreground phone wake, existing-chat resume and intentional rollback. Then continue with measured streaming/cancellation and source-provenance work; do not expand provider, billing, permissions or M3 scope.
+
 ## Operational status
 
 - Live current-chat.py points to releases/f16eab7d/pilot_chat.py (blob 7203eacd91e0a590a4e3d9fbc93eb54b633e3705). Private 8765 verified and SQLite backed up before switching. Rollback links before-f16eab7d.py, before-9d0a26c2.py and before-7898692a.py retain successive previous releases. Keep the releases including optional dependency targets. Use the idle-only switch procedure below. Do not restore an old DB over newer history.
