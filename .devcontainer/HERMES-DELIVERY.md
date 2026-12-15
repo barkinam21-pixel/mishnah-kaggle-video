@@ -1,3 +1,16 @@
+# Adaptive delivery and recovery · 2026-12-15
+
+Current source f16eab7dcaa00084653061e3b14fd63e600bbc72. Tests through 48fd181f6e28e8b6e332cae06844ba71e8fa53ce. Earlier release notes below are historical.
+
+## Operational status
+
+- Live current-chat.py points to releases/f16eab7d/pilot_chat.py (blob 7203eacd91e0a590a4e3d9fbc93eb54b633e3705). Private 8765 verified and SQLite backed up before switching. Rollback links before-f16eab7d.py, before-9d0a26c2.py and before-7898692a.py retain successive previous releases. Keep the releases including optional dependency targets. Use the idle-only switch procedure below. Do not restore an old DB over newer history.
+- 7898692a introduced additive pilot_resume and pilot_outputs tables. For newly recognized media jobs the worker reserves a filename and SHA-256 before atomic publication. Explicit resume is idempotent per parent, limited to that conversation, and skips validated formats. A missing artifact can be regenerated. A changed one halts recovery. No automatic side effects, legacy backfill or arbitrary code replay. Test with test_pilot_recovery.py. No forced interruption of real user jobs. Local Qt WebEngine verified memory edit and resume button, live memory controls opened without changing personal notes. Memory shows the most recent 250 revisions. Disable and restore keep data.
+- Research citations now accept structured URL fields with source-specific hosts. No free-text snippet or code-body scraping for citations. Tested with fixtures, no claim of factual verification. Use explicit /research for public queries only.
+- Adaptive routing on 9d0a26c2 and f16eab7d uses bilingual lexical groups and follow-up context, targeted comparison, explanation, coding, math and planning guidance, short context for simple requests, and local exact percentage calculations. In a fresh directory guide character lengths on three examples went from 1298/1314/1291 to 621/658/599. This is not API token billing or end-to-end latency.
+- One live Hebrew request for a Word introduction and Excel stages table on star formation revealed A1:B9 with unwanted document content in the sequential version. f16eab7d used one paired model round for both outputs, seen in the authenticated web UI within about 27 seconds. Reopened both, checked SHA-256 and structure. Four Word paragraphs (two heading/body pairs), A1:B4 with one header and three data rows. The displayed metric counts application calls to run_conversation, not provider retries. No baseline wall-clock comparison. Test via test_pilot_adaptive.py. No new installs or provider changes.
+- Remaining priorities include robust semantic and factual checks beyond counts, independent real-device cold wake, cross-chat semantic indexing with opt-in boundaries, isolated code execution, secure delegation, streaming and multimodal generation. Do not extend spending, tool privileges or automated background activity. Billing settings and remaining provider quota were not independently rechecked.
+
 # Private pilot delivery · 2026-12-15
 
 PR 35, branch `hermes-lab-ad71824`. The checkout in fluffy-disco belongs to another branch with local changes. Do not pull or switch that checkout. Only selected files were staged in the private profile, never the original installation. No keys, conversations or database copies belong in Git.
