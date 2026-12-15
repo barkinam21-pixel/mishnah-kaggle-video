@@ -67,11 +67,11 @@ class Quality(unittest.TestCase):
             self.assertEqual(app.files(self.root),[])
 
     def test_unreturned_url(self):
-        with patch.object(app.subprocess,'check_output',return_value='[["A","https://example.com/paper"]]'):
+        with patch.object(app.subprocess,'check_output',return_value='[["A","https://doi.org/10.1000/test"]]'):
             state,result=self.simulate('/research find paper',['{"action":"search","source":"papers","query":"test"}','https://example.org/fake'])
             self.assertEqual(state,'done')
             self.assertNotIn('example.org',result)
-            self.assertIn('https://example.com/paper',result)
+            self.assertIn('https://doi.org/10.1000/test',result)
 
     def test_refuses_unconfirmed_success(self):
         state,_=self.simulate('צור מצגת PowerPoint',['יצרתי את המצגת','הקובץ מוכן'])
