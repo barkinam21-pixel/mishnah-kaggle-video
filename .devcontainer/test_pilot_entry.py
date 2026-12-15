@@ -1,0 +1,24 @@
+from pathlib import Path
+import tempfile, unittest, uuid
+import pilot_chat as p
+
+class Entry(unittest.TestCase):
+    def test_wake(self):
+        self.assertIn("location.pathname==='/home'",p.HTML)
+        self.assertIn("u.pathname!=='/home'",p.WORKER)
+        self.assertIn('location.reload()',p.WAKE)
+    def test_attachments(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for file,text in [('../file.py','pass'),('.env','pass'),('a.txt','token=abcd'),('a.js','abc\x00'),('x.jpg','abc'),('x.js','x'*33000)]:
+                with self.assertRaises(ValueError):p.attach(root,file,text)
+            saved=p.attach(root,'demo.py','raise Exception()')
+            self.assertEqual(saved,'input-demo.py.txt')
+            self.assertNotEqual(saved,p.attach(root,'demo.py','new'))
+            self.assertEqual((root/saved).read_text(),'raise Exception()')
+            with self.assertRaises(ValueError):p.attachment_context(root,'../input-demo.py.txt')
+            self.assertIn('raise Exception()',p.attachment_context(root,saved))
+    def test_private(self):
+        self.assertEqual(p.referenced_input('/research read input-demo.py.txt'),None)
+        self.assertEqual(p.referenced_input('קובץ מצורף: input-demo.py.txt'),'input-demo.py.txt')
+if __name__=='__main__':unittest.main()
