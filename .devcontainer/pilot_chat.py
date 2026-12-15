@@ -1371,7 +1371,9 @@ if(!Element.prototype.replaceChildren)Element.prototype.replaceChildren=function
 const $=q=>document.querySelector(q), box=$('textarea'), main=$('main'), sel=$('select'), panel=$('section'), dialog=$('dialog'),statusBox=$('#status')
 const node=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;return n}
 const button=(t,f)=>{const n=node('button',t);n.onclick=f;return n}
-let chat=location.pathname==='/home'||location.hash==='#home'||!localStorage.pilotV2?newId():(localStorage.chat||newId()),csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
+if(location.search||location.pathname==='/entry'||location.pathname==='/home/')history.replaceState(null,'','/home')
+const lastChat=localStorage.chat
+let chat=location.hash==='#home'||!localStorage.pilotV2||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(lastChat)?newId():lastChat,csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
 const returning=sessionStorage.hermesReturn
 if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
 delete sessionStorage.hermesReturn
@@ -1680,6 +1682,10 @@ function renderLive(job){
  body.textContent=(liveTruncated.has(job)?'… תחילת התשובה הושמטה בזמן הזירמה · ':'')+(liveAnswers.get(job)||'')
 }
 function streamChat(id){
+ if(document.hidden||!rows.some(row=>row[0]===id&&['running','queued'].includes(row[3]))){
+   eventStream?.close();eventStream=null
+   return
+ }
  if(!window.EventSource||!id)return
  if(eventStream?.chatId===id)return
  eventStream?.close()
@@ -1713,8 +1719,8 @@ function streamChat(id){
 }
 function reconnect(){
  if(accessNeeded){
-   if(!box.value){sessionStorage.hermesReturn=chat;location.replace('/home')}
-   else window.open('/home','_blank','noopener')
+   if(!box.value){sessionStorage.hermesReturn=chat;location.replace('/entry')}
+   else window.open('/entry','_blank','noopener')
    return
  }
  // Keep an unsent draft in memory if this tab must remain open.
@@ -1746,7 +1752,7 @@ async function submitOnce(id,p){
       if(!csrf||id!==chat)break
     }
     const r=await timedFetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify({chat:id,prompt:p,request})},15000)
-    if(r.status===403&&!i){csrf='';continue}
+    if(r.status===403&&!i&&(!r.headers?.get('X-Hermes-Denial')||r.headers.get('X-Hermes-Denial')==='csrf')){csrf='';continue}
     if(!r.ok)break
     const ack=await r.json()
     if(!/^[1-9][0-9]*$/.test(ack.id))break
@@ -1765,11 +1771,22 @@ async function refresh(){
  try{
  r=await fetch('/jobs',{headers:previous?{'If-None-Match':previous}:{},cache:'no-store',redirect:'manual',signal:ctrl.signal})
  if(g!==generation)return
+ const rejection=r.headers.get('X-Hermes-Denial')
+ if(rejection){
+   accessNeeded=false
+   csrf='';previous='';failures=24
+   statusBox.textContent='בקשת החיבור נדחתה ב־Hermes · '+rejection
+   connect.hidden=false;connect.textContent='כניסה ישירה'
+   connect.onclick=()=>{if(!box.value)location.replace('/entry');else window.open('/entry','_blank','noopener')}
+   return
+ }
+ connect.onclick=reconnect
  accessNeeded=r.type==='opaqueredirect'||[401,403].includes(r.status)
  if(accessNeeded)throw Error()
  if(r.status===304&&csrf){
     connect.hidden=true;failures=0
     csrf=r.headers.get('X-Pilot-CSRF')||csrf
+    streamChat(chat)
     if(!rows.some(row=>row[0]===chat)&&!main.children.length)welcome()
     return
  }
@@ -1832,7 +1849,7 @@ if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document
     connect.textContent=accessNeeded?'חיבור מחדש דרך GitHub':'הפעלה וחיבור מחדש'
     statusBox.textContent=!navigator.onLine?'ממתין לרשת. הטיוטה נשארת כאן.':accessNeeded?'נדרש חיבור לחשבון GitHub':failures>=24?'אין חיבור. אפשר לנסות שוב.':'מתחבר מחדש… הטיוטה נשארת כאן.'
     if(accessNeeded&&!box.value&&!document.hidden&&Date.now()-Number(sessionStorage.hermesAuth||0)>90000){
-      sessionStorage.hermesAuth=Date.now();sessionStorage.hermesReturn=chat;location.replace('/home')
+      sessionStorage.hermesAuth=Date.now();sessionStorage.hermesReturn=chat;location.replace('/entry')
     }
  }}
  finally{if(g===generation&&!document.hidden&&navigator.onLine&&failures<24&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:Math.min(8000,1200*failures))}}
@@ -1903,8 +1920,8 @@ window.onhashchange=()=>{if(location.hash==='#home')choose(newId())}
 window.onfocus=rejoin;window.ononline=rejoin;window.onpageshow=e=>{if(e.persisted)rejoin()};document.onvisibilitychange=()=>{if(document.hidden){abortVoice();clearTimeout(timer);eventStream?.close();eventStream=null}else rejoin()};if(location.pathname==='/home'||location.hash==='#home')welcome();refresh()
 </script></html>
 """
-WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">החלון הזה ימשיך לשיחה כשהשרת יהיה מוכן.</p>\n<button style="background:#84ebcc;color:#082820" id="start" hidden>הפעלה וכניסה לשיחה</button>\n<button id="check" hidden>בדיקת חיבור</button>\n</main><script>\n// A single trusted tap opens the waiting chat in front. The old tab handles GitHub.\n// Only the active chat id is passed, never text, keys, attachments or authorization.\nfunction launchHermes(id){\n const github=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n const waiting=window.open(\'about:blank\',\'_blank\')\n if(!waiting)return false\n try{\n   waiting.opener=null\n   if(id)waiting.sessionStorage.setItem(\'hermesReturn\',id)\n   waiting.location.replace(\'/home?joining\')\n }catch{waiting.close();return false}\n location.replace(github)\n return true\n}\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\'),check=document.querySelector(\'#check\')\nlet timer,attempt=0,busy=false,done=false,auth=false\nconst joining=location.search===\'?joining\'\nfunction login(){\n auth=true\n titleEl.textContent=\'חיבור לחשבון GitHub\'\n note.textContent=\'החיבור הפרטי פג. לאחר ההזדהות תוחזר לשיחה.\'\n start.textContent=\'המשך לכניסה\'\n start.hidden=false\n if(!document.hidden){\n   try{\n     if(Date.now()-Number(sessionStorage.hermesAuth||0)>90000){\n       sessionStorage.hermesAuth=Date.now()\n       location.replace(\'/home\')\n     }\n   }catch{}\n }\n}\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),5500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'&&await r.text()===\'true\'){\n     done=true\n     if(joining)location.replace(\'/home\')\n     else location.reload()\n     return\n   }\n   if((r.type===\'opaqueredirect\'||[401,403].includes(r.status))&&(!joining||attempt>3))return login()\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(!navigator.onLine){\n   titleEl.textContent=\'ממתין לחיבור לאינטרנט\'\n   note.textContent=\'נמשיך אוטומטית כשהרשת תחזור.\'\n   check.hidden=false\n   return\n }\n if(joining){\n   titleEl.textContent=\'מכין את השיחה…\'\n   note.textContent=\'ממתין לשרת הפרטי. אין צורך לעבור בין חלונות.\'\n }else{\n   titleEl.textContent=\'השרת עדיין לא זמין\'\n   note.textContent=\'אם השרת במנוחה, אפשר להפעיל אותו כאן.\'\n   start.hidden=false\n }\n if(++attempt<32)timer=setTimeout(probe,attempt<=6?1500:4000)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה הושהתה כדי לחסוך במשאבים.\'\n   start.hidden=false;check.hidden=false\n }\n}\nfunction restart(){attempt=0;auth=false;start.textContent=\'הפעלה וכניסה לשיחה\';check.hidden=true;probe()}\nstart.onclick=()=>{\n if(auth){location.replace(\'/home\');return}\n if(!launchHermes()){\n   note.textContent=\'הדפדפן חסם חלון נוסף. אפשר לאפשר חלונות לאתר זה או לפתוח את GitHub בנפרד.\'\n   let link=document.createElement(\'a\')\n   link.href=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n   link.target=\'_blank\';link.rel=\'noopener noreferrer\';link.textContent=\'פתיחה דרך GitHub\'\n   start.replaceWith(link)\n }\n}\ncheck.onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden&&!done)restart()})\nwindow.addEventListener(\'online\',restart)\nwindow.addEventListener(\'pageshow\',e=>{if(e.persisted)restart()})\nprobe()\n</script></html>\n'
-WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.search==='?joining'){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     if(r.type==='opaqueredirect')return r\n     if(r.status===401||r.status===403)return wake()\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
+WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">החלון הזה ימשיך לשיחה כשהשרת יהיה מוכן.</p>\n<button style="background:#84ebcc;color:#082820" id="start" hidden>הפעלה וכניסה לשיחה</button>\n<button id="check" hidden>בדיקת חיבור</button>\n</main><script>\n// A single trusted tap opens the waiting chat in front. The old tab handles GitHub.\n// Only the active chat id is passed, never text, keys, attachments or authorization.\nfunction launchHermes(id){\n const github=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n const waiting=window.open(\'about:blank\',\'_blank\')\n if(!waiting)return false\n try{\n   waiting.opener=null\n   if(id)waiting.sessionStorage.setItem(\'hermesReturn\',id)\n   waiting.location.replace(\'/home?joining\')\n }catch{waiting.close();return false}\n location.replace(github)\n return true\n}\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\'),check=document.querySelector(\'#check\')\nlet timer,attempt=0,busy=false,done=false,auth=false\nconst joining=new URLSearchParams(location.search).has(\'joining\')\nfunction login(){\n auth=true\n titleEl.textContent=\'חיבור לחשבון GitHub\'\n note.textContent=\'החיבור הפרטי פג. לאחר ההזדהות תוחזר לשיחה.\'\n start.textContent=\'המשך לכניסה\'\n start.hidden=false\n if(!document.hidden){\n   try{\n     if(Date.now()-Number(sessionStorage.hermesAuth||0)>90000){\n       sessionStorage.hermesAuth=Date.now()\n       location.replace(\'/entry\')\n     }\n   }catch{}\n }\n}\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),5500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'&&await r.text()===\'true\'){\n     done=true\n     if(joining||location.search)location.replace(\'/home\')\n     else location.reload()\n     return\n   }\n   if((r.type===\'opaqueredirect\'||[401,403].includes(r.status))&&(!joining||attempt>3))return login()\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(!navigator.onLine){\n   titleEl.textContent=\'ממתין לחיבור לאינטרנט\'\n   note.textContent=\'נמשיך אוטומטית כשהרשת תחזור.\'\n   check.hidden=false\n   return\n }\n if(joining){\n   titleEl.textContent=\'מכין את השיחה…\'\n   note.textContent=\'ממתין לשרת הפרטי. אין צורך לעבור בין חלונות.\'\n }else{\n   titleEl.textContent=\'השרת עדיין לא זמין\'\n   note.textContent=\'אם השרת במנוחה, אפשר להפעיל אותו כאן.\'\n   start.hidden=false\n }\n if(++attempt<32)timer=setTimeout(probe,attempt<=6?1500:4000)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה הושהתה כדי לחסוך במשאבים.\'\n   start.hidden=false;check.hidden=false\n }\n}\nfunction restart(){attempt=0;auth=false;start.textContent=\'הפעלה וכניסה לשיחה\';check.hidden=true;probe()}\nstart.onclick=()=>{\n if(auth){location.replace(\'/entry\');return}\n if(!launchHermes()){\n   note.textContent=\'הדפדפן חסם חלון נוסף. אפשר לאפשר חלונות לאתר זה או לפתוח את GitHub בנפרד.\'\n   let link=document.createElement(\'a\')\n   link.href=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n   link.target=\'_blank\';link.rel=\'noopener noreferrer\';link.textContent=\'פתיחה דרך GitHub\'\n   start.replaceWith(link)\n }\n}\ncheck.onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden&&!done)restart()})\nwindow.addEventListener(\'online\',restart)\nwindow.addEventListener(\'pageshow\',e=>{if(e.persisted)restart()})\nprobe()\n</script></html>\n'
+WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.pathname==='/home'&&u.searchParams.has('joining')){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     if(r.type==='opaqueredirect')return r\n     if(r.status===401||r.status===403)return wake()\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
 port_ok=threading.Event()
@@ -1960,10 +1977,33 @@ feed=JobFeed()
 csrf=secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
+    def known_host(self):
+        names=self.headers.get_all('Host',[])
+        return len(names)==1 and names[0].lower() in (host,host+':443','127.0.0.1:8765','localhost:8765')
     def check(self):
-        request_host=self.headers.get('Host','')
-        if request_host not in (host,host+':443','127.0.0.1:8765','localhost:8765'):return False
-        return self.headers.get('Sec-Fetch-Site','none') in ('same-origin','none')
+        return self.known_host() and self.headers.get('Sec-Fetch-Site','none') in ('same-origin','none')
+    def deny(self,reason):
+        # Fixed categories only. Never echo a path, origin, cookie or submitted token.
+        self.send_response(403)
+        self.send_header('X-Hermes-Denial',reason)
+        self.send_header('X-Hermes-Release',RELEASE)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Type','text/plain; charset=utf-8')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.end_headers()
+        self.wfile.write(('Hermes · 403 · '+reason).encode())
+    def same_origin(self):
+        origins=self.headers.get_all('Origin',[])
+        if not origins:return True
+        if len(origins)!=1:return False
+        origin=origins[0].lower()
+        if origin in ('https://'+host,'https://'+host+':443'):return True
+        local=self.headers.get('Host','').lower()
+        return local in ('localhost:8765','127.0.0.1:8765') and origin=='http://'+local
+    def valid_csrf(self):
+        values=self.headers.get_all('X-Pilot-CSRF',[])
+        return len(values)==1 and values[0].isascii() and secrets.compare_digest(values[0],csrf)
     def send(self,data,mime='application/json',etag=None,zipped=False,ids=None):
         if self.blocked():return
         self.send_response(304 if data is None else 200)
@@ -2016,6 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b'retry: 1500\n\n');self.wfile.flush()
         deadline=time.monotonic()+25
+        heartbeat=time.monotonic()+10
         try:
             with db() as c:
                 c.execute('begin')
@@ -2038,16 +2079,25 @@ class Handler(BaseHTTPRequestHandler):
                 if rows:
                     after=rows[-1][0];self.wfile.flush()
                 else:
-                    self.wfile.write(b': keepalive\n\n');self.wfile.flush()
+                    if time.monotonic()>=heartbeat:
+                        self.wfile.write(b': keepalive\n\n');self.wfile.flush()
+                        heartbeat=time.monotonic()+10
                 time.sleep(.2 if rows else .35)
         except (BrokenPipeError,ConnectionResetError,OSError):
             return
     def do_GET(self):
         if self.blocked():return
-        if self.path=='/home?joining':return self.send(WAKE.encode(),'text/html')
+        if not self.known_host():return self.deny('host')
+        # Only the static shell accepts cross-site navigation. Keep API targets exact.
+        page,_,query=self.path.partition('?')
+        if page in ('/','/home','/home/','/entry'):
+            if page=='/home' and 'joining' in query.split('&'):
+                return self.send(WAKE.encode(),'text/html')
+            zipped=self.accepts_gzip()
+            return self.send(PAGE_GZ if zipped else PAGE,'text/html',zipped=zipped)
+        if not self.check():return self.deny('site')
         if self.path.startswith('/events?'):
             from urllib.parse import parse_qs,urlsplit
-            if not self.check():return self.send_error(403)
             query=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
             try:
                 chat=query.get('chat',[None])[0]
@@ -2057,16 +2107,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<=after<2**63:raise ValueError()
             except (TypeError,ValueError):return self.send_error(400)
             return self.stream_events(chat,after)
-        if self.path not in ('/','/home') and not self.check():return self.send_error(403)
-        if self.path in ('/','/home'):
-            zipped=self.accepts_gzip()
-            return self.send(PAGE_GZ if zipped else PAGE,'text/html',zipped=zipped)
         if self.path=='/manifest.webmanifest':
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',id='/',scope='/',start_url='/home',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
         if self.path=='/memory':
-            if self.headers.get('Sec-Fetch-Site')!='same-origin' or self.headers.get('X-Pilot-CSRF')!=csrf:return self.send_error(403)
+            if self.headers.get('Sec-Fetch-Site')!='same-origin':return self.deny('site')
+            if not self.valid_csrf():return self.deny('csrf')
             with db() as c:notes=c.execute('select id,note,active from notes order by id desc limit 250').fetchall()
             return self.send(json.dumps(notes,ensure_ascii=False).encode())
         if self.path=='/ready':return self.send(b'true')
@@ -2077,7 +2124,7 @@ class Handler(BaseHTTPRequestHandler):
                 if str(uuid.UUID(name))!=name:raise ValueError()
             except ValueError:return self.send_error(400)
             root=W/name
-            if root.is_symlink():return self.send_error(403)
+            if root.is_symlink():return self.deny('path')
             info=[(n,(root/n).stat()) for n in files(root)]
             info.sort(key=lambda item:item[1].st_mtime_ns,reverse=True)
             return self.send(json.dumps([(n,stat.st_size) for n,stat in info]).encode())
@@ -2086,7 +2133,7 @@ class Handler(BaseHTTPRequestHandler):
             parts=unquote(self.path).split('/')
             if not re.fullmatch('[0-9a-f-]{36}',parts[2]):return self.send_error(400)
             root=W/parts[2]
-            if root.is_symlink():return self.send_error(403)
+            if root.is_symlink():return self.deny('path')
             if len(parts)==3:return self.send(json.dumps(files(root)).encode())
             if len(parts)==4 and parts[3] in files(root):return self.send((root/parts[3]).read_bytes(),'application/octet-stream')
             return self.send_error(404)
@@ -2097,7 +2144,12 @@ class Handler(BaseHTTPRequestHandler):
         return 'gzip' in [x.strip() for x in self.headers.get('Accept-Encoding','').split(',')]
     def do_POST(self):
         if self.blocked():return
-        if not self.check() or self.path!='/jobs' or not secrets.compare_digest(self.headers.get('X-Pilot-CSRF',''),csrf) or self.headers.get('Sec-Fetch-Site')!='same-origin' or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
+        if not self.known_host():return self.deny('host')
+        if self.path!='/jobs':return self.deny('route')
+        if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin']:return self.deny('site')
+        if not self.same_origin():return self.deny('origin')
+        if not self.valid_csrf():return self.deny('csrf')
+        if self.headers.get('Content-Type')!='application/json':return self.deny('type')
         try:
             n=int(self.headers['Content-Length'])
             if not 0<n<=50000:raise ValueError()
