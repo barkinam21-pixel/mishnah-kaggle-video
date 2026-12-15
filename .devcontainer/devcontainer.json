@@ -2,7 +2,7 @@
   "name": "Agent Cloud Pilot V11",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
   "postCreateCommand": "bash .devcontainer/bootstrap.sh",
-  "postStartCommand": "setsid bash .devcontainer/start-hermes-supervisor.sh >/dev/null 2>&1 < /dev/null &",
+  "postStartCommand": "if [ \"$CODESPACE_NAME\" = fluffy-disco-xr9x5v466q99h9qw ] && [ -f \"$HOME/.agent-cloud-pilot-v11/hermes-go-profile/pilot-autostart.sh\" ]; then bash \"$HOME/.agent-cloud-pilot-v11/hermes-go-profile/pilot-autostart.sh\"; else setsid bash .devcontainer/start-hermes-supervisor.sh >/dev/null 2>&1 < /dev/null &\nfi",
   "forwardPorts": [],
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
