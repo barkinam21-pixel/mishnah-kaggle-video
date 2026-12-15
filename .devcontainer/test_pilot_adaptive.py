@@ -27,6 +27,11 @@ class Adaptive(unittest.TestCase):
             state,reply=p.execute_request(request,a)
             self.assertEqual((state,a.calls,len(p.files(Path(d)))),('done',1,2))
             for name in p.files(Path(d)):self.assertTrue(zipfile.is_zipfile(Path(d)/name))
+    def test_hebrew_counts(self):
+        prompt='מסמך עם שני סעיפים וטבלה עם כותרות ושלוש שורות'
+        self.assertEqual(p.render_contract('docx',prompt)[1],2)
+        self.assertEqual(p.render_contract('xlsx',prompt)[1],4)
+        self.assertEqual(p.render_contract('xlsx','ארבע שורות כולל כותרות')[1],4)
     def test_lengths(self):
         self.assertEqual(p.render_contract('docx','צור 4 שקופיות ו-2 עמודים')[1],2)
         self.assertEqual(p.render_contract('pptx','צור 4 שקופיות ו-2 עמודים')[1],4)
