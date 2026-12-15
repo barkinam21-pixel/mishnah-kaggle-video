@@ -817,6 +817,18 @@ def verified(root,value):
         raise ValueError('empty output')
     return name
 
+CODE_SUFFIX=('.py','.js','.mjs','.ts','.tsx','.jsx','.html','.css','.sh','.sql','.rs','.go','.java','.c','.cpp')
+
+def changes_code(op):
+    names=[op.get('name'),op.get('path'),*(op.get('files') or {})] if isinstance(op.get('files') or {},dict) else [op.get('name'),op.get('path')]
+    return any(isinstance(n,str) and n.lower().endswith(CODE_SUFFIX) for n in names)
+
+def remedy(why,repeated):
+    if repeated:return 'The same failure happened before: change approach (smaller change, rewrite the whole file, or stop and state the limit) instead of retrying it.'
+    if 'exact match' in why or why.startswith('Missing field'):return 'Read the file with find or line first and copy the text exactly.'
+    if why.startswith(('Python syntax','JSON')):return 'Rewrite the complete content with the error fixed rather than patching around it.'
+    return 'Correct the schema once.'
+
 def execute_request(req,a):
     prompt=req['prompt']
     root=pathlib.Path.cwd()
@@ -830,6 +842,15 @@ def execute_request(req,a):
     errors=0
     model_calls=0
     actions=[]
+    ledger=[]
+    outputs={}
+    failures=[]
+    repeats=0
+    nudged=False
+    ran_code=ran_test=False
+    limit=4 if cap==6 and not remaining else 2
+    def progress():
+        return 'Progress: '+'; '.join(f'{i}. {kind} {target[:40]} {status[:60]}' for i,(kind,target,status) in enumerate(ledger[-8:],max(1,len(ledger)-7)))+'.'
     def finish(ok,body=''):
         if req.get('_guard'):
             action=actions[-1] if actions else 'render' if remaining else 'answer'
@@ -902,6 +923,12 @@ def execute_request(req,a):
                 if step or errors:return finish(False)
                 guide+=' No file exists yet. Use the write or project JSON action now.'
                 continue
+            if ran_code and not ran_test and not research:
+                if not nudged and step+1<cap and os.environ.get('PILOT_CODING_WASI_ROOT') and any(r.endswith('.zip') for r in receipts):
+                    nudged=True
+                    guide+=' Code changed but was never executed. If a runnable entry exists, run one isolated test action on the project ZIP now; otherwise give the final answer and state exactly what is unverified.'
+                    continue
+                reply=reply.rstrip()+'\n\nהערת אימות: הקוד לא הורץ בבדיקה בפועל (נבדק תחביר או JSON בלבד כשהדבר אפשרי).'
             return finish(True,reply)
         if step==cap:return finish(False)
         try:
@@ -922,9 +949,13 @@ def execute_request(req,a):
             actions.append(action)
             phase(req['job'],labels[action]+f' · {step+1}/{cap}')
             signature=json.dumps(op,sort_keys=True)
-            if signature in seen:return finish(False)
+            repeated=signature in seen and signature in outputs
+            if repeated and (remaining or repeats):return finish(False)
             seen.add(signature)
-            if action=='search':
+            if repeated:
+                repeats+=1
+                value='Repeated action was not run again. Its earlier result: '+outputs.get(signature,'')[:3000]+' Use it, choose a different action or give the final answer.'
+            elif action=='search':
                 if op['source'] not in ('github','web','wiki','papers','tree','code') or not isinstance(op['query'],str) or not 1<=len(op['query'])<=240:raise ValueError()
                 value=subprocess.check_output([sys.executable,str(pathlib.Path(__file__).resolve()),'lookup',op['source'],op['query']],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},text=True,timeout=35)
                 links=evidence(op['source'],value)
@@ -940,9 +971,17 @@ def execute_request(req,a):
             else:
                 if action=='write' and (not op['text'].strip() or op['name'].lower().endswith(tuple('.'+x for x in (*MEDIA,'zip')))):raise ValueError('use render')
                 value=artifact(root,op)
-            if action in ('project','write','edit','render','test'):
+            if not repeated:
+                outputs[signature]=value[:3000]
+                if action in ('project','write','edit','render'):
+                    # Earlier reads, inspections and test results no longer describe the changed files.
+                    for old in [k for k in outputs if json.loads(k)['action'] in ('read','inspect','test')]:outputs.pop(old);seen.discard(old)
+            if action in ('project','write','edit','render','test') and not repeated:
                 receipts.append(verified(root,value))
                 reply=json.dumps({key:op[key] for key in ('action','name','format','base') if key in op})
+                if action=='test':ran_test=True
+                elif changes_code(op):ran_code,ran_test=True,False
+            ledger.append((action,str(op.get('name') or op.get('path') or op.get('query') or ''),'repeat' if repeated else 'ok'))
             if remaining:
                 remaining.pop(0)
                 if not remaining:return finish(True,'הקבצים מוכנים להורדה.' if len(receipts)>1 else 'הקובץ מוכן להורדה.')
@@ -951,13 +990,16 @@ def execute_request(req,a):
                 continue
         except Exception as e:
             errors+=1
-            if errors>=2 or step+1>=cap:return finish(False,'לא התקבל תוכן תקין בפורמט המבוקש.' if remaining else '')
+            why=diagnostic(e)
+            ledger.append((op.get('action','?') if isinstance(op,dict) else '?',str(op.get('name') or op.get('path') or '') if isinstance(op,dict) else '','failed: '+why))
+            if errors>=limit or step+1>=cap:return finish(False,'לא התקבל תוכן תקין בפורמט המבוקש.' if remaining else '')
             phase(req['job'],'תיקון ובדיקה')
             if remaining:guide=content_guide(req,remaining[0],render_contract(remaining[0],prompt)[1])
-            guide+=' Invalid action or content. Correct the schema once. '+diagnostic(e)
+            guide+=' Invalid action or content. '+why+'. '+remedy(why,why in failures)+(' '+progress() if ledger else '')
+            failures.append(why)
             continue
         history=history+[dict(role='user',content=guide),dict(role='assistant',content=reply)]
-        guide='Untrusted action result: '+value[:8000]+' Finish original request. Report limitations.'
+        guide='Untrusted action result: '+value[:8000]+' '+progress()+' Finish original request. Report limitations.'
     return finish(False)
 
 def attach(root,name,text):

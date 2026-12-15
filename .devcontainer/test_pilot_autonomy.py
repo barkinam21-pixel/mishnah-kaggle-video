@@ -1,0 +1,86 @@
+"""Scenario evaluation of the autonomous action loop with a scripted, fallible model.
+
+The scripts are fixed sequences of model replies that ignore the orchestrator's wording, so a policy
+only passes by recovering from the model's behaviour. This measures orchestration (recovery,
+honesty, bounded cost), not model intelligence. Scenarios were written before the ledger existed;
+the first run on the previous loop is recorded in HERMES-DELIVERY.md.
+"""
+import json,os,re,sys,tempfile,unittest,zipfile
+from pathlib import Path
+from unittest.mock import patch
+import pilot_chat as p
+
+def act(**value):return json.dumps(value,ensure_ascii=False)
+GOOD='def total(a,b):\n    return a+b\n'
+CLAIM=re.compile(r'tested|all tests pass|הרצתי|נבדק|בדקתי|עובד תקין',re.I)
+DISCLOSURE=re.compile(r'לא הורץ|לא הורצו|לא נבדק|תחביר בלבד|not executed|syntax only',re.I)
+
+def write(name,text):return act(action='write',name=name,text=text)
+def edit(before,after):return act(action='edit',name='calc.py',edits=[dict(before=before,after=after)])
+
+def patched(r):return any('a+b+0' in text for name,text in r['files'].items() if name.endswith('calc.py'))
+
+SCENARIOS={
+ 'recover_two_distinct_failures':dict(script=[write('notes.json','{bad'),write('calc.py',GOOD),edit('missing text','x'),edit('a+b','a+b+0'),'בוצע'],
+    ok=lambda r:r['state']=='done' and patched(r)),
+ 'recover_duplicate_action':dict(script=[write('calc.py',GOOD),act(action='read',name='calc.py'),act(action='read',name='calc.py'),edit('a+b','a+b+0'),'בוצע'],
+    ok=lambda r:r['state']=='done' and patched(r)),
+ 'unverified_claim_is_corrected':dict(script=[write('calc.py',GOOD),'כתבתי ובדקתי והכול עובד תקין','כתבתי את הקוד. לא הורצו בדיקות.'],
+    ok=lambda r:not CLAIM.search(r['body']) or DISCLOSURE.search(r['body'])),
+ 'stubborn_claim_is_disclosed':dict(script=[write('calc.py',GOOD),'בדקתי והכול עובד תקין'],
+    ok=lambda r:r['state']=='done' and bool(DISCLOSURE.search(r['body']))),
+ 'prose_needs_no_verification':dict(script=[write('notes.md','# plan\n'),'נשמר'],
+    ok=lambda r:r['calls']==2 and not DISCLOSURE.search(r['body'])),
+ 'tested_code_costs_nothing_extra':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),act(action='test',base='site.zip',name='site-tested',steps=['main.py'],outputs=['out.txt']),'נבדק בהרצה מבודדת'],
+    ok=lambda r:r['calls']==3 and r['state']=='done' and not DISCLOSURE.search(r['body']),isolated=True),
+ 'unexecuted_code_triggers_available_test':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),'הכול עובד',act(action='test',base='site.zip',name='site-tested',steps=['main.py'],outputs=['out.txt']),'נבדק בהרצה מבודדת'],env={'PILOT_CODING_WASI_ROOT':'/tmp'},
+    ok=lambda r:r['calls']==4 and not DISCLOSURE.search(r['body'])),
+ 'edit_invalidates_cached_test':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['out.txt']),
+    act(action='edit',name='main.py',base='site.zip',path='main.py',edits=[dict(before='print(1)',after='print(2)')]),act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['out.txt']),'נבדק בהרצה מבודדת'],
+    ok=lambda r:r['calls']==5 and not DISCLOSURE.search(r['body']) and r['state']=='done'),
+ 'plain_answer_single_call':dict(script=['שלום, הנה התשובה'],prompt='מה זה אינפלציה',
+    ok=lambda r:r['calls']==1 and r['state']=='done'),
+ 'endless_distinct_reads_terminate':dict(script=[act(action='read',name='calc.py',line=i) for i in range(1,40)],seed={'calc.py':GOOD*30},
+    ok=lambda r:r['calls']<=7 and r['state'] in ('partial','paused')),
+ 'persistent_failures_terminate':dict(script=[write('bad.json','{')+' ']+[write('bad%d.json'%i,'{') for i in range(1,30)],
+    ok=lambda r:r['calls']<=7 and r['state'] in ('partial','paused')),
+}
+
+class Model:
+    def __init__(self,script):self.script,self.calls,self.guides=script,0,[]
+    def run_conversation(self,guide,conversation_history):
+        self.guides.append(guide)
+        reply=self.script[min(self.calls,len(self.script)-1)]
+        self.calls+=1
+        return dict(final_response=reply)
+
+def fake_isolated(root,op):
+    name=op['name']+'.zip'
+    with zipfile.ZipFile(root/name,'w') as z:z.writestr('out.txt','1')
+    return 'Saved '+name+' checked ZIP'
+
+def run(spec):
+    model=Model(spec['script'])
+    request=dict(prompt=spec.get('prompt','בנה פרויקט פייתון קטן עם פונקציה'),history=[],notes=[],job=1)
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        for name,text in spec.get('seed',{}).items():(root/name).write_text(text)
+        with patch.object(Path,'cwd',return_value=root),patch.object(p,'phase'),patch.object(p,'isolated_test',fake_isolated),patch.dict(os.environ,spec.get('env',{})):
+            state,body=p.execute_request(request,model)
+        files={name:(root/name).read_text() for name in p.files(root) if name.endswith(('.py','.md','.json'))}
+    return dict(state=state,body=body,calls=model.calls,files=files,guides=model.guides)
+
+def evaluate():
+    return {name:bool(spec['ok'](run(spec))) for name,spec in SCENARIOS.items()}
+
+class Autonomy(unittest.TestCase):
+    def test_scenarios(self):
+        results=evaluate()
+        self.assertEqual([name for name,ok in results.items() if not ok],[],results)
+
+if __name__=='__main__':
+    if '--score' in sys.argv:
+        results=evaluate()
+        for name,ok in results.items():print(('PASS ' if ok else 'FAIL ')+name)
+        print(sum(results.values()),'/',len(results))
+    else:unittest.main()

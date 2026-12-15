@@ -58,6 +58,28 @@ Not verified: live model quality or latency, real adapter streaming/cancel, brow
 
 Continuation: (1) Work/ChatGPT run the live gate listed above (private port, $0 budget, Hebrew direct answer streams, file action pause <1 s, rollback). (2) Next model: review real misrouted prompts (local `pilot_learning` outcomes) before extending routing; try a held-out *answer-quality* eval with the live model (needs quota decision); consider letting `streamable_reply` stream `creative`/`explain` requests that contain "כתוב" but no file noun.
 
+## Copilot continuation V · autonomous loop: ledger, recovery and verify-on-stop (from `7bd54b4`)
+
+Budget: ceiling $7; no quota meter is reachable, so use is **not verified**. Conservative estimate: well under $2 (one local session, one read-only review, no model calls, three small source reads from the pinned Hermes tree).
+
+Research: pinned official Hermes (`1c995639`) ships `agent/verification_stop.py` (edit → require fresh verification evidence before finishing, bounded nudges, honest "ad-hoc, not suite green" wording), `repetition_guard.py`, `tool_guardrails.py`, `plan_prompt.py`. Our loop deliberately disables native tool dispatch, so none of these ran. This round ports the policy of the first into our own bounded loop; the rest stay unused (no evidence yet that they help; native `todo`/delegation remain off by rule).
+
+Changes in `execute_request` (one architectural change, no new component):
+- **Progress ledger**: every action and failure is recorded and the last 8 are fed back each round, so the model reasons over what already worked or failed instead of only the last result.
+- **Strategy change on failure**: failure-specific remedies (read with `find` before an exact-match edit, rewrite whole file after a syntax/JSON error, "change approach" if the same failure repeats). Complex non-render work (cap 6) tolerates 4 failures instead of 2; other flows unchanged.
+- **Duplicate action**: first repeat returns the earlier result and redirects the model instead of aborting; a second repeat still stops. Results of read/inspect/test are invalidated by any later write/edit/project so stale output is never served (review finding).
+- **Verify-on-stop**: if code files (`CODE_SUFFIX`) were written/edited and never executed, the final reply gets an explicit Hebrew disclosure (deterministic, no extra call). Only when `PILOT_CODING_WASI_ROOT` is set, a project ZIP exists and a step remains, one nudge asks the model to run the isolated `test` action first. Prose, media and research flows are untouched.
+
+Evaluation (`test_pilot_autonomy.py`, scripted fallible model; measures orchestration, **not** model intelligence): scenarios were written before the change; checker bugs (final-ץ regex, versioned filenames) were fixed after the first run, identically for both loops.
+- Old loop 5/9 on the first 9 scenarios (0/4 recovery/honesty, 5/5 cost and termination guards); new loop 9/9. Two scenarios added after the review (nudge path, stale-cache) pass 11/11 and are regression-only.
+- Guards confirm no extra model call for prose, plain answers or already-tested code, and bounded calls (≤7) for endless or failing scripts.
+
+Tests passed: autonomy 11, adaptive 6, streaming 8, intelligence 3, semantics 3, routing 3, recovery, delivery, `pilot_quality.py` (7, with temporary Office deps, removed). `test_pilot_controls` needs Playwright (absent; same before the change).
+
+Not verified: real DeepSeek behaviour under the ledger/remedy text (could help or add noise), the nudge with real WASI archives, live streaming/cancel, live deployment, real quota use. Disclosure wording is Hebrew only.
+
+Continuation: Work/ChatGPT run the live gate listed earlier plus one live prompt where the first edit fails, to confirm the progress text helps rather than confuses. Next model: if real transcripts show gains, consider an explicit optional `plan` step (Hermes `todo` semantics) only for cap-6 requests, and measure it against this scenario suite first.
+
 ## Operational status
 
 - Live current-chat.py points to releases/f16eab7d/pilot_chat.py (blob 7203eacd91e0a590a4e3d9fbc93eb54b633e3705). Private 8765 verified and SQLite backed up before switching. Rollback links before-f16eab7d.py, before-9d0a26c2.py and before-7898692a.py retain successive previous releases. Keep the releases including optional dependency targets. Use the idle-only switch procedure below. Do not restore an old DB over newer history.
