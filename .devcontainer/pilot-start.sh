@@ -13,11 +13,66 @@ if [[ ${1:-} != --guard ]]; then
 fi
 exec 9>chat.lock
 flock -n 9 || exit 0
-for delay in 0 4 12 30; do
-  sleep "$delay"
-  if gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | python3 -I -c 'import sys,json;sys.exit([i["visibility"] for i in json.load(sys.stdin) if i["sourcePort"]==8765]!=["private"])'; then
-    exec python3 -I "$p/current-chat.py"
+port_timeout=${PILOT_PORT_CHECK_TIMEOUT:-14}
+[[ $port_timeout =~ ^[1-9][0-9]?$ ]] && (( port_timeout <= 60 )) || exit 1
+child=
+stop_group() {
+  local pid=$1
+  kill -TERM -- "-$pid" 2>/dev/null || return 0
+  local attempt
+  for attempt in {1..20}; do
+    kill -0 -- "-$pid" 2>/dev/null || return 0
+    /bin/sleep .1
+  done
+  kill -KILL -- "-$pid" 2>/dev/null || true
+}
+stop_guard() {
+  trap - HUP INT TERM
+  local -a jobs_to_stop=()
+  mapfile -t jobs_to_stop < <(jobs -pr)
+  if [[ -n $child ]]; then jobs_to_stop+=("$child"); fi
+  local pid
+  for pid in "${jobs_to_stop[@]}"; do stop_group "$pid"; done
+  for pid in "${jobs_to_stop[@]}"; do wait "$pid" 2>/dev/null || true; done
+  exit 0
+}
+trap stop_guard HUP INT TERM
+private() {
+  for delay in 0 4 12 30; do
+    sleep "$delay"
+    if timeout --signal=TERM --kill-after=2 "$port_timeout" gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | python3 -I -c 'import sys,json;sys.exit([i["visibility"] for i in json.load(sys.stdin) if i["sourcePort"]==8765]!=["private"])' 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+failures=0
+while (( failures < 3 )); do
+  if ! private; then
+    echo 'Private port unavailable. No server started.' >&2
+    exit 1
+  fi
+  started=$SECONDS
+  setsid python3 -I "$p/current-chat.py" &
+  child=$!
+  set +e
+  wait "$child"
+  status=$?
+  set -e
+  stop_group "$child"
+  child=
+  if (( status == 129 || status == 130 || status == 143 )); then
+    exit 0
+  fi
+  if (( SECONDS-started >= 30 )); then
+    failures=1
+  else
+    failures=$((failures+1))
+  fi
+  printf 'Chat process exited (status %s); restart %s/3.\n' "$status" "$failures" >&2
+  if (( failures < 3 )); then
+    sleep "$failures"
   fi
 done
-echo 'Private port unavailable. No server started.' >&2
+echo 'Chat supervisor stopped after three failed starts.' >&2
 exit 1
