@@ -1,5 +1,5 @@
 """Encode local Pillow frames with bounded duration and no network inputs."""
-import imageio_ffmpeg as ff
+import shutil, subprocess
 import pathlib, re, os, tempfile
 def save(name, frames, fps=15):
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}\.mp4',name) or not isinstance(fps,int) or not 1<=fps<=30:
@@ -11,12 +11,22 @@ def save(name, frames, fps=15):
     import itertools
     with tempfile.TemporaryDirectory(dir='.') as tmp:
         dst=str(pathlib.Path(tmp)/'out.mp4')
-        writer=ff.write_frames(dst,(w,h),fps=fps,codec='libx264',macro_block_size=1,output_params=['-threads','2','-movflags','+faststart'])
-        writer.send(None)
-        try:
-            for i,img in enumerate(itertools.chain([first],frames)):
-                if i>=fps*60 or img.size!=(w,h):raise ValueError('Up to 60 seconds with fixed dimensions')
-                writer.send(img.convert('RGB').tobytes())
-        finally:writer.close()
+        binary=shutil.which('ffmpeg')
+        if not binary:
+            import imageio_ffmpeg as ff
+            binary=ff.get_ffmpeg_exe()
+        args=[binary,'-v','error','-nostdin','-f','rawvideo','-pix_fmt','rgb24',
+              '-s',f'{w}x{h}','-r',str(fps),'-i','pipe:0','-an','-c:v','libx264',
+              '-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',dst]
+        with subprocess.Popen(args,stdin=subprocess.PIPE,env={'PATH':'/usr/bin:/bin'}) as proc:
+            try:
+                for i,img in enumerate(itertools.chain([first],frames)):
+                    if i>=fps*60 or img.size!=(w,h):raise ValueError('Up to 60 seconds with fixed dimensions')
+                    proc.stdin.write(img.convert('RGB').tobytes())
+                proc.stdin.close()
+                if proc.wait(timeout=25):raise RuntimeError('Encoding failed')
+            finally:
+                if proc.poll() is None:proc.kill()
         if not 100<os.stat(dst).st_size<=32000000:raise ValueError('Invalid video size')
         os.link(dst,name)
+
