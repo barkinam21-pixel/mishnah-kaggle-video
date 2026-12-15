@@ -18,6 +18,7 @@ def exercise(root):
             [(chat,'בקשה '+str(i),('טקסט לדוגמה '+str(i))*55) for i in range(150)])
         c.execute("update jobs set state='running' where id=150")
     server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+    app.port_ok.set()  # private fixture on an ephemeral loopback port
     app.host='127.0.0.1:'+str(server.server_port)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     def get(path,**headers):
