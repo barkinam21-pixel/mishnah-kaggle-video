@@ -46,7 +46,8 @@ def browser(root):
                 errors=[]
                 page.on('pageerror',lambda e:errors.append(str(e)))
                 page.set_default_timeout(3500)
-                page.goto('http://'+p.host+'/')
+                page.goto('http://'+p.host+'/#home')
+                page.click('#resume')
                 page.locator('progress').wait_for()
                 assert 'תכנון' in page.locator('main').inner_text()
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
