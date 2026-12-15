@@ -1998,7 +1998,8 @@ class Handler(BaseHTTPRequestHandler):
         if not origins:return True
         if len(origins)!=1:return False
         origin=origins[0].lower()
-        if origin in ('https://'+host,'https://'+host+':443'):return True
+        # Observed on the authenticated GitHub tunnel. Same-origin Fetch Metadata and CSRF remain mandatory.
+        if origin in ('https://'+host,'https://'+host+':443','https://localhost:8765'):return True
         local=self.headers.get('Host','').lower()
         return local in ('localhost:8765','127.0.0.1:8765') and origin=='http://'+local
     def valid_csrf(self):
