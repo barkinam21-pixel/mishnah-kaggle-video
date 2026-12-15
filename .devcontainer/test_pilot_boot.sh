@@ -5,6 +5,7 @@ trap 'rm -rf "$HOME"' EXIT
 p="$HOME/.agent-cloud-pilot-v11/hermes-go-profile"
 mkdir -p "$p"
 touch "$p/pilot-chat.sqlite"
+touch "$p"/{pilot_chat.py,coding_wasi_host.py,coding_wasi_guest.py,coding_syntax.py,pilot_video.py}
 echo 'open("started","a").write("1")' > "$p/current-chat.py"
 export PATH="$HOME:$PATH" OPENCODE_GO_API_KEY=dummy CODESPACE_NAME=fluffy-disco-xr9x5v466q99h9qw
 printf '%s\n' '#!/bin/bash' 'if [[ ${GH_HANG:-0} == 1 ]]; then exec /bin/sleep 60; fi' 'echo "[{\"sourcePort\":8765,\"visibility\":\"$VIS\"}]"' 'exit "${GH_EXIT:-0}"' > "$HOME/gh"

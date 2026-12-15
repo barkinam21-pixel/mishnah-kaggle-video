@@ -7,6 +7,8 @@ class Entry(unittest.TestCase):
         self.assertIn("location.pathname==='/home'",p.HTML)
         self.assertIn("u.pathname!=='/home'",p.WORKER)
         self.assertIn('location.reload()',p.WAKE)
+        self.assertIn("r.status===401||r.status===403)return wake()",p.WORKER)
+        self.assertRegex(p.SOURCE_SHA256,r'^[0-9a-f]{64}$')
     def test_attachments(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

@@ -5,6 +5,16 @@ umask 077
 [[ ${CODESPACE_NAME:-} == fluffy-disco-xr9x5v466q99h9qw ]] || exit 0
 p="$HOME/.agent-cloud-pilot-v11/hermes-go-profile"
 [[ -n ${OPENCODE_GO_API_KEY:-} && -f "$p/current-chat.py" && -f "$p/pilot-chat.sqlite" ]] || exit 0
+release=$(dirname "$(realpath "$p/current-chat.py")")
+for required in pilot_chat.py coding_wasi_host.py coding_wasi_guest.py coding_syntax.py pilot_video.py; do
+  [[ -f "$release/$required" ]] || { echo "Incomplete Hermes release: $required" >&2; exit 1; }
+done
+wasi=${PILOT_CODING_WASI_ROOT:-$HOME/.agent-cloud-pilot-v11/wasi-v29}
+if [[ -f "$wasi/python-3.14.9-wasi_sdk-24.zip" && -f "$wasi/wasmtime-51.0.0-py3-none-manylinux1_x86_64.whl" ]]; then
+  export PILOT_CODING_WASI_ROOT="$wasi"
+else
+  unset PILOT_CODING_WASI_ROOT
+fi
 script=$(realpath "$0")
 cd "$p"
 if [[ ${1:-} != --guard ]]; then

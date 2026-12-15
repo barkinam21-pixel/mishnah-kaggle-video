@@ -292,6 +292,9 @@ def excerpt(text,op):
     return ''.join(lines[first-1:])[:8000]
 
 import hashlib, contextvars
+SOURCE=pathlib.Path(__file__).resolve()
+RELEASE=SOURCE.parent.name if SOURCE.parent.parent.name=='releases' else 'source'
+SOURCE_SHA256=hashlib.sha256(SOURCE.read_bytes()).hexdigest()
 checkpoint=contextvars.ContextVar('pilot_output',default=None)
 
 def init_recovery(c):
@@ -817,6 +820,12 @@ def verified(root,value):
         raise ValueError('empty output')
     return name
 
+def output_fingerprint(root,name):
+    path=root/name
+    if path.is_symlink() or name not in files(root) or not path.is_file():
+        raise ValueError('missing output')
+    return name,hashlib.sha256(path.read_bytes()).hexdigest()
+
 CODE_SUFFIX=('.py','.js','.mjs','.ts','.tsx','.jsx','.html','.css','.sh','.sql','.rs','.go','.java','.c','.cpp')
 
 def changes_code(op):
@@ -847,7 +856,9 @@ def execute_request(req,a):
     failures=[]
     repeats=0
     nudged=False
-    ran_code=ran_test=False
+    baseline_history=history
+    code_versions={}
+    tested_versions={}
     limit=4 if cap==6 and not remaining else 2
     def progress():
         return 'Progress: '+'; '.join(f'{i}. {kind} {target[:40]} {status[:60]}' for i,(kind,target,status) in enumerate(ledger[-8:],max(1,len(ledger)-7)))+'.'
@@ -923,10 +934,11 @@ def execute_request(req,a):
                 if step or errors:return finish(False)
                 guide+=' No file exists yet. Use the write or project JSON action now.'
                 continue
-            if ran_code and not ran_test and not research:
+            unverified=[name for name,fingerprint in code_versions.items() if tested_versions.get(name)!=fingerprint]
+            if unverified and not research:
                 if not nudged and step+1<cap and os.environ.get('PILOT_CODING_WASI_ROOT') and any(r.endswith('.zip') for r in receipts):
                     nudged=True
-                    guide+=' Code changed but was never executed. If a runnable entry exists, run one isolated test action on the project ZIP now; otherwise give the final answer and state exactly what is unverified.'
+                    guide+=' Code versions changed but were never executed. '+json.dumps(dict(artifacts=unverified))+'. Test the exact current ZIP revision named above, not an older or unrelated ZIP; otherwise state exactly what is unverified.'
                     continue
                 reply=reply.rstrip()+'\n\nהערת אימות: הקוד לא הורץ בבדיקה בפועל (נבדק תחביר או JSON בלבד כשהדבר אפשרי).'
             return finish(True,reply)
@@ -977,10 +989,19 @@ def execute_request(req,a):
                     # Earlier reads, inspections and test results no longer describe the changed files.
                     for old in [k for k in outputs if json.loads(k)['action'] in ('read','inspect','test')]:outputs.pop(old);seen.discard(old)
             if action in ('project','write','edit','render','test') and not repeated:
-                receipts.append(verified(root,value))
+                receipt=verified(root,value)
+                receipts.append(receipt)
                 reply=json.dumps({key:op[key] for key in ('action','name','format','base') if key in op})
-                if action=='test':ran_test=True
-                elif changes_code(op):ran_code,ran_test=True,False
+                if action=='test':
+                    tested_versions.update((output_fingerprint(root,op['base']),))
+                elif changes_code(op):
+                    if action in ('project','edit') and op.get('base'):
+                        code_versions.pop(op['base'],None)
+                    if action in ('write','edit'):
+                        code_versions.pop(op.get('name'),None)
+                    name,fingerprint=output_fingerprint(root,receipt)
+                    code_versions[name]=fingerprint
+                    history=baseline_history
             ledger.append((action,str(op.get('name') or op.get('path') or op.get('query') or ''),'repeat' if repeated else 'ok'))
             if remaining:
                 remaining.pop(0)
@@ -1883,7 +1904,7 @@ window.onfocus=rejoin;window.ononline=rejoin;window.onpageshow=e=>{if(e.persiste
 </script></html>
 """
 WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">החלון הזה ימשיך לשיחה כשהשרת יהיה מוכן.</p>\n<button style="background:#84ebcc;color:#082820" id="start" hidden>הפעלה וכניסה לשיחה</button>\n<button id="check" hidden>בדיקת חיבור</button>\n</main><script>\n// A single trusted tap opens the waiting chat in front. The old tab handles GitHub.\n// Only the active chat id is passed, never text, keys, attachments or authorization.\nfunction launchHermes(id){\n const github=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n const waiting=window.open(\'about:blank\',\'_blank\')\n if(!waiting)return false\n try{\n   waiting.opener=null\n   if(id)waiting.sessionStorage.setItem(\'hermesReturn\',id)\n   waiting.location.replace(\'/home?joining\')\n }catch{waiting.close();return false}\n location.replace(github)\n return true\n}\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\'),check=document.querySelector(\'#check\')\nlet timer,attempt=0,busy=false,done=false,auth=false\nconst joining=location.search===\'?joining\'\nfunction login(){\n auth=true\n titleEl.textContent=\'חיבור לחשבון GitHub\'\n note.textContent=\'החיבור הפרטי פג. לאחר ההזדהות תוחזר לשיחה.\'\n start.textContent=\'המשך לכניסה\'\n start.hidden=false\n if(!document.hidden){\n   try{\n     if(Date.now()-Number(sessionStorage.hermesAuth||0)>90000){\n       sessionStorage.hermesAuth=Date.now()\n       location.replace(\'/home\')\n     }\n   }catch{}\n }\n}\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),5500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'&&await r.text()===\'true\'){\n     done=true\n     if(joining)location.replace(\'/home\')\n     else location.reload()\n     return\n   }\n   if((r.type===\'opaqueredirect\'||[401,403].includes(r.status))&&(!joining||attempt>3))return login()\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(!navigator.onLine){\n   titleEl.textContent=\'ממתין לחיבור לאינטרנט\'\n   note.textContent=\'נמשיך אוטומטית כשהרשת תחזור.\'\n   check.hidden=false\n   return\n }\n if(joining){\n   titleEl.textContent=\'מכין את השיחה…\'\n   note.textContent=\'ממתין לשרת הפרטי. אין צורך לעבור בין חלונות.\'\n }else{\n   titleEl.textContent=\'השרת עדיין לא זמין\'\n   note.textContent=\'אם השרת במנוחה, אפשר להפעיל אותו כאן.\'\n   start.hidden=false\n }\n if(++attempt<32)timer=setTimeout(probe,attempt<=6?1500:4000)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה הושהתה כדי לחסוך במשאבים.\'\n   start.hidden=false;check.hidden=false\n }\n}\nfunction restart(){attempt=0;auth=false;start.textContent=\'הפעלה וכניסה לשיחה\';check.hidden=true;probe()}\nstart.onclick=()=>{\n if(auth){location.replace(\'/home\');return}\n if(!launchHermes()){\n   note.textContent=\'הדפדפן חסם חלון נוסף. אפשר לאפשר חלונות לאתר זה או לפתוח את GitHub בנפרד.\'\n   let link=document.createElement(\'a\')\n   link.href=\'https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw\'\n   link.target=\'_blank\';link.rel=\'noopener noreferrer\';link.textContent=\'פתיחה דרך GitHub\'\n   start.replaceWith(link)\n }\n}\ncheck.onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden&&!done)restart()})\nwindow.addEventListener(\'online\',restart)\nwindow.addEventListener(\'pageshow\',e=>{if(e.persisted)restart()})\nprobe()\n</script></html>\n'
-WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.search==='?joining'){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     // Leave GitHub authentication redirects to the top-level browser.\n     if(r.type==='opaqueredirect'||r.status===401||r.status===403)return r\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
+WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.search==='?joining'){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     if(r.type==='opaqueredirect')return r\n     if(r.status===401||r.status===403)return wake()\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
 port_ok=threading.Event()
@@ -1940,7 +1961,8 @@ csrf=secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def check(self):
-        if self.headers.get('Host') not in (host,'127.0.0.1:8765','localhost:8765'):return False
+        request_host=self.headers.get('Host','')
+        if request_host not in (host,host+':443','127.0.0.1:8765','localhost:8765'):return False
         return self.headers.get('Sec-Fetch-Site','none') in ('same-origin','none')
     def send(self,data,mime='application/json',etag=None,zipped=False,ids=None):
         if self.blocked():return
@@ -1958,7 +1980,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Type',mime+'; charset=utf-8')
         if mime=='text/html':self.send_header('X-Hermes-Page','1')
-        if self.path=='/ready':self.send_header('X-Hermes-Ready','1')
+        if self.path=='/ready':
+            self.send_header('X-Hermes-Ready','1')
+            self.send_header('X-Hermes-Release',RELEASE)
+            self.send_header('X-Hermes-SHA256',SOURCE_SHA256)
         if self.path=='/jobs':self.send_header('X-Pilot-CSRF',csrf)
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Cache-Control','no-store')
@@ -2158,6 +2183,9 @@ if __name__=='__main__':
         time.sleep(delay)
         delay=min(30,delay*2)
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
+    missing=[name for name in ('coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py')
+             if not SOURCE.with_name(name).is_file()]
+    if missing:raise RuntimeError('Incomplete release: '+','.join(missing))
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
     py=next(INSTALL.glob('installs/*/environments/*/venv/bin/python'))
     W.mkdir(parents=True,exist_ok=True)
