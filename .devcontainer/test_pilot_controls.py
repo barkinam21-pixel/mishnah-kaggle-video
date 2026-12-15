@@ -17,7 +17,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not app.pause_job(c,str(uuid.uuid4()),2)
     (app.W/chat).mkdir()
     (app.W/chat/'tips.pptx').write_bytes(b'demo')
+    with app.db() as c:app.init_recovery(c)
     server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+    app.port_ok.set()  # private fixture on an ephemeral loopback port
     app.host='127.0.0.1:'+str(server.server_port)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     with sync_playwright() as pw:
