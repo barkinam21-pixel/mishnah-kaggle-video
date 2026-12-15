@@ -702,7 +702,7 @@ $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
 $('#install').onclick=async()=>{if(promptInstall){let p=promptInstall;promptInstall=null;await p.prompt();return}
 show('התקנה');panel.append(node('p',matchMedia('(display-mode: standalone)').matches?'כבר פתוח כאפליקציה':'באנדרואיד פתח ב־Chrome ובחר ⋮ ← הוספה למסך הבית. במחשב בחר התקנה בשורת הכתובת של Chrome או בתפריט האפליקציות של Edge.'))}
-if(navigator.serviceWorker)navigator.serviceWorker.register('/sw.js').catch(()=>statusBox.textContent='משגר לא זמין בדפדפן זה')
+if(navigator.serviceWorker)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>statusBox.textContent='משגר לא זמין בדפדפן זה')
 function stop(){reading++;window.speechSynthesis?.cancel();$('#stop').hidden=true}
 $('#stop').onclick=stop
 function speak(t){stop();let id=reading,parts=t.match(/[\s\S]{1,160}(?:\s|$)|[\s\S]{1,160}/g)||[]
@@ -833,6 +833,8 @@ box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
 window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(document.hidden)abortVoice();else refresh()};refresh()
 </script></html>
 """
+WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">כשהשיחה תהיה זמינה היא תיפתח כאן אוטומטית.</p>\n<a id="start" target="_blank" rel="noopener noreferrer" href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת הענן דרך GitHub</a>\n<button id="check">כבר הפעלתי, בדוק עכשיו</button>\n<small>אם נפתח עורך הקוד ונשאר על המסך, חזור לכאן פעם אחת. אין צורך להקליד פקודה.</small></main>\n<script>\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\')\nlet launchTab=null,timer,attempt=0,busy=false,done=false\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),4500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.type===\'opaqueredirect\'){\n     titleEl.textContent=\'נדרש חיבור מחדש\'\n     note.textContent=\'פתח את השיחה והתחבר דרך GitHub אם תתבקש.\'\n     start.textContent=\'חיבור מחדש\';start.href=\'/\';start.target=\'_self\'\n     clearTimeout(timer);return\n   }\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'){\n     done=true\n     titleEl.textContent=\'השיחה מוכנה\'\n     try{if(launchTab&&!launchTab.closed)launchTab.close()}catch{}\n     location.replace(\'/\');return\n   }\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(++attempt<22)timer=setTimeout(probe,attempt<5?1800:4500)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה האוטומטית נעצרה. אפשר לבדוק שוב בלי להפעיל סביבה נוספת.\'\n   start.hidden=false\n }\n}\nfunction restart(){attempt=0;titleEl.textContent=\'מתחבר לשיחה…\';probe()}\nstart.onclick=e=>{\n if(start.target===\'_self\')return\n e.preventDefault()\n if(!launchTab||launchTab.closed){\n    launchTab=window.open(\'about:blank\',\'_blank\')\n    if(!launchTab){location.assign(start.href);return}\n    launchTab.opener=null\n    launchTab.location.replace(start.href)\n }\n start.hidden=true\n note.textContent=\'הענן עולה. השיחה תיפתח כאן כשהשירות יהיה מוכן.\'\n restart()\n}\ndocument.querySelector(\'#check\').onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden)restart()})\nwindow.addEventListener(\'pageshow\',()=>{if(!done)probe()})\nprobe()\n</script></html>\n'
+WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.mode!=='navigate'||u.origin!==self.location.origin||u.pathname!=='/')return\n const wake=()=>new Response(WAKE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n e.respondWith(fetch(e.request).then(r=>[404,408].includes(r.status)||r.status>=500?wake():r).catch(wake))\n})".replace("WAKE",json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
 
@@ -882,6 +884,7 @@ class Handler(BaseHTTPRequestHandler):
         if zipped:self.send_header('Content-Encoding','gzip')
         self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Type',mime+'; charset=utf-8')
+        if self.path=='/ready':self.send_header('X-Hermes-Ready','1')
         if self.path=='/jobs':self.send_header('X-Pilot-CSRF',csrf)
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Cache-Control','no-store')
@@ -904,8 +907,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',start_url='/',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
-        if self.path=='/sw.js':
-            return self.send("""self.addEventListener('fetch',e=>{if(e.request.mode==='navigate'&&new URL(e.request.url).pathname==='/'){const wake=()=>new Response('<meta charset=utf-8><meta name=viewport content="width=device-width"><body dir=rtl style="font:24px system-ui;padding:2em"><a target=_blank rel=noopener href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת Hermes דרך GitHub</a><p><a href="/">חזרה לשיחה אחרי ההפעלה</a>',{headers:{'Content-Type':'text/html;charset=utf-8'}});e.respondWith(fetch(e.request).then(r=>r.status>=500||r.status===404?wake():r).catch(wake))}})""".encode(),'application/javascript')
+        if self.path=='/ready':return self.send(b'true')
+        if self.path=='/sw.js':return self.send(WORKER.encode(),'application/javascript')
         if self.path.startswith('/artifacts/'):
             name=self.path.split('/')[-1]
             try:
