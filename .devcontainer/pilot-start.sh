@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start only the preselected version. Never switch releases or install on wake.
-set -eu
+set -euo pipefail
 umask 077
 [[ ${CODESPACE_NAME:-} == fluffy-disco-xr9x5v466q99h9qw ]] || exit 0
 p="$HOME/.agent-cloud-pilot-v11/hermes-go-profile"
