@@ -8,7 +8,7 @@ async function test(){
  let events=[],els={},tick,sessionStorage={}
  function start(search,fetch){
    const child={opener:123,location:{replace:url=>events.push(url)}}
-   const ctx={document:{querySelector:k=>els[k]??={},addEventListener(){}},navigator:{onLine:true},
+   const ctx={URLSearchParams,document:{querySelector:k=>els[k]??={},addEventListener(){}},navigator:{onLine:true},
     location:{search,replace:v=>events.push(v),reload:()=>events.push('reload')},AbortController,
     setTimeout:(fn,t)=>{if(t===1500)tick=fn},clearTimeout(){},sessionStorage,
     window:{addEventListener(){},open:()=>child},fetch}
@@ -33,7 +33,7 @@ async function test(){
   start('',async()=>({type:'opaqueredirect'}))
   await pause()
  }
- assert.deepEqual(events,['/home'])
+ assert.deepEqual(events,['/entry'])
  let listener
  const origin='https://example.test'
  const worker={self:{location:{origin},addEventListener:(k,fn)=>{if(k==='fetch')listener=fn}},URL,Response,AbortController,setTimeout,clearTimeout,fetch:()=>{throw Error('offline')}}
@@ -43,7 +43,7 @@ async function test(){
    listener({request:{method:'GET',mode,url:origin+path},respondWith:r=>reply=r})
    return reply
  }
- for(let path of ['/jobs','/sw.js','/memory','/files/x','/ready'])assert.equal(await hit(path),undefined)
+ for(let path of ['/jobs','/entry','/sw.js','/memory','/files/x','/ready'])assert.equal(await hit(path),undefined)
  assert.equal(await hit('/home','cors'),undefined)
  for(let path of ['/home','/home?joining','/'])assert.equal(await (await hit(path)).text(),WAKE)
  worker.fetch=()=>({type:'opaqueredirect'})
