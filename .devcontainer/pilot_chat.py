@@ -74,7 +74,8 @@ def artifact(root,op):
     if name.endswith('.py'):compile(data,name,'exec')
     if name.endswith('.json'):json.loads(data)
     return publish(root,name,data)
-import io, zipfile, struct, zlib, math, wave, tempfile
+import functools, io, zipfile, struct, zlib, math, wave, tempfile
+@functools.lru_cache(maxsize=2)
 def icon(size):
     def chunk(tag,data):
         return struct.pack('!I',len(data))+tag+data+struct.pack('!I',zlib.crc32(tag+data))
@@ -321,12 +322,97 @@ def work(i):
 HTML=r"""<!doctype html><html dir=rtl lang=he><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><title>Hermes · מרחב אישי</title>
 <link rel=manifest href=/manifest.webmanifest><meta name=theme-color content="#102123">
 <style>
-*{box-sizing:border-box}body{margin:auto;background:#102123;color:#f2f9f6;font:18px/1.55 system-ui;max-width:860px;padding:0 12px}button,select,textarea,a{border:0;border-radius:16px;background:#23393c;color:inherit;padding:11px;font:inherit;min-height:48px;cursor:pointer}button:disabled{opacity:.55}button:focus-visible,a:focus-visible,textarea:focus-visible{outline:3px solid gold}header,nav,footer,form{display:flex;align-items:center;gap:7px;flex-wrap:wrap}header,form{position:sticky;background:#102123;padding:12px 0;z-index:1}header{top:0}form{bottom:0;padding-bottom:max(12px,env(safe-area-inset-bottom))}select,textarea{min-width:0;flex:1}textarea{flex-basis:100%;resize:vertical;cursor:text}main{min-height:42dvh}#send,#new{background:#91efd1;color:#10312e;font-weight:bold}#send{margin-inline-start:auto}article{margin-block:20px;border-bottom:1px solid #355052;padding-bottom:18px}p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}.ask{width:fit-content;margin-inline-end:8%;padding:12px 17px;background:#234343;border-radius:19px 19px 3px 19px}small,summary,#status{color:#98e9d3}summary{padding:12px;cursor:pointer}a{display:inline-block;overflow-wrap:anywhere;margin:4px}dialog{background:#172e32;color:white;border:1px solid #53827c;border-radius:20px;max-width:min(92vw,600px)}dialog button{margin:4px;overflow-wrap:anywhere}dialog::backdrop{background:#0009}progress{width:100%;accent-color:#91efd1}h2{font-size:1.25em}#output:empty{display:none}@media(max-width:500px){button,select,a{font-size:16px;padding:10px}header strong{display:none}}
+:root{color-scheme:dark;--canvas:#0b1018;--panel:#111923;--tile:#172230;--rule:#283644;--ink:#f2f6fa;--muted:#a9bbcc;--mint:#84ebcc;--wash:#163731;--blue:#98bfff;--shadow:#0005}
+:root[data-theme=light]{color-scheme:light;--canvas:#f7f9fc;--panel:#fff;--tile:#edf2f8;--rule:#d7e1eb;--ink:#162535;--muted:#486176;--mint:#076b5b;--wash:#d9f5ed;--blue:#265bb0;--shadow:#2342}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--canvas);font:17px/1.6 system-ui,Arial,sans-serif}
+button,textarea,select,input,a{color:inherit;font:inherit;border:0;border-radius:14px;background:transparent;min-height:46px;padding:9px 14px}
+button,select,a,summary{cursor:pointer}
+button,a{display:inline-flex;justify-content:center;align-items:center;gap:8px;text-decoration:none}
+[hidden]{display:none!important}
+button:hover,summary:hover,a:hover{background:var(--tile);color:var(--mint)}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+svg{width:21px;height:21px;flex:none;vertical-align:middle}
+header{display:flex;align-items:center;gap:10px;background:var(--canvas);position:sticky;top:0;z-index:2;border-bottom:1px solid var(--rule);padding:12px 4vw}
+header strong{font-size:22px;letter-spacing:-.7px;margin-left:12px}
+#brand{color:var(--mint);width:34px;height:34px}
+#chats{flex:1;max-width:340px;min-width:0;background:var(--tile);font-size:.94em;text-overflow:ellipsis}
+#new{margin-inline-start:auto;background:var(--wash);color:var(--mint);font-weight:650}
+#theme{padding:10px}
+nav{display:flex;justify-content:center;flex-wrap:wrap;gap:4px;margin:10px auto;color:var(--muted);font-size:.95em}
+#status{font-size:.93em;color:var(--mint);text-align:center;padding:0 12px}
+#status:empty{display:none}
+main,form,details{max-width:820px;width:calc(100% - 32px);margin:auto}
+main{min-height:calc(100vh - 382px);min-height:calc(100dvh - 382px);padding:14px 0}
+#welcome{padding:clamp(12px,5vh,68px) 0 20px;text-align:center}
+#orbit{width:100%;height:124px;display:block;margin:auto}
+h1{margin:0;font-size:clamp(30px,5vw,46px);line-height:1.25;letter-spacing:-1.3px}
+#welcome p{color:var(--muted);margin:8px 0 26px}
+.ideas{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.ideas button{border:1px solid var(--rule);background:var(--panel);padding:18px;align-items:flex-start;flex-direction:column;text-align:right;border-radius:20px}
+.ideas button:hover{border-color:var(--mint)}
+.ideas svg{color:var(--mint);width:26px;height:26px}
+.ideas button:nth-child(2) svg{color:var(--blue)}
+.ideas button:nth-child(3) svg{color:#eb9f68}
+.ideas small{font-size:14px}
+small,summary{color:var(--muted)}
+article{padding:12px 0 20px;scroll-margin-top:94px}
+article p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.85;margin:12px 0}
+article .ask{margin:0 0 22px auto;max-width:88%;width:fit-content;background:var(--tile);padding:13px 19px;border-radius:22px 22px 4px 22px;line-height:1.6}
+article small{display:flex;align-items:center;gap:9px;font-weight:600;color:var(--mint)}
+article button{color:var(--muted);padding:7px 12px;font-size:15px}
+pre{background:#0b121c;color:#cee6ff;direction:ltr;text-align:left;border-radius:18px;border:1px solid var(--rule);padding:16px;overflow:auto;font:15px/1.65 monospace}
+progress{width:100%;height:6px;accent-color:var(--mint)}
+form{display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:sticky;bottom:max(8px,env(safe-area-inset-bottom));padding:10px;border:1px solid var(--rule);background:var(--panel);border-radius:26px;box-shadow:0 10px 42px var(--shadow);z-index:1}
+form:focus-within{border-color:var(--mint)}
+textarea{flex-basis:100%;width:100%;padding:8px 12px;resize:vertical;max-height:35vh;line-height:1.5}
+textarea::placeholder{color:var(--muted)}
+textarea:focus-visible{outline:none}
+form button{background:var(--tile);font-size:16px}
+#send{margin-inline-start:auto;background:#84ebcc;color:#082820;font-weight:700;padding-inline:20px}
+#mic.recording{color:#ffafaf;background:#562736}
+details{padding-bottom:24px;font-size:.9em}
+summary{padding:12px;text-align:center;border-radius:14px}
+dialog{background:var(--panel);color:inherit;border:1px solid var(--rule);border-radius:24px;width:min(560px,95vw);padding:20px;max-height:85vh}
+dialog::backdrop{background:#02070dc4}
+#close{float:left;background:var(--tile)}
+h2{font-size:22px;margin:6px 0 20px}
+section button,section a,section input{width:100%;background:var(--tile);margin:4px 0;justify-content:flex-start;overflow-wrap:anywhere;text-align:start}
+section a{color:var(--mint)}
+section img,section video{max-width:100%;border-radius:14px}
+section audio{max-width:100%}
+@media(max-width:640px){
+header{padding:9px;gap:5px}header strong,nav svg,#new span{display:none}
+#chats{max-width:none;font-size:16px}nav{gap:0;margin:3px auto;font-size:15px}
+nav button{padding:8px 9px}#new{padding:10px 14px}
+main,form,details{width:calc(100% - 20px)}
+main{min-height:calc(100dvh - 320px);padding:6px 0}
+#orbit{height:90px}#welcome{padding:10px 0}#welcome p{font-size:16px;margin-bottom:18px}
+.ideas{grid-template-columns:1fr;gap:8px}
+.ideas button{flex-direction:row;align-items:center;justify-content:flex-start;padding:14px;gap:12px}
+.ideas small{margin-inline-start:auto}
+form{gap:5px;padding:8px}form button,#send{padding:9px 12px}
+}
+@media(max-width:375px){.ideas small,#mic svg,#send svg{display:none}nav button{padding:8px 6px}form button,#send{padding-inline:9px}}
+@media(prefers-reduced-motion:no-preference){button,a{transition:background .18s,border-color .18s}#welcome{animation:arrive .35s ease-out}@keyframes arrive{from{opacity:.4;transform:translateY(6px)}}}
 </style>
-<header><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new>＋ שיחה</button></header>
-<nav><button id=tasks>משימות</button><button id=memory>זיכרון</button><button id=install>התקנה</button><button id=files>קבצים</button><button id=research>מחקר</button></nav>
+<header><svg id=brand viewBox="0 0 40 40" aria-hidden=true><path fill=currentColor d="M4 8L14 3V17L26 11V5L36 0V32L26 37V21L14 27V34L4 39Z"/></svg><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new aria-label="שיחה חדשה">＋ <span>שיחה חדשה</span></button><button id=theme aria-label="מצב בהיר או כהה">◐</button></header>
+<nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=install>התקנה</button></nav>
 <div id=status role=status></div><main></main>
-<form><textarea rows=2 maxlength=12000 required placeholder="מה נעשה היום?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה ↑</button></form>
+<template id=intro><div id=welcome>
+<svg viewBox="0 0 640 160" id=orbit aria-hidden=true>
+<defs><linearGradient id=aurora><stop stop-color="#709fff" stop-opacity="0"/><stop offset=".33" stop-color="#709fff"/><stop offset=".55" stop-color="#69e6cc"/><stop offset=".72" stop-color="#20c6ac"/><stop offset="1" stop-color="#20c6ac" stop-opacity="0"/></linearGradient>
+<radialGradient id=glow><stop stop-color="#65d9ca" stop-opacity=".25"/><stop offset="1" stop-color="#599deb" stop-opacity="0"/></radialGradient></defs>
+<ellipse cx="320" cy="80" rx="230" ry="80" fill="url(#glow)"/>
+<g stroke="url(#aurora)" fill="none" stroke-width="1.35" id=waves></g></svg>
+<h1>מה נעשה היום?</h1><p>אפשר לכתוב, להכתיב או לבחור נקודת התחלה.</p>
+<div class=ideas>
+<button data-start="בנה פרויקט קטן עם קובצי מקור והוראות שימוש. הרעיון שלי הוא "><b>פיתוח</b><small>פרויקט עם קוד</small></button>
+<button data-start="/research מצא מקורות והשווה ביניהם בנושא "><b>מחקר</b><small>השוואה עם מקורות</small></button>
+<button data-start="צור מצגת PDF בעברית עם כותרות קצרות ואיורים בנושא "><b>יצירה</b><small>מצגת להורדה</small></button>
+</div></div></template>
+<form><textarea rows=2 maxlength=12000 required placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה</button></form>
 <details><summary>עזרה והפעלה מחדש</summary>שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw" target=_blank rel=noopener>הפעלת הענן</a></details>
 <dialog><button id=close>סגירה</button><section></section></dialog>
 <script>
@@ -334,7 +420,112 @@ const $=q=>document.querySelector(q), box=$('textarea'), main=$('main'), sel=$('
 const node=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;return n}
 const button=(t,f)=>{const n=node('button',t);n.onclick=f;return n}
 let chat=localStorage.chat||'',csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
-function show(title){mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
+const paths={
+tasks:'M4 6l2 2 4-5M13 6h8M4 16l2 2 4-5M13 16h8',
+files:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
+memory:'M5 3h14v18l-7-5-7 5Z',
+research:'M17 17l5 5M18 10a8 8 0 1 1-16 0a8 8 0 1 1 16 0',
+install:'M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5',
+mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4',
+send:'M12 20V4M5 11l7-7 7 7',
+code:'M8 6l-6 6 6 6m8-12 6 6-6 6M14 3l-4 18',
+art:'M12 2Q12 12 2 12Q12 12 12 22Q12 12 22 12Q12 12 12 2ZM3 3h4M5 1v4'
+}
+function svgNode(tag,attrs){
+ const s=document.createElementNS('http://www.w3.org/2000/svg',tag)
+ for(let [k,v] of Object.entries(attrs))s.setAttribute(k,v)
+ return s
+}
+function glyph(key){
+ const svg=svgNode('svg',{viewBox:'0 0 24 24','aria-hidden':true})
+ svg.append(svgNode('path',{d:paths[key],stroke:'currentColor',fill:'none','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'}))
+ return svg
+}
+for(let key of Object.keys(paths))$('#'+key)?.prepend(glyph(key))
+const html=document.documentElement
+html.dataset.theme=localStorage.hermesTheme||'dark'
+$('#theme').onclick=()=>html.dataset.theme=localStorage.hermesTheme=html.dataset.theme==='light'?'dark':'light'
+function welcome(){
+ const intro=$('#intro').content.cloneNode(true)
+ let waves=intro.querySelector('#waves')
+ for(let i=0;i<26;i++){
+   let t=i/25
+   waves.append(svgNode('path',{d:'M0 80 C150 '+(80-40*t)+' 180 '+(240-280*t)+' 320 80 S490 '+(200-290*t)+' 640 80',opacity:.35+.65*Math.sin(t*Math.PI)}))
+ }
+ intro.querySelectorAll('[data-start]').forEach((b,i)=>{
+   b.prepend(glyph(['code','research','art'][i]))
+   b.onclick=()=>{
+     if(!box.value)box.value=b.dataset.start
+     if(i===1)$('#research').click()
+     box.focus()
+   }
+ })
+ main.append(intro)
+}
+function copyButton(text){
+ let b=button('העתקה',async()=>{
+   try{await navigator.clipboard.writeText(text);b.textContent='הועתק'}
+   catch{b.textContent='אין הרשאת העתקה'}
+   setTimeout(()=>b.textContent='העתקה',2000)
+ })
+ return b
+}
+function answer(t,a){
+ // Keep every model string inert. Only link explicit https sources.
+ let parts=a.split('```')
+ parts.forEach((part,i)=>{
+    if(i%2){let code=part.replace(/^[a-z0-9_+.-]*\n/i,'');t.append(node('pre',code),copyButton(code));return}
+    let p=node('p','')
+    for(let chunk of part.split(/(https:\/\/[^\s<>()\[\]"']+)/g)){
+      if(chunk.startsWith('https://')){
+        try{
+         let url=new URL(chunk)
+         if(!url.username&&!url.password){
+          let a=node('a',url.hostname);a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';a.title=url.href;p.append(a);continue
+         }
+        }catch{}
+      }
+      p.append(chunk)
+    }
+    t.append(p)
+ })
+ if(parts.length===1)t.append(copyButton(a))
+}
+function readableSize(n){return n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'}
+let previews=[]
+function clearMedia(){for(let url of previews)URL.revokeObjectURL(url);previews=[]}
+dialog.addEventListener('close',clearMedia)
+async function displayFiles(){
+ show('קבצים');let id=chat
+ try{
+  let data=await (await fetch('/artifacts/'+id)).json()
+  if(id!==chat||mode!=='קבצים'||!dialog.open)return
+  if(!data.length)panel.append('אין קבצים בשיחה זו')
+  for(let [name,size] of data){
+   let link=node('a','↓ '+name+' · '+readableSize(size));link.download=name
+   link.href='/files/'+id+'/'+encodeURIComponent(name);panel.append(link)
+   const formats={png:['img','image/png'],gif:['img','image/gif'],wav:['audio','audio/wav'],mp4:['video','video/mp4']}
+   let ext=name.split('.').pop().toLowerCase()
+   if(!Object.prototype.hasOwnProperty.call(formats,ext))continue
+   const [tag,mime]=formats[ext]
+   let preview=button('תצוגה מקדימה',async()=>{
+     preview.disabled=true
+     try{
+       let r=await fetch(link.href)
+       if(!r.ok)throw Error()
+       let bytes=await r.arrayBuffer()
+       if(!preview.isConnected||!dialog.open)return
+       let url=URL.createObjectURL(new Blob([bytes],{type:mime}))
+       previews.push(url);let media=node(tag,'');media.alt=name;media.controls=true;media.src=url
+       preview.replaceWith(media)
+     }catch{preview.textContent='התצוגה לא זמינה'}
+   })
+   panel.append(preview)
+  }
+ }catch{panel.append('לא ניתן לטעון קבצים')}
+}
+
+function show(title){clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
 $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
 $('#install').onclick=async()=>{if(promptInstall){let p=promptInstall;promptInstall=null;await p.prompt();return}
@@ -349,21 +540,40 @@ const R=window.SpeechRecognition||window.webkitSpeechRecognition
 $('#mic').onclick=()=>{if(rec)return rec.stop();if(!R){box.focus();statusBox.textContent='אפשר להכתיב במיקרופון המקלדת';return}
 stop();let r=rec=new R();r.lang='he-IL';r.continuous=true;r.onresult=e=>{if(rec!==r)return;for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal)box.value=(box.value+' '+e.results[i][0].transcript).trim().slice(0,12000)}
 r.onerror=()=>statusBox.textContent='בדוק הרשאת מיקרופון או השתמש בהכתבת המקלדת'
-r.onend=()=>{if(rec===r){rec=null;$('#mic').textContent='הכתבה'}}
-r.start();$('#mic').textContent='סיום הכתבה'}
-function choose(id){stop();if(rec){rec.abort();rec=null;$('#mic').textContent='הכתבה'}if(chat)drafts.set(chat,box.value);chat=localStorage.chat=id;box.value=drafts.get(id)||'';dialog.close();previous='';main.replaceChildren();refresh()}
+r.onend=()=>{if(rec===r){rec=null;$('#mic').replaceChildren(glyph('mic'),'הכתבה');$('#mic').classList.remove('recording')}}
+r.start();$('#mic').classList.add('recording');$('#mic').textContent='סיום הכתבה'}
+function choose(id){stop();if(rec){rec.abort();rec=null;$('#mic').replaceChildren(glyph('mic'),'הכתבה');$('#mic').classList.remove('recording')}if(chat)drafts.set(chat,box.value);chat=localStorage.chat=id;box.value=drafts.get(id)||'';dialog.close();previous='';main.replaceChildren();refresh()}
 const drafts=new Map(), labels={queued:'בתור',running:'בעבודה',paused:'מושהה',done:'הושלם'}
 sel.onchange=()=>choose(sel.value);$('#new').onclick=()=>choose(crypto.randomUUID())
-function tasks(){show('משימות');for(let [id,p,a,s] of rows.slice().reverse())panel.append(button(labels[s]+' · '+p.slice(0,55),()=>choose(id)))}
+function tasks(){
+ let query=panel.querySelector('input')?.value||''
+ if(!dialog.open||mode!=='משימות'){
+   show('משימות')
+   let input=node('input','');input.placeholder='חיפוש בשיחות ובתשובות';input.type='search'
+   input.oninput=tasks;panel.append(input,node('div',''))
+ }
+ let list=panel.querySelector('div');list.replaceChildren()
+ for(let [id,p,a,s,phase] of rows.slice().reverse()){
+   if(!(p+' '+(a||'')).toLowerCase().includes(query.toLowerCase()))continue
+   let label=s==='running'&&phase?phase:labels[s]
+   list.append(button(label+' · '+p.slice(0,55),()=>choose(id)))
+ }
+ if(!list.children.length)list.textContent='אין תוצאות'
+}
 $('#tasks').onclick=tasks
-$('#files').onclick=async()=>{show('קבצים');let id=chat;try{let data=await (await fetch('/files/'+id)).json();if(id!==chat||mode!=='קבצים')return
-if(!data.length)panel.append('אין קבצים בשיחה זו');for(let n of data){let a=node('a','↓ '+n);a.download=n;a.href='/files/'+id+'/'+encodeURIComponent(n);panel.append(a)}}catch{panel.append('לא ניתן לטעון קבצים')}}
-async function refresh(){clearTimeout(timer);let g=++generation
-try{let r=await fetch('/jobs');if(!r.ok)throw Error();let data=await r.json();if(g!==generation)return;csrf=r.headers.get('X-Pilot-CSRF');rows=data
-if(!chat)chat=localStorage.chat=rows.at(-1)?.[0]||crypto.randomUUID()
-let key=JSON.stringify(rows)+chat;if(key===previous)return
-let first=!previous;previous=key
-let names=new Map();for(let [id,p] of rows)if(!names.has(id))names.set(id,p.slice(0,35))
+$('#files').onclick=displayFiles
+async function refresh(){
+ clearTimeout(timer);let g=++generation
+ try{
+ let r=await fetch('/jobs',{headers:previous?{'If-None-Match':previous}:{},cache:'no-store'})
+ if(g!==generation||r.status===304)return
+ if(!r.ok)throw Error()
+ let data=await r.json();if(g!==generation)return
+ csrf=r.headers.get('X-Pilot-CSRF');rows=data
+ if(!chat)chat=localStorage.chat=rows[rows.length-1]?.[0]||crypto.randomUUID()
+ let first=!previous,nearBottom=window.innerHeight+window.scrollY>=document.body.scrollHeight-130
+ previous=r.headers.get('ETag')||''
+ let names=new Map();for(let [id,p] of rows)if(!names.has(id))names.set(id,p.slice(0,35))
 if(!names.has(chat))names.set(chat,'שיחה חדשה')
 sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
 let active=rows.filter(j=>['queued','running'].includes(j[3])).length
@@ -371,14 +581,14 @@ statusBox.textContent=active?'משימות פעילות · '+active:''
 if(dialog.open&&mode==='משימות')tasks()
 main.replaceChildren()
 for(let [id,p,a,s,phase] of rows)if(id===chat){let t=node('article',''),q=node('p',p);q.className='ask';t.append(q,node('small',labels[s]+(s==='running'&&phase?' · '+phase:'')))
-if(a)t.append(node('p',a));if(s==='running')t.append(node('progress',''))
+if(a)answer(t,a);if(s==='running')t.append(node('progress',''))
 if(a&&window.speechSynthesis)t.append(button('הקראה',()=>speak(a)))
 if(s==='paused')t.append(button('הכנת המשך',()=>{if(!box.value)box.value='בדוק תחילה קבצים קיימים והמשך רק את מה שחסר במשימה הבאה: '+p;box.focus()}))
 main.append(t)}
-if(!main.children.length)main.append(node('h2','איך אפשר לעזור?'),node('p','אפשר להכתיב בקשה, לעבוד על פרויקט או להמשיך שיחה קודמת.'))
-if(first)window.scrollTo(0,document.body.scrollHeight)
+if(!main.children.length)welcome()
+if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document.body.scrollHeight)
 }catch{if(g===generation){previous='';statusBox.textContent='אין חיבור. הטיוטה נשמרת בחלון זה.'}}
-finally{if(g===generation&&!document.hidden&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,4500)}}
+finally{if(g===generation&&!document.hidden&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:6000)}}
 async function send(p,clear){if(!p.trim()||!csrf||$('#send').disabled)return
 let id=chat;$('#send').disabled=true
 try{let r=await fetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify([id,p])});if(!r.ok)throw Error()
@@ -391,15 +601,52 @@ box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
 window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(!document.hidden)refresh()};refresh()
 </script></html>
 """
-import secrets
+import secrets, gzip
+wake_queue=threading.Event()
+
+class JobFeed:
+    """A dedicated read connection notices commits by all workers via data_version."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.connection=None
+        self.version=None
+        self.etag=None
+
+    def get(self,known,compressed):
+        with self.lock:
+            if self.connection is None or self.path!=DB:
+                if self.connection is not None:self.connection.close()
+                self.connection=sqlite3.connect(DB,check_same_thread=False,timeout=10)
+                self.path=DB
+                self.version=None
+            c=self.connection
+            revision=c.execute('pragma data_version').fetchone()[0]
+            if revision!=self.version:
+                rows=c.execute('select chat,prompt,reply,state,label from jobs left join pilot_phase on jobs.id=pilot_phase.job order by jobs.id desc limit 150').fetchall()
+                self.body=json.dumps(rows[::-1],ensure_ascii=False,separators=(',',':')).encode()
+                self.zipped=None
+                self.etag='W/"'+secrets.token_hex(16)+'"'
+                self.version=revision
+            if known==self.etag:return self.etag,None,False
+            if compressed and len(self.body)>1400:
+                if self.zipped is None:self.zipped=gzip.compress(self.body,compresslevel=2)
+                return self.etag,self.zipped,True
+            return self.etag,self.body,False
+
+PAGE=HTML.encode()
+PAGE_GZ=gzip.compress(PAGE,compresslevel=5)
+feed=JobFeed()
 csrf=secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def check(self):
         if self.headers.get('Host') not in (host,'127.0.0.1:8765','localhost:8765'):return False
         return self.headers.get('Sec-Fetch-Site','none') in ('same-origin','none')
-    def send(self,data,mime='application/json'):
-        self.send_response(200)
+    def send(self,data,mime='application/json',etag=None,zipped=False):
+        self.send_response(304 if data is None else 200)
+        if etag:self.send_header('ETag',etag)
+        if zipped:self.send_header('Content-Encoding','gzip')
+        self.send_header('Vary','Accept-Encoding')
         self.send_header('Content-Type',mime+'; charset=utf-8')
         if self.path=='/jobs':self.send_header('X-Pilot-CSRF',csrf)
         self.send_header('X-Content-Type-Options','nosniff')
@@ -409,17 +656,32 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/files/') and mime=='application/octet-stream':
             self.send_header('Content-Disposition','attachment')
             self.send_header('Content-Security-Policy',"default-src 'none'; sandbox")
+        if data is None:
+            self.end_headers()
+            return
         self.send_header('Content-Length',str(len(data)))
         self.end_headers();self.wfile.write(data)
     def do_GET(self):
         if self.path!='/' and not self.check():return self.send_error(403)
-        if self.path=='/':return self.send(HTML.encode(),'text/html')
+        if self.path=='/':
+            zipped=self.accepts_gzip()
+            return self.send(PAGE_GZ if zipped else PAGE,'text/html',zipped=zipped)
         if self.path=='/manifest.webmanifest':
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',start_url='/',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
         if self.path=='/sw.js':
             return self.send("""self.addEventListener('fetch',e=>{if(e.request.mode==='navigate'&&new URL(e.request.url).pathname==='/'){const wake=()=>new Response('<meta charset=utf-8><meta name=viewport content="width=device-width"><body dir=rtl style="font:24px system-ui;padding:2em"><a target=_blank rel=noopener href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת Hermes דרך GitHub</a><p><a href="/">חזרה לשיחה אחרי ההפעלה</a>',{headers:{'Content-Type':'text/html;charset=utf-8'}});e.respondWith(fetch(e.request).then(r=>r.status>=500||r.status===404?wake():r).catch(wake))}})""".encode(),'application/javascript')
+        if self.path.startswith('/artifacts/'):
+            name=self.path.split('/')[-1]
+            try:
+                if str(uuid.UUID(name))!=name:raise ValueError()
+            except ValueError:return self.send_error(400)
+            root=W/name
+            if root.is_symlink():return self.send_error(403)
+            info=[(n,(root/n).stat()) for n in files(root)]
+            info.sort(key=lambda item:item[1].st_mtime_ns,reverse=True)
+            return self.send(json.dumps([(n,stat.st_size) for n,stat in info]).encode())
         if self.path.startswith('/files/'):
             from urllib.parse import unquote
             parts=unquote(self.path).split('/')
@@ -430,8 +692,10 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts)==4 and parts[3] in files(root):return self.send((root/parts[3]).read_bytes(),'application/octet-stream')
             return self.send_error(404)
         if self.path!='/jobs':return self.send_error(404)
-        with db() as c:rows=c.execute('select chat,prompt,reply,state,label from jobs left join pilot_phase on jobs.id=pilot_phase.job order by jobs.id desc limit 150').fetchall()
-        self.send(json.dumps(rows[::-1]).encode())
+        tag,data,zipped=feed.get(self.headers.get('If-None-Match'),self.accepts_gzip())
+        self.send(data,etag=tag,zipped=zipped)
+    def accepts_gzip(self):
+        return 'gzip' in [x.strip() for x in self.headers.get('Accept-Encoding','').split(',')]
     def do_POST(self):
         if not self.check() or self.path!='/jobs' or not secrets.compare_digest(self.headers.get('X-Pilot-CSRF',''),csrf) or self.headers.get('Sec-Fetch-Site')!='same-origin' or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
         try:
@@ -441,6 +705,7 @@ class Handler(BaseHTTPRequestHandler):
             if str(uuid.UUID(chat))!=chat or not isinstance(p,str) or not 0<len(p.strip())<=12000:raise ValueError()
         except Exception:return self.send_error(400)
         with db() as c:c.execute("insert into jobs(chat,prompt,state) values(?,?,'queued')",(chat,p))
+        wake_queue.set()
         self.send(b'true')
 def guard():
     while True:
@@ -460,8 +725,12 @@ def dispatch():
             del busy[key]
         with db() as c:rows=c.execute("select chat,min(id) from jobs where state='queued' group by chat order by min(id)").fetchall()
         for k,i in rows:
-            if len(busy)<2 and k not in busy:busy[k]=(i,pool.submit(work,i))
-        time.sleep(1)
+            if len(busy)<2 and k not in busy:
+                future=pool.submit(work,i)
+                busy[k]=(i,future)
+                future.add_done_callback(lambda _:wake_queue.set())
+        wake_queue.wait(15)
+        wake_queue.clear()
 if __name__=='__main__':
     os.umask(0o077)
     if sys.argv[1:]==['sources']:sources();sys.exit()
@@ -480,6 +749,7 @@ if __name__=='__main__':
         c.execute('create table if not exists pilot_phase(job integer primary key,label text)')
         c.execute('create table if not exists notes(id integer primary key,note text,active integer)')
         c.execute('create table if not exists jobs(id integer primary key,chat text,prompt text,reply text,state text)')
+        c.execute("create index if not exists pilot_queue on jobs(state,chat,id)")
         c.execute("update jobs set state='paused' where state='running' or (state='queued' and chat in (select chat from jobs where state='running'))")
     threading.Thread(target=dispatch,daemon=True).start()
     threading.Thread(target=guard,daemon=True).start()
