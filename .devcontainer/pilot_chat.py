@@ -128,8 +128,12 @@ HTML=r"""<!doctype html><html dir=rtl lang=he><meta charset=utf-8><meta name=vie
 <header><b>Hermes</b><select aria-label="שיחות"></select><button id=newchat>שיחה חדשה</button></header><small>OpenCode Go · DeepSeek V4.1 Flash</small><details><summary>זיכרון ומשימות</summary>לשמירת הנחיה בכל השיחות כתוב <bdi>/remember</bdi> ואחריה את הטקסט. להצגה <bdi>/notes</bdi> ולביטול האחרון <bdi>/undo</bdi>. שתי שיחות יכולות לעבוד במקביל בתיקיות נפרדות. ניתן לכתוב קבצים ולבדוק תחביר פייתון. הרצת פקודות כבויה. הכתבה עשויה להיעזר בשירות הדפדפן. אחרי הפסקה בדוק את הקבצים ובקש להמשיך.</details><nav><button id=mic>הכתבה</button><button id=notes>זיכרון</button><button id=tasks>משימות</button><button id=install hidden>התקנה</button></nav><div id=list></div><details><summary>קבצים בשיחה</summary><div id=downloads></div></details><main aria-live=polite></main><form><textarea required maxlength=12000 placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button>שלח</button></form>
 <script>
 const el=s=>document.querySelector(s),sel=el('select'),box=el('textarea'),main=el('main');let token='',chat=localStorage.chat||'',last='';
-let jobs=[];
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+let jobs=[], retryCount=0, reconnectTimer
+function reconnect(){
+ clearTimeout(reconnectTimer)
+ if(!document.hidden&&retryCount++<20)reconnectTimer=setTimeout(refresh,3500)
+}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{});
 window.onbeforeinstallprompt=e=>{e.preventDefault();el('#install').hidden=false;el('#install').onclick=()=>e.prompt()};
 el('#notes').onclick=()=>{if(!box.value){box.value='/notes';el('form').requestSubmit()}else alert('שלח קודם את הטיוטה')};
 el('#tasks').onclick=()=>{let list=el('#list');if(list.childNodes.length)return list.replaceChildren();for(let [id,p,,s] of jobs.slice().reverse()){let b=document.createElement('button');b.textContent=({done:'הושלם',paused:'מושהה',queued:'בתור',running:'בעבודה'}[s])+' · '+p.slice(0,36);b.onclick=()=>{list.replaceChildren();choose(id)};list.append(b)}};
@@ -139,9 +143,11 @@ else el('#mic').onclick=()=>{let r=new R();r.lang='he-IL';r.onresult=e=>box.valu
 const startVoice=el('#mic').onclick;
 function choose(v){chat=localStorage.chat=v;last='';refresh()}
 sel.onchange=()=>choose(sel.value);el('#newchat').onclick=()=>choose(crypto.randomUUID());
-async function refresh(){try{let r=await fetch('/jobs');if(!r.ok)throw Error();token=r.headers.get('X-Pilot-CSRF');let rows=await r.json();if(!chat)chat=localStorage.chat=rows.at(-1)?.[0]||crypto.randomUUID();let key=JSON.stringify(rows)+chat;if(key===last)return;last=key;jobs=rows;let d=el('#downloads');d.replaceChildren();fetch('/files/'+chat).then(r=>r.json()).then(names=>{if(last!==key)return;for(let n of names){let a=document.createElement('a');a.download=n;a.href='/files/'+chat+'/'+encodeURIComponent(n);a.textContent=n;d.append(a,document.createElement('br'))}});let names=new Map();for(let [id,p] of rows)if(!names.has(id))names.set(id,p.slice(0,28));if(!names.has(chat))names.set(chat,'שיחה חדשה');sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)));main.replaceChildren();for(let [id,p,a,s] of rows)if(id===chat){let t=document.createElement('article');t.dir='auto';t.textContent=p+'\n\n'+(a||({running:'עובד…',queued:'בתור…',paused:'הופסקה בעת כיבוי'}[s]));if(a&&window.speechSynthesis){let b=document.createElement('button');b.textContent='הקראה / עצירה';b.onclick=()=>{if(speechSynthesis.speaking)return speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(a);u.lang='he-IL';speechSynthesis.speak(u)};t.append(b)}main.append(t)}if(!main.children.length)main.textContent='אפשר להתחיל במשימה קטנה, למשל יצירת קובץ ובדיקת התוכן שלו.'}catch{last='';main.textContent='אין חיבור לשרת. ההודעות השמורות ייטענו בחידוש החיבור.'}}
-el('form').onsubmit=async e=>{e.preventDefault();let p=box.value;if(!p.trim())return;let b=el('form button');b.disabled=true;try{let r=await fetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':token,'Content-Type':'application/json'},body:JSON.stringify([chat,p])});if(!r.ok)throw Error();if(box.value===p)box.value='';await refresh();window.scrollTo(0,document.body.scrollHeight)}catch{alert('השליחה לא אושרה. בדוק את השיחה לפני שליחה חוזרת.')}finally{b.disabled=false}};refresh();setInterval(()=>{if(!document.hidden&&jobs.some(j=>['queued','running'].includes(j[3])))refresh()},3500);window.onfocus=refresh
+async function refresh(){try{let r=await fetch('/jobs');if(!r.ok)throw Error();token=r.headers.get('X-Pilot-CSRF');let rows=await r.json();clearTimeout(reconnectTimer);retryCount=0;if(!chat)chat=localStorage.chat=rows[rows.length-1]?.[0]||crypto.randomUUID();let key=JSON.stringify(rows)+chat;if(key===last)return;last=key;jobs=rows;let d=el('#downloads');d.replaceChildren();fetch('/files/'+chat).then(r=>r.json()).then(names=>{if(last!==key)return;for(let n of names){let a=document.createElement('a');a.download=n;a.href='/files/'+chat+'/'+encodeURIComponent(n);a.textContent=n;d.append(a,document.createElement('br'))}});let names=new Map();for(let [id,p] of rows)if(!names.has(id))names.set(id,p.slice(0,28));if(!names.has(chat))names.set(chat,'שיחה חדשה');sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)));main.replaceChildren();for(let [id,p,a,s] of rows)if(id===chat){let t=document.createElement('article');t.dir='auto';t.textContent=p+'\n\n'+(a||({running:'עובד…',queued:'בתור…',paused:'הופסקה בעת כיבוי'}[s]));if(a&&window.speechSynthesis){let b=document.createElement('button');b.textContent='הקראה / עצירה';b.onclick=()=>{if(speechSynthesis.speaking)return speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(a);u.lang='he-IL';speechSynthesis.speak(u)};t.append(b)}main.append(t)}if(!main.children.length)main.textContent='אפשר להתחיל במשימה קטנה, למשל יצירת קובץ ובדיקת התוכן שלו.'}catch{last='';main.textContent='ממתין לחיבור… ';let link=document.createElement('a');link.href='https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw';link.target='_blank';link.rel='noopener noreferrer';link.textContent='הפעלת הענן';main.append(link);reconnect()}}
+el('form').onsubmit=async e=>{e.preventDefault();let p=box.value;if(!p.trim())return;let b=el('form button');b.disabled=true;try{let r=await fetch('/jobs',{method:'POST',headers:{'X-Pilot-CSRF':token,'Content-Type':'application/json'},body:JSON.stringify([chat,p])});if(!r.ok)throw Error();if(box.value===p)box.value='';await refresh();window.scrollTo(0,document.body.scrollHeight)}catch{alert('השליחה לא אושרה. בדוק את השיחה לפני שליחה חוזרת.')}finally{b.disabled=false}};refresh();setInterval(()=>{if(!document.hidden&&jobs.some(j=>['queued','running'].includes(j[3])))refresh()},3500);window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(!document.hidden){retryCount=0;refresh()}}
 </script></html>"""
+WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">כשהשיחה תהיה זמינה היא תיפתח כאן אוטומטית.</p>\n<a id="start" target="_blank" rel="noopener noreferrer" href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת הענן דרך GitHub</a>\n<button id="check">כבר הפעלתי, בדוק עכשיו</button>\n<small>אם נפתח עורך הקוד ונשאר על המסך, חזור לכאן פעם אחת. אין צורך להקליד פקודה.</small></main>\n<script>\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\')\nlet launchTab=null,timer,attempt=0,busy=false,done=false\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),4500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.type===\'opaqueredirect\'){\n     titleEl.textContent=\'נדרש חיבור מחדש\'\n     note.textContent=\'פתח את השיחה והתחבר דרך GitHub אם תתבקש.\'\n     start.textContent=\'חיבור מחדש\';start.href=\'/\';start.target=\'_self\'\n     clearTimeout(timer);return\n   }\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'){\n     done=true\n     titleEl.textContent=\'השיחה מוכנה\'\n     try{if(launchTab&&!launchTab.closed)launchTab.close()}catch{}\n     location.replace(\'/\');return\n   }\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(++attempt<22)timer=setTimeout(probe,attempt<5?1800:4500)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה האוטומטית נעצרה. אפשר לבדוק שוב בלי להפעיל סביבה נוספת.\'\n   start.hidden=false\n }\n}\nfunction restart(){attempt=0;titleEl.textContent=\'מתחבר לשיחה…\';probe()}\nstart.onclick=e=>{\n if(start.target===\'_self\')return\n e.preventDefault()\n if(!launchTab||launchTab.closed){\n    launchTab=window.open(\'about:blank\',\'_blank\')\n    if(!launchTab){location.assign(start.href);return}\n    launchTab.opener=null\n    launchTab.location.replace(start.href)\n }\n start.hidden=true\n note.textContent=\'הענן עולה. השיחה תיפתח כאן כשהשירות יהיה מוכן.\'\n restart()\n}\ndocument.querySelector(\'#check\').onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden)restart()})\nwindow.addEventListener(\'pageshow\',()=>{if(!done)probe()})\nprobe()\n</script></html>\n'
+WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.mode!=='navigate'||u.origin!==self.location.origin||u.pathname!=='/')return\n const wake=()=>new Response(WAKE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n e.respondWith(fetch(e.request).then(r=>[404,408].includes(r.status)||r.status>=500?wake():r).catch(wake))\n})".replace("WAKE",json.dumps(WAKE))
 import secrets
 csrf=secrets.token_urlsafe(32)
 class Handler(BaseHTTPRequestHandler):
@@ -152,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
     def send(self,data,mime='application/json'):
         self.send_response(200)
         self.send_header('Content-Type',mime+'; charset=utf-8')
+        if self.path=='/ready':self.send_header('X-Hermes-Ready','1')
         if self.path=='/jobs':self.send_header('X-Pilot-CSRF',csrf)
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Cache-Control','no-store')
@@ -164,8 +171,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/manifest.webmanifest':
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',start_url='/',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src='/icon.svg',sizes='any',type='image/svg+xml')])).encode(),'application/manifest+json')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
-        if self.path=='/sw.js':
-            return self.send("""self.addEventListener('fetch',e=>{if(e.request.mode==='navigate'&&new URL(e.request.url).pathname==='/'){const wake=()=>new Response('<meta charset=utf-8><meta name=viewport content="width=device-width"><body dir=rtl style="font:24px system-ui;padding:2em"><a target=_blank rel=noopener href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת Hermes דרך GitHub</a><p><a href="/">חזרה לשיחה אחרי ההפעלה</a>',{headers:{'Content-Type':'text/html;charset=utf-8'}});e.respondWith(fetch(e.request).then(r=>r.status>=500||r.status===404?wake():r).catch(wake))}})""".encode(),'application/javascript')
+        if self.path=='/ready':return self.send(b'true')
+        if self.path=='/sw.js':return self.send(WORKER.encode(),'application/javascript')
         if self.path.startswith('/files/'):
             from urllib.parse import unquote
             parts=unquote(self.path).split('/')
@@ -211,7 +218,16 @@ if __name__=='__main__':
         import asyncio
         asyncio.run(lookup());sys.exit()
     if sys.argv[1:]==['worker']:agent();sys.exit()
-    private()
+    # The forward can reappear a few seconds after the terminal starts.
+    # No listener is opened until gh positively confirms private visibility.
+    for delay in (0,2,4,8,16,25,30):
+        time.sleep(delay)
+        try:
+            private()
+            break
+        except (RuntimeError,subprocess.SubprocessError,ValueError,OSError):
+            continue
+    else:raise RuntimeError('Private port unavailable')
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
     py=next(P.glob('installs/*/environments/*/venv/bin/python'))
@@ -225,3 +241,4 @@ if __name__=='__main__':
     threading.Thread(target=guard,daemon=True).start()
     print('https://'+host,flush=True)
     server.serve_forever()
+
