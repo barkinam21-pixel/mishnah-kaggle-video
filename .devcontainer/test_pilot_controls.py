@@ -1,0 +1,52 @@
+import tempfile,uuid,time,statistics,threading
+from pathlib import Path
+import pilot_chat as app
+from playwright.sync_api import sync_playwright
+
+with tempfile.TemporaryDirectory() as tmp:
+    app.W=Path(tmp)
+    app.DB=app.W/'demo.sqlite'
+    app.host='127.0.0.1:8765'
+    chat=str(uuid.uuid4())
+    with app.db() as c:
+        c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
+        c.execute('create table pilot_phase(job integer primary key,label)')
+        c.execute('create table notes(id integer primary key,note,active)')
+        c.execute("insert into jobs values(1,?,'צור מצגת',?,'done')",(chat,'קבצים שנשמרו בפועל\ntips.pptx\nghost.pdf'))
+        c.execute("insert into jobs values(2,?,'כותרת בדיקה',NULL,'running')",(chat,))
+        assert not app.pause_job(c,str(uuid.uuid4()),2)
+    (app.W/chat).mkdir()
+    (app.W/chat/'tips.pptx').write_bytes(b'demo')
+    server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+    app.host='127.0.0.1:'+str(server.server_port)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch()
+        errors=[]
+        page=browser.new_page(viewport={'width':360,'height':780})
+        page.set_default_timeout(4000)
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.goto('http://'+app.host+'/#home')
+        page.locator('#formats button').first.click()
+        assert 'PowerPoint' in page.locator('form textarea').input_value()
+        page.locator('#resume').click()
+        assert page.locator('a.download').get_attribute('download')=='tips.pptx'
+        page.get_by_text('עצירה אחרי הפעולה הנוכחית').click()
+        page.get_by_text('הכנת המשך').wait_for()
+        for w in [360,1280]:
+            page.set_viewport_size({'width':w,'height':780})
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        assert not errors,errors
+        browser.close()
+    server.shutdown()
+    assert not app.active_job(2)
+    assert app.arithmetic('כמה זה 1/3 + 2/3')=='1/3 + 2/3 = 1'
+    assert app.arithmetic('2**9999') is None
+    times=[]
+    for i in range(3,24):
+        with app.db() as c:c.execute("insert into jobs values(?,?,'חשב 21*3+17',NULL,'queued')",(i,chat))
+        t=time.perf_counter()
+        app.work(i)
+        times.append((time.perf_counter()-t)*1000)
+        with app.db() as c:assert c.execute('select reply from jobs where id=?',(i,)).fetchone()[0].endswith('= 80')
+    print('New controls OK, local arithmetic median ms',round(statistics.median(times),2))
