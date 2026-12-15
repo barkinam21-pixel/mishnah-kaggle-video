@@ -31,6 +31,7 @@ def browser(root):
     from playwright.sync_api import sync_playwright
     p.W=root;p.DB=root/'test.db'
     srv=p.ThreadingHTTPServer(('127.0.0.1',0),p.Handler)
+    p.port_ok.set()  # private fixture on an ephemeral loopback port
     p.host='127.0.0.1:'+str(srv.server_port)
     with p.db() as c:
         c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
@@ -90,6 +91,7 @@ def offline(root):
     with patch.dict(os.environ,dict(LANG='C.UTF-8',GITHUB_TOKEN='fake',OPENCODE_GO_API_KEY='demo')),patch.object(subprocess,'run',fake):
         assert p.reviews('demo')==['ok','ok'] and len(calls)==2
     srv=p.ThreadingHTTPServer(('127.0.0.1',0),p.Handler)
+    p.port_ok.set()  # private fixture on an ephemeral loopback port
     p.host='127.0.0.1:'+str(srv.server_port)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     def get(path):return urllib.request.urlopen('http://'+p.host+path).read()
