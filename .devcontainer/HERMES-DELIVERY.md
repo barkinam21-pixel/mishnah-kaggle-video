@@ -1,3 +1,38 @@
+# Copilot live deployment of 6ce1720 · 2026-12-15 19:44 UTC
+
+**DEPLOYED**: Commit `6ce172031e887ebfb076470d41e0e00d1a30d491` ("Add progress ledger, failure recovery and verify-on-stop") is now live in fluffy-disco Codespace, `~/.agent-cloud-pilot-v11/hermes-go-profile`.
+
+**Status**: ✅ Running and responsive
+- **Model**: deepseek-v4.1-flash (unchanged via OpenCode Go)
+- **Port 8765**: Confirmed PRIVATE (gh codespace ports verification)
+- **Process**: Running (PID 400), /ready = true, 30s uptime achieved (failure counter reset)
+- **Database**: Backed up pre-deployment (`pilot-chat-before-6ce1720.sqlite`); 14 existing jobs preserved
+- **New features**:
+  - Progress ledger: last 8 actions/failures fed back each round for context
+  - Failure recovery: strategy-specific remedies (read-before-edit, full rewrite on syntax error, change-approach on repeat)
+  - Verify-on-stop: Hebrew disclosure if code edited but not executed; nudge to run WASI test when available
+  - `pilot_learning` table created on first action (tracks mode/action success/failure for hints)
+- **Budget**: Original $7 ceiling maintained (not new allocation)
+- **Rollback**: `before-6ce1720.py` → `releases/7a7a381b/pilot_chat.py` (previous build)
+
+**Verification**:
+```
+readlink ~/.agent-cloud-pilot-v11/hermes-go-profile/current-chat.py
+# Output: releases/6ce1720/pilot_chat.py
+
+curl http://127.0.0.1:8765/ready
+# Output: true
+
+gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | grep 8765
+# Output: private
+```
+
+**Deployment procedure**: Fetched remote branch, extracted pilot_chat.py from git, backed up database, verified no running jobs, created release symlink, started via pilot-start.sh with proper Codespace name and OPENCODE_GO_API_KEY guards. Existing jobs remain accessible. No model, auth, or M3 changes.
+
+**Known limitations**: `pilot_learning` table created lazily on first action (not pre-migrated); new features offline-validated only (live DeepSeek streaming/cancel testing pending); rollback ready if issues arise.
+
+---
+
 # Adaptive delivery and recovery · 2026-12-15
 
 Current source f16eab7dcaa00084653061e3b14fd63e600bbc72. Tests through 48fd181f6e28e8b6e332cae06844ba71e8fa53ce. Earlier release notes below are historical.
