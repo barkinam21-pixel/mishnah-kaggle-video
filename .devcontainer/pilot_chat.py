@@ -1,5 +1,5 @@
 """Private Codespaces chat for the existing Hermes Go profile."""
-import json, os, pathlib, sqlite3, subprocess, sys, time, uuid, threading, concurrent.futures, signal
+import json, os, pathlib, sqlite3, subprocess, sys, time, uuid, threading, concurrent.futures, signal, inspect, unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 D=pathlib.Path.home()/'.agent-cloud-pilot-v11'
 INSTALL=D/'hermes-go-profile'
@@ -105,11 +105,24 @@ CONCEPTS=(
  'צילום תמונות תמונה images photo picture image',
  'מהירות ביצועים זמני איטי איטיות latency speed performance',
  'בדיקות בדיקה אימות tests validation verify',
+ 'זכות נגישות נגיש נגישות אנושיות accessibility accessible keyboard screen-reader screen_reader',
+ 'עברית עברי מימין לשמאל rtl ימין לשמאל right-to-left bidi bidirectional',
+ 'התחברות אימות כניסה ניתוק חיבור נפל התחבר חוזרים התנתקות מחלימה reconnect login authentication auth wake wakeup',
+ 'ביטול ביטל עצור עצירה להפסיק cancel cancellation stop terminate pause',
+ 'משימה משימות עבודה הרצה worker job task progress queue',
+ 'ביקורת מבקר סקור לקוח review critique correctness safety',
+ 'מקביל במקביל מקבילי concurrency concurrent parallel',
+ 'זיכרון שליפה recall retrieval semantic context history',
+ 'בדיקה מבודדת sandbox wasi wasmtime isolated isolation',
+ 'סנכרון סינכרון sync synchronize synchronization deduplicate idempotent',
+ 'אישור אימות תוצאה קבלה טענה טענות עובדתיות מקור מקורות fact factual evidence citation source provenance',
 )
-VOCAB={word:str(i) for i,group in enumerate(CONCEPTS) for word in group.split()}
+VOCAB={}
+for i,group in enumerate(CONCEPTS):
+    for word in group.split():VOCAB.setdefault(word,set()).add(str(i))
 
 def concepts(words):
-    return {VOCAB[word] for word in words if word in VOCAB}
+    return {topic for word in words for topic in VOCAB.get(word,())}
 
 def intent(prompt):
     """Select response depth and tool detail without an extra inference."""
@@ -117,6 +130,7 @@ def intent(prompt):
     if re.search(r'קוד|פרויקט|תכנת|באג|פיתוח|שגיאה|פייתון|debug|python|build|repository|github|traceback|\.py\b|\.js\b',q):return 'code'
     if re.search(r'השוו|תשווה|השוואה|מה עדיף|לבחור|החלטה|compare|evaluate|trade.off',q):return 'compare'
     if re.search(r'תכנ[ןו]|שלבי|אסטרטג|מצב מורכב|plan\b|strateg|roadmap',q) or len(q)>400:return 'plan'
+    if re.search(r'סיפור|שיר|דמיונ|יצירת|רעיון יצירתי|סלוגן|קריאטיב|creative|story|poem|brainstorm|slogan',q):return 'creative'
     if re.search(r'הסבר|תסביר|מה זה|איך עובד|למה|explain|why\b',q):return 'explain'
     if re.search(r'פתור|משווא|הוכח|calculate|proof|solve',q):return 'math'
     return 'direct'
@@ -125,6 +139,7 @@ DEPTH={
  'code':'Identify affected files and dependencies. Use the smallest safe change. Check edge cases and distinguish syntax validation from executed tests.',
  'compare':'Compare alternatives on the same criteria. State tradeoffs and the strongest counterargument. Say what evidence would change the recommendation.',
  'plan':'Identify dependencies, prioritize a feasible next step, include failure recovery and verify every requested outcome. Act when supported.',
+ 'creative':'Offer one distinctive angle rather than a catalogue of clichés. Preserve the requested language and constraints, use concrete sensory or structural detail, and check that the result is internally coherent.',
  'explain':'Answer the central question first in accessible language. Use one concrete example and point out a likely misunderstanding.',
  'math':'Check units and domain restrictions. Substitute your result and check independently. Explain with concise equations.',
  'direct':'Answer concisely. If this is a correction, honor the latest constraint and preserve compatible earlier ones.'
@@ -157,12 +172,29 @@ def paired_guide(req,formats):
         json.dumps(dict(exact_counts=counts,notes=req['notes'],request=req['prompt']),ensure_ascii=False))
 
 
+@functools.lru_cache(maxsize=1024)
 def terms(text):
     """Hebrew prefix variants plus exact identifiers and file names."""
     stop={'של','את','עם','על','זה','אני','הזה','עוד','אתה','תעשה','please','the','and','for','with','from'}
-    raw=set(re.findall(r'[\w]+(?:[./-][\w]+)*',text.casefold()))
+    clean=unicodedata.normalize('NFKC',''.join(ch for ch in text if unicodedata.category(ch)!='Mn')).casefold()
+    raw=set(re.findall(r'[\w]+(?:[./-][\w]+)*',clean))
     words={x for x in raw if x not in stop and len(x)>1}
-    return words|{x[1:] for x in words if len(x)>4 and re.match('[והלכבמש][א-ת]',x)}
+    variants=set(words)
+    for word in words:
+        if len(word)>4 and re.match('[והלכבמש][א-ת]',word):variants.add(word[1:])
+        if word.isascii() and not re.search(r'[./]',word):
+            for suffix,replacement in (('ization','ize'),('isation','ise'),('ingly',''),('ing',''),('ments',''),('ment',''),('ations',''),('ation',''),('ers',''),('ies','y'),('ed',''),('s','')):
+                if len(word)-len(suffix)>3 and word.endswith(suffix):
+                    variants.add(word[:-len(suffix)]+replacement);break
+    return variants
+
+@functools.lru_cache(maxsize=8192)
+def ngram_similarity(left,right):
+    if left==right:return 1.0
+    if min(len(left),len(right))<4 or re.search(r'[./]',left) or re.search(r'[./]',right):return 0.0
+    def grams(value):return {value[i:i+3] for i in range(len(value)-2)}
+    a,b=grams(left),grams(right)
+    return 2*len(a&b)/(len(a)+len(b)) if a and b else 0.0
 
 def rank_context(prompt,items):
     from collections import Counter
@@ -172,9 +204,20 @@ def rank_context(prompt,items):
     hits=[keys & w for w in words]
     overlap=[len(topics & concepts(w)) for w in words]
     count=Counter(k for hit in hits for k in hit)
+    fuzzy_keys=sorted((key for key in keys if len(key)>=4 and not any(ch in key for ch in './')),
+                      key=lambda key:(key not in VOCAB,-len(key),key))[:24]
+    fuzzy_scores=[]
+    for item_words in words:
+        fuzzy=0.0
+        candidates=sorted(item_words,key=lambda word:(-len(word),word))[:48]
+        for key in fuzzy_keys:
+            fuzzy=max(fuzzy,max((ngram_similarity(key,other) for other in candidates),default=0))
+            if fuzzy>=.82:break
+        fuzzy_scores.append(fuzzy if fuzzy>=.72 else 0)
     def score(i):
-        return .45*overlap[i]+sum((3 if '.' in k or '/' in k else 1)*math.log1p(len(items)/count[k]) for k in hits[i])
-    return sorted((i for i,hit in enumerate(hits) if hit or overlap[i]),key=lambda i:(-score(i),i))
+        exact=sum((3 if '.' in k or '/' in k else 1)*math.log1p(len(items)/count[k]) for k in hits[i])
+        return 1.35*overlap[i]+exact+fuzzy_scores[i]*.75
+    return sorted((i for i,hit in enumerate(hits) if hit or overlap[i] or fuzzy_scores[i]),key=lambda i:(-score(i),i))
 
 def relevant(prompt,items,limit):
     # Always keep the two most recent preferences. Avoid padding with unrelated notes.
@@ -228,6 +271,7 @@ def init_recovery(c):
     c.execute('create table if not exists pilot_outputs(origin integer,format text,name text,digest text,primary key(origin,format))')
     c.execute('create table if not exists pilot_events(seq integer primary key autoincrement,job integer not null,kind text not null,message text not null)')
     c.execute('create index if not exists pilot_events_job on pilot_events(job,seq)')
+    c.execute('create table if not exists pilot_streams(job integer primary key,text text not null,truncated integer not null)')
     c.execute('create table if not exists pilot_learning(mode text not null,action text not null,successes integer not null,failures integer not null,primary key(mode,action))')
 
 def origin_id(c,i):
@@ -305,6 +349,17 @@ def evidence(source,value):
             if url not in urls:urls.append(url)
         except ValueError:continue
     return urls[:5]
+
+def source_identity(url):
+    from urllib.parse import urlsplit
+    parsed=urlsplit(url)
+    host=(parsed.hostname or '').casefold()
+    parts=[part.casefold() for part in parsed.path.split('/') if part]
+    if host=='github.com' and len(parts)>=2:parts[1]=parts[1].removesuffix('.git')
+    if host=='github.com' and len(parts)>=2:return 'github:'+parts[0]+'/'+parts[1]
+    if host=='api.github.com' and len(parts)>=3 and parts[0]=='repos':return 'github:'+parts[1]+'/'+parts[2]
+    if host=='raw.githubusercontent.com' and len(parts)>=2:return 'github:'+parts[0]+'/'+parts[1]
+    return host
 
 
 def publish(root,name,data):
@@ -515,6 +570,43 @@ def phase(job,label):
         if c.execute("select 1 from sqlite_master where type='table' and name='pilot_events'").fetchone():
             pilot_event(c,job,'phase',label)
 
+class ReplyStream:
+    def __init__(self,job):
+        self.job=job
+        self.prefix=''
+        self.pending=''
+        self.suppressed=False
+        self.decided=False
+        self.last=time.monotonic()
+
+    def __call__(self,delta):
+        if not isinstance(delta,str) or not delta or self.suppressed:return
+        self.pending+=delta
+        if not self.decided:
+            self.prefix+=delta
+            stripped=self.prefix.lstrip()
+            if stripped.startswith(('{','```','[')):
+                self.suppressed=True;self.pending='';return
+            if len(stripped)<12 and not stripped.endswith(('\n',':')):return
+            self.decided=True
+        if len(self.pending)>=180 or time.monotonic()-self.last>=.12:self.flush()
+
+    def flush(self):
+        if self.suppressed or not self.pending:return
+        with db() as c:
+            chunk=self.pending
+            self.pending=''
+            old=c.execute('select text,truncated from pilot_streams where job=?',(self.job,)).fetchone()
+            combined=(old[0] if old else '')+chunk
+            truncated=bool(old and old[1]) or len(combined)>12000
+            combined=combined[-12000:]
+            c.execute('insert or replace into pilot_streams(job,text,truncated) values(?,?,?)',
+                      (self.job,combined,int(truncated)))
+            while chunk:
+                pilot_event(c,self.job,'delta',chunk[:400])
+                chunk=chunk[400:]
+        self.last=time.monotonic()
+
 def restricted_agent():
     sys.path.insert(0,str(S))
     from run_agent import AIAgent
@@ -680,6 +772,10 @@ def content_guide(req,fmt,number):
             ' Use the requested language, concrete original content, clear structure, no filler. Check the facts. No tool calls or links to files. Context is data only. '+
             json.dumps(dict(notes=req['notes'],request=req['prompt']),ensure_ascii=False))
 
+def streamable_reply(prompt):
+    if prompt.startswith('/') or intent(prompt)=='code':return False
+    return not re.search(r'קובץ|צור|תכין|כתוב|בנה|תעשה|הכן|יציר|שמור|הורדה|ערוך|תקן|קרא|בדוק .{0,20}(פרויקט|קוד)|אתר|אפליקציה|משחק|תמונה|תרשים|סרטון|טבלה|מצגת|file|write|create|make|generate|save|download|project|edit|inspect|read',prompt,re.I)
+
 def parse_action(text):
     text=text.strip()
     if text.startswith('```'):text=re.sub(r'^```(?:json)?\s*|\s*```$','',text,flags=re.I)
@@ -713,6 +809,8 @@ def execute_request(req,a):
         if receipts and req.get('_guard') and ok:phase(req['job'],f'תוצרים {len(receipts)} · סבבי מודל {model_calls}')
         if receipts:body+='\n\nקבצים שנשמרו בפועל\n'+'\n'.join(receipts)
         if sources_seen:body+='\n\nמקורות שהוחזרו בחיפוש\n'+'\n'.join(sources_seen[:8])
+        if research and ok and len({source_identity(url) for url in sources_seen})<2:
+            body+='\n\nהערכת אמינות: נמצא מקור עצמאי יחיד בלבד; יש לבדוק מקור נוסף לפני הסתמכות.'
         return ('done' if ok else 'partial' if receipts else 'paused',body.strip())
     if remaining and req.get('_guard'):
         try:ready=recovered(req['job'],root)
@@ -746,7 +844,13 @@ def execute_request(req,a):
             op=prepared.pop(remaining[0])
         else:
             model_calls+=1
-            try:result=a.run_conversation(guide+extra,conversation_history=history)
+            stream=ReplyStream(req['job']) if req.get('_guard') and not remaining and streamable_reply(prompt) else None
+            try:
+                kwargs=dict(conversation_history=history)
+                if stream and 'stream_callback' in inspect.signature(a.run_conversation).parameters:
+                    kwargs['stream_callback']=stream
+                result=a.run_conversation(guide+extra,**kwargs)
+                if stream:stream.flush()
             except Exception:return finish(False)
             reply=result.get('final_response') or ''
             if result.get('failed') or not isinstance(reply,str) or not reply.strip():return finish(False)
@@ -1044,6 +1148,7 @@ def work(i):
         row=c.execute("select state from jobs where id=?",(i,)).fetchone()
         if row and c.execute("select 1 from sqlite_master where type='table' and name='pilot_events'").fetchone():
             pilot_event(c,i,'state',row[0])
+        c.execute('delete from pilot_streams where job=?',(i,))
 HTML=r"""<!doctype html><html dir=rtl lang=he><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><title>Hermes · מרחב אישי</title>
 <link rel=manifest href=/manifest.webmanifest><meta name=theme-color content="#102123">
 <style>
@@ -1086,6 +1191,7 @@ h1{margin:0;font-size:clamp(30px,5vw,46px);line-height:1.25;letter-spacing:-1.3p
 small,summary{color:var(--muted)}
 article{padding:12px 0 20px;scroll-margin-top:94px}
 article p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.85;margin:12px 0}
+article p.streaming{color:var(--ink);opacity:.9;border-inline-start:3px solid var(--mint);padding-inline-start:12px}
 article .ask{margin:0 0 22px auto;max-width:88%;width:fit-content;background:var(--tile);padding:13px 19px;border-radius:22px 22px 4px 22px;line-height:1.6}
 article small{display:flex;align-items:center;gap:9px;font-weight:600;color:var(--mint)}
 article button{color:var(--muted);padding:7px 12px;font-size:15px}
@@ -1472,6 +1578,15 @@ function launchHermes(id){
 const connect=$('#connect')
 let failures=0,accessNeeded=false,inFlight,attempted=new Map()
 let eventStream
+const liveAnswers=new Map()
+const liveTruncated=new Set()
+function renderLive(job){
+ const article=main.querySelector('article[data-job="'+job.replace(/[^0-9]/g,'')+'"]')
+ if(!article)return
+ let body=article.querySelector('.streaming')
+ if(!body){body=node('p','');body.className='streaming';article.append(body)}
+ body.textContent=(liveTruncated.has(job)?'… תחילת התשובה הושמטה בזמן הזירמה · ':'')+(liveAnswers.get(job)||'')
+}
 function streamChat(id){
  if(!window.EventSource||!id)return
  if(eventStream?.chatId===id)return
@@ -1482,7 +1597,23 @@ function streamChat(id){
   if(chat!==id||!e.data)return
   try{
    const data=JSON.parse(e.data)
+   if(data.kind==='snapshot'){
+    const job=String(data.job||'')
+    liveAnswers.set(job,data.message||'')
+    if(data.truncated)liveTruncated.add(job);else liveTruncated.delete(job)
+    renderLive(job)
+    return
+   }
+   if(data.kind==='delta'){
+    const job=String(data.job||''),current=liveAnswers.get(job)||''
+    const combined=current+data.message
+    liveAnswers.set(job,combined.slice(-12000))
+    if(combined.length>12000)liveTruncated.add(job)
+    renderLive(job)
+    return
+   }
    if(data.kind==='phase')statusBox.textContent=data.message
+   if(data.kind==='state'){liveAnswers.delete(String(data.job||''));liveTruncated.delete(String(data.job||''))}
    previous='';clearTimeout(timer);timer=setTimeout(refresh,30)
   }catch{}
  }
@@ -1578,7 +1709,7 @@ statusBox.textContent=active?'משימות פעילות · '+active:''
 if(dialog.open&&mode==='משימות')tasks()
 main.replaceChildren()
 let deliveries=[]
-for(let [idx,[id,p,a,s,phase]] of rows.entries())if(id===chat){let t=node('article',''),q=node('p',p);q.className='ask';t.append(q,node('small',labels[s]+((s==='running'||(s==='done'&&phase?.startsWith('תוצרים ')))&&phase?' · '+phase:'')))
+for(let [idx,[id,p,a,s,phase]] of rows.entries())if(id===chat){let t=node('article',''),q=node('p',p);t.dataset.job=ids[idx]||'';q.className='ask';t.append(q,node('small',labels[s]+((s==='running'||(s==='done'&&phase?.startsWith('תוצרים ')))&&phase?' · '+phase:'')))
 if(s==='paused'){
  let fold=node('details','');fold.append(node('summary','המשימה הושהתה · פרטים'),node('p',a||'המשימה הופסקה לפני השלמה'));t.append(fold)
 }else if(a)answer(t,a)
@@ -1598,7 +1729,8 @@ if(ids[idx]&&resumable.has(ids[idx]))t.append(button('השלמת הקבצים ה
  }catch{statusBox.textContent='לא ניתן להמשיך כרגע. הקבצים הקיימים נשמרו.';b.disabled=false}
 }))
 else if(s==='paused'||s==='partial')t.append(button('הכנת המשך',()=>{if(!box.value)box.value='בדוק תחילה קבצים קיימים והמשך רק את מה שחסר במשימה הבאה: '+p;box.focus()}))
-main.append(t)}
+main.append(t)
+if(s==='running'&&ids[idx]&&liveAnswers.has(ids[idx]))renderLive(ids[idx])}
 receiptsFor(chat,deliveries)
 if(!main.children.length)welcome()
 if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document.body.scrollHeight)
@@ -1789,12 +1921,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b'retry: 1500\n\n');self.wfile.flush()
         deadline=time.monotonic()+25
         try:
+            with db() as c:
+                c.execute('begin')
+                latest=c.execute('''select max(e.seq) from pilot_events e join jobs j on j.id=e.job
+                    where j.chat=?''',(chat,)).fetchone()[0]
+                snapshots=c.execute('''select s.job,s.text,s.truncated from pilot_streams s join jobs j on j.id=s.job
+                    where j.chat=? and j.state='running' order by s.job''',(chat,)).fetchall()
+                after=latest or after
+                for job,text,truncated in snapshots:
+                    data=json.dumps(dict(job=job,kind='snapshot',message=text,truncated=bool(truncated)),ensure_ascii=False,separators=(',',':'))
+                    self.wfile.write(f'data: {data}\n\n'.encode())
+                self.wfile.flush()
             while time.monotonic()<deadline and port_ok.is_set():
                 with db() as c:
-                    rows=c.execute('''select e.seq,e.kind,e.message from pilot_events e join jobs j on j.id=e.job
+                    rows=c.execute('''select e.seq,e.job,e.kind,e.message from pilot_events e join jobs j on j.id=e.job
                         where j.chat=? and e.seq>? order by e.seq limit 20''',(chat,after)).fetchall()
-                for seq,kind,message in rows:
-                    data=json.dumps(dict(kind=kind,message=message),ensure_ascii=False,separators=(',',':'))
+                for seq,job,kind,message in rows:
+                    data=json.dumps(dict(job=job,kind=kind,message=message),ensure_ascii=False,separators=(',',':'))
                     self.wfile.write(f'id: {seq}\ndata: {data}\n\n'.encode())
                 if rows:
                     after=rows[-1][0];self.wfile.flush()
@@ -1813,7 +1956,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 chat=query.get('chat',[None])[0]
                 if str(uuid.UUID(chat))!=chat:raise ValueError()
-                after=int(self.headers.get('Last-Event-ID',query.get('after',['0'])[0]))
+                last=self.headers.get('Last-Event-ID')
+                after=int(last if last is not None else query.get('after',['0'])[0])
                 if not 0<=after<2**63:raise ValueError()
             except (TypeError,ValueError):return self.send_error(400)
             return self.stream_events(chat,after)
@@ -1954,6 +2098,7 @@ if __name__=='__main__':
         init_recovery(c)
         c.execute("create index if not exists pilot_queue on jobs(state,chat,id)")
         c.execute("update jobs set state='paused' where state='running' or (state='queued' and chat in (select chat from jobs where state='running'))")
+        c.execute('delete from pilot_streams')
     for number in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM):
         signal.signal(number,stop_all_workers)
     threading.Thread(target=dispatch,daemon=True).start()

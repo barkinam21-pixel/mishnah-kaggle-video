@@ -49,9 +49,59 @@ class Streaming(unittest.TestCase):
                 if line.startswith(b'data: '):
                     payload.append(json.loads(line[6:]))
                     break
-            self.assertEqual(payload[-1],{'kind':'phase','message':'בדיקת שידור'})
+            self.assertEqual(payload[-1],{'job':1,'kind':'phase','message':'בדיקת שידור'})
         finally:
             conn.close();server.shutdown();server.server_close()
+
+    def test_reply_stream_keeps_json_actions_private(self):
+        stream=p.ReplyStream(1)
+        stream('{"action":')
+        stream('\"write\"}')
+        stream.flush()
+        with p.db() as c:
+            self.assertEqual(c.execute("select count(*) from pilot_events where kind='delta'").fetchone()[0],0)
+        stream=p.ReplyStream(1)
+        stream('תשובה קצרה ')
+        stream('בעברית.')
+        stream.flush()
+        with p.db() as c:
+            self.assertEqual(c.execute('select message from pilot_events where kind=? order by seq desc limit 1',('delta',)).fetchone()[0],'תשובה קצרה בעברית.')
+
+    def test_long_reply_snapshot_replays_bounded_tail(self):
+        stream=p.ReplyStream(1)
+        stream('א'*13000);stream.flush()
+        with p.db() as c:
+            text,truncated=c.execute('select text,truncated from pilot_streams where job=1').fetchone()
+        self.assertEqual((len(text),truncated),(12000,1))
+        server=p.ThreadingHTTPServer(('127.0.0.1',0),p.Handler)
+        p.host='127.0.0.1:'+str(server.server_port)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        conn=http.client.HTTPConnection(*server.server_address,timeout=3)
+        try:
+            conn.request('GET','/events?chat='+self.chat,headers={'Last-Event-ID':'1'})
+            response=conn.getresponse()
+            data=None
+            for _ in range(4):
+                line=response.readline()
+                if line.startswith(b'data: '):
+                    data=json.loads(line[6:]);break
+            self.assertEqual(data['kind'],'snapshot')
+            self.assertTrue(data['truncated'])
+            self.assertEqual(len(data['message']),12000)
+        finally:
+            conn.close();server.shutdown();server.server_close()
+
+    def test_supported_adapter_receives_stream_callback(self):
+        class Adapter:
+            def run_conversation(self,guide,conversation_history,stream_callback):
+                stream_callback('תשובה זורמת בזמן אמת')
+                return {'final_response':'תשובה זורמת בזמן אמת'}
+        request={'job':1,'prompt':'שלום','history':[],'notes':[],'_guard':True}
+        with patch.object(p,'phase'):
+            state,reply=p.execute_request(request,Adapter())
+        self.assertEqual((state,reply),('done','תשובה זורמת בזמן אמת'))
+        with p.db() as c:
+            self.assertEqual(c.execute("select message from pilot_events where kind='delta' order by seq desc limit 1").fetchone()[0],reply)
 
     def test_pause_terminates_worker_group(self):
         worker=self.root/'worker.py'

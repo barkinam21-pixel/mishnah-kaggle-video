@@ -72,6 +72,13 @@ class Quality(unittest.TestCase):
             self.assertEqual(state,'done')
             self.assertNotIn('example.org',result)
             self.assertIn('https://doi.org/10.1000/test',result)
+            self.assertIn('מקור עצמאי יחיד',result)
+
+    def test_github_url_variants_are_one_source(self):
+        self.assertEqual(app.source_identity('https://github.com/owner/repo/blob/main/a.txt'),'github:owner/repo')
+        self.assertEqual(app.source_identity('https://github.com/owner/repo.git'),'github:owner/repo')
+        self.assertEqual(app.source_identity('https://raw.githubusercontent.com/owner/repo/main/a.txt'),'github:owner/repo')
+        self.assertNotEqual(app.source_identity('https://github.com/other/repo'),'github:owner/repo')
 
     def test_refuses_unconfirmed_success(self):
         state,_=self.simulate('צור מצגת PowerPoint',['יצרתי את המצגת','הקובץ מוכן'])

@@ -5,7 +5,7 @@ import pilot_chat as p
 
 class Adaptive(unittest.TestCase):
     def test_intent(self):
-        for q,mode in [('מה עדיף מבין שתי האפשרויות','compare'),('תקן את הבאג בקוד','code'),('תכנן מסלול למידה','plan'),('למה השמיים כחולים','explain'),('פתור משוואה','math'),('שלום','direct')]:
+        for q,mode in [('מה עדיף מבין שתי האפשרויות','compare'),('תקן את הבאג בקוד','code'),('תכנן מסלול למידה','plan'),('כתוב רעיון יצירתי לסיפור','creative'),('למה השמיים כחולים','explain'),('פתור משוואה','math'),('שלום','direct')]:
             self.assertEqual(p.intent(q),mode,q)
     def test_bilingual(self):
         self.assertEqual(p.rank_context('מצגת',['Excel table','PowerPoint slides']),[1])
