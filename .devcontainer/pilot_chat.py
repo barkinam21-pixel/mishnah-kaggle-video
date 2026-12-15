@@ -124,16 +124,45 @@ for i,group in enumerate(CONCEPTS):
 def concepts(words):
     return {topic for word in words for topic in VOCAB.get(word,())}
 
+def _signals(*rows):
+    return [(re.compile(pattern,re.I),weight) for pattern,weight in rows]
+
+H='(?<![א-ת])[והבלכמש]?'
+# Ordered by tie-break priority. Weighted evidence replaces first-match routing so a stray word cannot override the actual task.
+INTENT_SIGNALS=(
+ ('code',_signals(
+  (r'traceback|stack ?trace|exception|segfault|\berror\b|ERESOLVE|\b(?:npm|pip|git|docker|bash|sql|regex|api|json|css|html|ssh)\b',3),
+  (r'\bcommit|refactor|debug|deploy|compile|script|function|library|dependency|repository|github|\bbuild\b|python|javascript|typescript|\.(?:py|js|ts|md|json|html|sh)\b|readme',3),
+  (H+r'(?:קוד|באג|סקריפט|פונקצי|פייתון|שגיאה|קומפיל|פריסה|פרוס|חבילה|ספרי(?:י)?ה|קורס|נכשל)',3),
+  (H+r'(?:פיתוח|תכנות|תכנת(?!ים))|\bקוד\b',3),(H+r'פרויקט',2))),
+ ('compare',_signals(
+  (r'השוו|תשווה|השוואה|מה עדיף|compare|\bvs\.?\b|versus|tradeoffs?|trade.off|pros and cons|\bweigh\b|יתרונות|חסרונות|which (?:is|one is) better|should i (?:pick|choose|use|go)',3),
+  (r'(?:איזה|איזו|מי).{0,40}(?:כדאי|עדיף)|להחליט|החלטה|'+H+r'לבחור|בחירה',3),
+  (r'בין .{2,40} (?:ל|או )',2),
+  (r'evaluate|\bor\b.{3,40}\?',1))),
+ ('plan',_signals(
+  (r'תוכנית (?:עבודה|אימונ|לימוד)|'+H+r'(?:תכנן|תכנון)|תכנ[ןו]|שלבי|שלבים|סדר (?:ה)?פעולות|סדר לי|תלויות|תלות|אסטרטג|לוח זמנים|\bplan\b|roadmap|strateg|\bsteps\b|dependenc|schedule|timeline',3),
+  (r'תוכנית|מצב מורכב',2))),
+ ('creative',_signals(
+  (r'בדיחה|\bjoke|סיפור|שיר\b|הייקו|haiku|poem|story|slogan|סלוגן|קריאטיב|creative|brainstorm|invent|דמיונ|backstory|tagline|limerick|compose|חידה|riddle|תמציא',3),
+  (H+r'רעיון|רעיונות|יצירת|מקורי',2.5))),
+ ('explain',_signals(
+  (r'מה ההבדל|difference between',3),
+  (r'הסבר|תסביר(?! שוב)|explain|\bwhy\b|(?<![א-ת])(?:למה|מדוע)|מה (?:זה|המשמעות)|(?:^|\s)מה(?:ו|י) |איך עובד|how does|what (?:is|does|are)|tell me what|meaning of|what causes|מה גורם',2),)),
+ ('math',_signals(
+  (r'פתור|משווא|הוכח|הוכחה|חשב|calculate|compute|proof|prove|show that|solve|derivative|integral|נגזרת|אינטגרל|הסתברות|probability',3),
+  (r'\d\s*(?:%|[+*/^×÷=]|כפול|חלקי)\s*[\d\-]|כמה (?:זה|הם|הן) \d|\bx\^?\d',3))),
+)
+
 def intent(prompt):
     """Select response depth and tool detail without an extra inference."""
-    q=prompt.casefold()
-    if re.search(r'קוד|פרויקט|תכנת|באג|פיתוח|שגיאה|פייתון|debug|python|build|repository|github|traceback|\.py\b|\.js\b',q):return 'code'
-    if re.search(r'השוו|תשווה|השוואה|מה עדיף|לבחור|החלטה|compare|evaluate|trade.off',q):return 'compare'
-    if re.search(r'תכנ[ןו]|שלבי|אסטרטג|מצב מורכב|plan\b|strateg|roadmap',q) or len(q)>400:return 'plan'
-    if re.search(r'סיפור|שיר|דמיונ|יצירת|רעיון יצירתי|סלוגן|קריאטיב|creative|story|poem|brainstorm|slogan',q):return 'creative'
-    if re.search(r'הסבר|תסביר|מה זה|איך עובד|למה|explain|why\b',q):return 'explain'
-    if re.search(r'פתור|משווא|הוכח|calculate|proof|solve',q):return 'math'
-    return 'direct'
+    q=re.sub(r'(?:אל|בלי|don.t|do not|no) (?:ת)?(?:הסבר|explain\w*|explanation)\w*','',prompt.casefold())
+    best,score=('direct',0)
+    for mode,signals in INTENT_SIGNALS:
+        value=max([w for pattern,w in signals if pattern.search(q)],default=0)+0.25*sum(1 for pattern,w in signals if pattern.search(q))
+        if mode=='plan' and len(q)>400:value=max(value,3)
+        if value>score and value>=2:best,score=mode,value
+    return best
 
 DEPTH={
  'code':'Identify affected files and dependencies. Use the smallest safe change. Check edge cases and distinguish syntax validation from executed tests.',

@@ -41,6 +41,23 @@ Current source f16eab7dcaa00084653061e3b14fd63e600bbc72. Tests through 48fd181f6
 - Official Hermes browser documentation remained unreachable from this environment, but the exact pinned public source was sufficient to verify the callback. No live provider stream, first-token latency, real adapter cancellation, model quality or device rendering was tested. Keep the installed synchronous action fallback until a synthetic live direct-answer check confirms visible deltas and stop behavior.
 - Exact next development gate: Work may select this commit only after the existing `$0` budget/private-port/queue-backup procedure. Then run one synthetic Hebrew direct answer and one file/request action: verify the first visible delta, no raw JSON leakage, page reload snapshot, pause under 1 second, final SQLite reply equality and rollback. Do not repeat the 0/7→7/7 retrieval suite or the fixed streaming fixture. Next coding work can focus on bounded cross-session semantic aliases and semantic self-checks from independent tool evidence, not provider guesses. Keep M3 and the active release untouched.
 
+## Copilot continuation IV · budgeted routing upgrade (from `654fee1`)
+
+Budget: ceiling $7, deliberately a small slice. No quota meter is reachable, so consumption is **not verified**; conservative estimate is well under $2 (no web research, one local session, no subagent reviews, no model calls).
+
+Change: `intent()` was a first-match regex, so one stray word overrode the real task (`תכנת` inside "מתכנתים" routed a joke to code; `למה` beat math; `מהו`, `כמה זה`, `נגזרת`, "weigh", "what is" fell through to `direct`). It is now weighted evidence (`INTENT_SIGNALS`) with a negation filter (`אל תסביר`) and the old priority as tie-break. Still no extra inference; worst case on 50k-char hostile input ≈ 80 ms, typical <1 ms. Depth guidance, learning hints and `streamable_reply` consume the better label unchanged.
+
+Evidence (routing accuracy only — not a model-quality benchmark):
+- Set A (40 mixed Hebrew/English) 25/40 → 40/40; set B (30) 12/30 → 30/30. Both were inspected while fixing, so they are tuned.
+- Set C (36) was written blind before the new router: old regex 20/36 (56%), first scored router 29/36 (81%). Patterns were then generalized to the 7 misses, so C is now a regression set. The honest generalization estimate is ~81% on unseen phrasing.
+- Gold labels were my own judgement; some are debatable (e.g. code-vs-compare ties). Streaming-gate labels were not tuned.
+
+Tests: `test_pilot_routing` (3) new; streaming 8, semantics 3, intelligence 3 pass. With temporary Office deps adaptive 6, recovery, delivery and `pilot_quality.py` (7) pass; deps removed afterwards.
+
+Not verified: live model quality or latency, real adapter streaming/cancel, browser suite, WASI archives, live deployment, real quota use. Evaluated but not done: any extra model calls (planner/critic) — no evidence they help DeepSeek here.
+
+Continuation: (1) Work/ChatGPT run the live gate listed above (private port, $0 budget, Hebrew direct answer streams, file action pause <1 s, rollback). (2) Next model: review real misrouted prompts (local `pilot_learning` outcomes) before extending routing; try a held-out *answer-quality* eval with the live model (needs quota decision); consider letting `streamable_reply` stream `creative`/`explain` requests that contain "כתוב" but no file noun.
+
 ## Operational status
 
 - Live current-chat.py points to releases/f16eab7d/pilot_chat.py (blob 7203eacd91e0a590a4e3d9fbc93eb54b633e3705). Private 8765 verified and SQLite backed up before switching. Rollback links before-f16eab7d.py, before-9d0a26c2.py and before-7898692a.py retain successive previous releases. Keep the releases including optional dependency targets. Use the idle-only switch procedure below. Do not restore an old DB over newer history.
