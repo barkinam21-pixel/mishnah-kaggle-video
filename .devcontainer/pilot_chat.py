@@ -13,7 +13,7 @@ model='deepseek-v4.1-flash'
 def db():
     return sqlite3.connect(DB,timeout=15)
 def private():
-    rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],timeout=12))
+    rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],timeout=12,stderr=subprocess.DEVNULL))
     if [r['visibility'] for r in rows if r['sourcePort']==8765]!=['private']: raise RuntimeError('Private port required')
 def sources():
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -223,6 +223,7 @@ import hashlib, contextvars
 checkpoint=contextvars.ContextVar('pilot_output',default=None)
 
 def init_recovery(c):
+    c.execute('create table if not exists pilot_requests(request text primary key,job integer unique not null)')
     c.execute('create table if not exists pilot_resume(parent integer primary key,child integer unique,origin integer not null)')
     c.execute('create table if not exists pilot_outputs(origin integer,format text,name text,digest text,primary key(origin,format))')
 
@@ -861,7 +862,10 @@ def work(i):
         else:hist=remember_context(query,hist)
         c.execute("update jobs set state='running' where id=?",(i,))
     try:
-        private()
+        if not verify_port():
+            # Still before any model or tool call. Keep this request in its original order.
+            with db() as c:c.execute("update jobs set state='queued' where id=? and state='running'",(i,))
+            return
         phase(i,'תכנון')
         history=compact_dialogue(hist,3800 if intent(prompt)=='direct' and prompt==query and len(prompt)<100 else 7600)
         env={k:os.environ[k] for k in ('PATH','HOME','OPENCODE_GO_API_KEY')}
@@ -1415,6 +1419,22 @@ WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta nam
 WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n e.respondWith(fetch(e.request).then(r=>[404,408].includes(r.status)||r.status>=500?wake():r).catch(wake))\n})".replace("WAKE",json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
+port_ok=threading.Event()
+port_lock=threading.Lock()
+
+def verify_port():
+    with port_lock:
+        try:private()
+        except Exception:
+            if port_ok.is_set():print('Port unverified. Access suspended.',flush=True)
+            port_ok.clear()
+            return False
+        if not port_ok.is_set():
+            port_ok.set()
+            wake_queue.set()
+            print('Private port verified.',flush=True)
+        return True
+
 
 class JobFeed:
     """A dedicated read connection notices commits by all workers via data_version."""
@@ -1456,6 +1476,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Host') not in (host,'127.0.0.1:8765','localhost:8765'):return False
         return self.headers.get('Sec-Fetch-Site','none') in ('same-origin','none')
     def send(self,data,mime='application/json',etag=None,zipped=False,ids=None):
+        if self.blocked():return
         self.send_response(304 if data is None else 200)
         if ids:
             self.send_header('X-Pilot-Ids',ids)
@@ -1483,7 +1504,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_header('Content-Length',str(len(data)))
         self.end_headers();self.wfile.write(data)
+    def blocked(self):
+        if port_ok.is_set():return False
+        self.send_response(503)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Length','0')
+        self.send_header('Retry-After','4')
+        self.end_headers()
+        return True
     def do_GET(self):
+        if self.blocked():return
         if self.path not in ('/','/home') and not self.check():return self.send_error(403)
         if self.path in ('/','/home'):
             zipped=self.accepts_gzip()
@@ -1523,6 +1553,7 @@ class Handler(BaseHTTPRequestHandler):
     def accepts_gzip(self):
         return 'gzip' in [x.strip() for x in self.headers.get('Accept-Encoding','').split(',')]
     def do_POST(self):
+        if self.blocked():return
         if not self.check() or self.path!='/jobs' or not secrets.compare_digest(self.headers.get('X-Pilot-CSRF',''),csrf) or self.headers.get('Sec-Fetch-Site')!='same-origin' or self.headers.get('Content-Type')!='application/json':return self.send_error(403)
         try:
             n=int(self.headers['Content-Length'])
@@ -1546,19 +1577,32 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<number<2**63 or str(uuid.UUID(payload['chat']))!=payload['chat']:raise ValueError()
                 with db() as c:changed=pause_job(c,payload['chat'],number)
                 return self.send(json.dumps(dict(paused=bool(changed))).encode())
-            chat,p=payload
+            request=None
+            if isinstance(payload,dict) and set(payload)=={'chat','prompt','request'}:
+                request=payload['request']
+                if str(uuid.UUID(request))!=request:raise ValueError()
+                chat,p=payload['chat'],payload['prompt']
+            elif isinstance(payload,list):chat,p=payload
+            else:raise ValueError()
             if str(uuid.UUID(chat))!=chat or not isinstance(p,str) or not 0<len(p.strip())<=12000:raise ValueError()
         except Exception:return self.send_error(400)
-        with db() as c:job=c.execute("insert into jobs(chat,prompt,state) values(?,?,'queued')",(chat,p)).lastrowid
+        if self.blocked():return
+        with db() as c:
+            c.execute('begin immediate')
+            old=request and c.execute('select j.id,j.chat,j.prompt from pilot_requests r join jobs j on j.id=r.job where request=?',(request,)).fetchone()
+            if old:
+                if old[1:]!=(chat,p):return self.send_error(409)
+                job=old[0]
+            else:
+                job=c.execute("insert into jobs(chat,prompt,state) values(?,?,'queued')",(chat,p)).lastrowid
+                if request:c.execute('insert into pilot_requests values(?,?)',(request,job))
         wake_queue.set()
         self.send(json.dumps(dict(id=str(job))).encode())
 def guard():
+    delay=2
     while True:
-        time.sleep(45)
-        try:private()
-        except Exception:
-            server.shutdown()
-            return
+        time.sleep(45 if port_ok.is_set() else delay)
+        delay=2 if verify_port() else min(30,delay*2)
 def dispatch():
     pool=concurrent.futures.ThreadPoolExecutor(2)
     busy={}
@@ -1570,7 +1614,7 @@ def dispatch():
             del busy[key]
         with db() as c:rows=c.execute("select chat,min(id) from jobs where state='queued' group by chat order by min(id)").fetchall()
         for k,i in rows:
-            if len(busy)<2 and k not in busy:
+            if port_ok.is_set() and len(busy)<2 and k not in busy:
                 future=pool.submit(work,i)
                 busy[k]=(i,future)
                 future.add_done_callback(lambda _:wake_queue.set())
@@ -1589,14 +1633,11 @@ if __name__=='__main__':
         sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
     if sys.argv[1:]==['critique']:critique();sys.exit()
     if sys.argv[1:]==['worker']:agent();sys.exit()
-    for delay in (0,2,4,8,16,25,30):
+    # Wait before binding or changing tasks, even if port registration is slow.
+    delay=2
+    while not verify_port():
         time.sleep(delay)
-        try:
-            private()
-            break
-        except (RuntimeError,subprocess.SubprocessError,ValueError,OSError):
-            continue
-    else:raise RuntimeError('Private port unavailable')
+        delay=min(30,delay*2)
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
     py=next(INSTALL.glob('installs/*/environments/*/venv/bin/python'))
