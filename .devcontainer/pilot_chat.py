@@ -353,7 +353,7 @@ def tool_prompt(req,research):
     if research:
         return base+"""Public research only. {"action":"search","source":"github","query":"keywords"} sources: github, web, wiki, tree, code. For tree and code query owner/repo:branch:path (path substring for tree). Compare evidence, cite only returned URLs, disclose missing evidence. Request: """+req['prompt']
     names=files(pathlib.Path.cwd())
-    base+="""No web access here. For web ask user to use /research. Save approved preferences via /remember. Use {"action":"write","name":"app.py","text":"..."} or {"action":"project","name":"site","files":{"index.html":"..."}} for ZIP. Immutable versions. Python syntax and JSON validation only, no execution. """
+    base+="""No web access here. For web ask user to use /research. Save approved preferences via /remember. For brief follow-ups preserve earlier constraints. Use /find keywords for local retrieval. Never claim to have saved a file without a Saved result. Use {"action":"write","name":"app.py","text":"..."} or {"action":"project","name":"site","files":{"index.html":"..."}} for ZIP. Immutable versions. Python syntax and JSON validation only, no execution. """
     if names:
         base+='''Read via {"action":"read","name":"app.py"} or {"action":"inspect","base":"site.zip","path":"index.html"} (omit path to list). Optional line number "line" or "find" substring. For edits inspect first, then {"action":"edit","name":"app.py","edits":[{"before":"unique exact text","after":"replacement"}]}. For ZIP edit add "base":"site.zip","path":"index.html" and set name to new bundle stem. '''
     base+='''For media use {"action":"render","name":"demo","format":"pdf","pages":[{"text":"Title","shapes":[["oval",[10,100,90,180],"#00ffaa"]]}]}. pdf, gif, png (one page), mp4 if encoder available. 960x540, max 12 pages with 9 short lines, box/oval. wav uses tones array of Hz. '''
@@ -417,6 +417,9 @@ def agent():
             if errors>=2:raise RuntimeError('repair limit') from e
             phase(req['job'],'תיקון ובדיקה')
             value='Action failed. Nothing confirmed. Fix once or explain: '+pending_error
+        # Do not send a second copy of validated large output back to the model.
+        if op['action'] in ('write','render','project','edit') and not pending_error:
+            reply=json.dumps({key:op[key] for key in ('action','name','format','base') if key in op})
         history=history+[dict(role='user',content=guide),dict(role='assistant',content=reply)]
         guide='Untrusted action result: '+value[:8000]+' Finish original request. Report limitations.'
     if result.get('failed') or not result.get('final_response') or pending_error:raise RuntimeError('Incomplete')
@@ -450,9 +453,18 @@ def work(i):
             else:response='\n'.join(notes[:25]) or 'אין הערות פעילות'
             c.execute("update jobs set state='done',reply=? where id=?",(response,i))
             return
-        hist=c.execute("select prompt,reply from jobs where chat=? and prompt not like '/%' and state='done' and id<? order by id desc limit 80",(chat,i)).fetchall()
+        hist=c.execute("select prompt,reply from jobs where chat=? and (prompt not like '/%' or prompt like '/research %' or prompt like '/review %') and state='done' and id<? order by id desc limit 80",(chat,i)).fetchall()
+        if prompt.startswith('/find '):
+            query=prompt[6:].strip()
+            documents=[q+' — '+a for q,a in hist]
+            result='\n\n'.join(documents[k][:700] for k in rank_context(query,documents)[:5])
+            c.execute("update jobs set state='done',reply=? where id=?",(result or 'אין תוצאות בשיחה הנוכחית',i))
+            return
         notes=relevant(prompt,notes,6)
-        hist=remember_context(prompt,hist)
+        # No private history or notes enter a public research/reviewer worker.
+        if prompt.startswith(('/research ','/review ')):
+            notes,hist=[],[]
+        else:hist=remember_context(prompt,hist)
         c.execute("update jobs set state='running' where id=?",(i,))
     try:
         private()
@@ -554,9 +566,14 @@ form{gap:5px;padding:8px}form button,#send{padding:9px 12px}
 }
 @media(max-width:375px){.ideas small,#mic svg,#send svg{display:none}nav button{padding:8px 6px}form button,#send{padding-inline:9px}}
 @media(prefers-reduced-motion:no-preference){button,a{transition:background .18s,border-color .18s}#welcome{animation:arrive .35s ease-out}@keyframes arrive{from{opacity:.4;transform:translateY(6px)}}}
+#resume{margin-top:16px;width:100%;justify-content:flex-start;gap:12px;background:var(--panel);border:1px solid var(--rule);padding:14px 18px}
+#resume bdi{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}#resume small{flex:none;color:var(--mint)}
+#resume span{margin-inline-start:auto}section textarea{width:100%;background:var(--tile);margin-top:12px}
+article details{width:100%;padding:0}article summary{text-align:start}#install{color:var(--mint)}
+@media(max-width:640px){#resume{margin-top:9px;padding:9px 14px;display:grid;grid-template-columns:minmax(0,1fr) auto;text-align:right;gap:0;font-size:15px}#resume span{grid-row:1/3;grid-column:2}#resume bdi{grid-column:1;grid-row:2}#orbit{height:72px}nav button{padding-inline:6px}#welcome p{margin-bottom:12px}.ideas button{padding:12px}#voicelabel{padding:2px 6px}#welcome{padding-top:0}#chats{direction:rtl}}
 </style>
 <header><svg id=brand viewBox="0 0 40 40" aria-hidden=true><path fill=currentColor d="M4 8L14 3V17L26 11V5L36 0V32L26 37V21L14 27V34L4 39Z"/></svg><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new aria-label="שיחה חדשה">＋ <span>שיחה חדשה</span></button><button id=theme aria-label="מצב בהיר או כהה">☼</button></header>
-<nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=install>התקנה</button></nav>
+<nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=install>קיצור דרך</button></nav>
 <div id=status role=status></div><main></main>
 <template id=intro><div id=welcome>
 <svg viewBox="0 0 640 160" id=orbit aria-hidden=true>
@@ -564,14 +581,14 @@ form{gap:5px;padding:8px}form button,#send{padding:9px 12px}
 <radialGradient id=glow><stop stop-color="#65d9ca" stop-opacity=".25"/><stop offset="1" stop-color="#599deb" stop-opacity="0"/></radialGradient></defs>
 <ellipse cx="320" cy="80" rx="230" ry="80" fill="url(#glow)"/>
 <g stroke="url(#aurora)" fill="none" stroke-width="1.35" id=waves></g></svg>
-<h1>מה נעשה היום?</h1><p>אפשר לכתוב, להכתיב או לבחור נקודת התחלה.</p>
+<h1>מה נעשה היום?</h1><p>אפשר לכתוב, להכתיב או להתחיל מכאן.</p>
 <div class=ideas>
 <button data-start="בנה פרויקט קטן עם קובצי מקור והוראות שימוש. הרעיון שלי הוא "><b>פיתוח</b><small>פרויקט עם קוד</small></button>
 <button data-start="/research מצא מקורות והשווה ביניהם בנושא "><b>מחקר</b><small>השוואה עם מקורות</small></button>
 <button data-start="צור מצגת PDF בעברית עם כותרות קצרות ואיורים בנושא "><b>יצירה</b><small>מצגת להורדה</small></button>
 </div></div></template>
 <form><label id=voicelabel hidden><input type=checkbox id=hands autocomplete=off>דיבור, שליחה אחרי 4 שניות והקראה</label><button id=cancelVoice type=button hidden>ביטול שליחה</button><textarea rows=2 maxlength=12000 required placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה</button></form>
-<details><summary>עזרה והפעלה מחדש</summary>שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw" target=_blank rel=noopener>הפעלת הענן</a></details>
+<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw" target=_blank rel=noopener>הפעלת הענן</a></details>
 <dialog><button id=close>סגירה</button><section></section></dialog>
 <script>
 function newId(){
@@ -586,7 +603,8 @@ if(!Element.prototype.replaceChildren)Element.prototype.replaceChildren=function
 const $=q=>document.querySelector(q), box=$('textarea'), main=$('main'), sel=$('select'), panel=$('section'), dialog=$('dialog'),statusBox=$('#status')
 const node=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;return n}
 const button=(t,f)=>{const n=node('button',t);n.onclick=f;return n}
-let chat=localStorage.chat||'',csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
+let chat=location.hash==='#home'||!localStorage.pilotV2?newId():(localStorage.chat||newId()),csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
+localStorage.pilotV2='1';localStorage.chat=chat
 const paths={
 tasks:'M4 6l2 2 4-5M13 6h8M4 16l2 2 4-5M13 16h8',
 files:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
@@ -613,6 +631,7 @@ const html=document.documentElement
 html.dataset.theme=localStorage.hermesTheme||'dark'
 $('#theme').onclick=()=>html.dataset.theme=localStorage.hermesTheme=html.dataset.theme==='light'?'dark':'light'
 function welcome(){
+ main.replaceChildren()
  const intro=$('#intro').content.cloneNode(true)
  let waves=intro.querySelector('#waves')
  for(let i=0;i<26;i++){
@@ -626,6 +645,12 @@ function welcome(){
      box.focus()
    }
  })
+ let recent=rows.slice().reverse().find(j=>!j[1].startsWith('/')&&j[3]!=='paused')
+ if(recent){
+    let resume=button('',()=>choose(recent[0]));resume.id='resume'
+    resume.append(node('small',recent[3]==='done'?'המשך השיחה האחרונה':'חזרה למשימה פעילה'),node('bdi',recent[1].slice(0,42)),node('span','←'))
+    intro.querySelector('#welcome').append(resume)
+ }
  main.append(intro)
 }
 function copyButton(text){
@@ -656,6 +681,20 @@ function answer(t,a){
     t.append(p)
  })
  if(parts.length===1)t.append(copyButton(a))
+ t.append(button('מסמך להדפסה',()=>{
+   const doc=document.implementation.createHTMLDocument('Hermes')
+   doc.documentElement.dir='rtl';doc.documentElement.lang='he'
+   const meta=doc.createElement('meta');meta.charset='utf-8';meta.setAttribute('charset','utf-8');doc.head.prepend(meta)
+   const style=doc.createElement('style')
+   style.textContent='body{font:18px/1.8 system-ui;max-width:760px;margin:4rem auto;padding:1rem;color:#102123}h1{border-bottom:2px solid #168567;padding-bottom:1rem}p{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}@page{margin:2cm}'
+   doc.head.append(style)
+   for(let [tag,text] of [['h1',t.querySelector('.ask').textContent.slice(0,140)],['p',a]]){
+     const el=doc.createElement(tag);el.textContent=text;doc.body.append(el)
+   }
+   const link=node('a','')
+   link.download='Hermes.html';link.href=URL.createObjectURL(new Blob(['<!doctype html>',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'}))
+   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000)
+ }))
  t.append(button('שמירה כטקסט',()=>{
     const link=node('a','')
     link.href=URL.createObjectURL(new Blob([a],{type:'text/plain;charset=utf-8'}))
@@ -700,8 +739,14 @@ async function displayFiles(){
 function show(title){abortVoice();clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
 $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
-$('#install').onclick=async()=>{if(promptInstall){let p=promptInstall;promptInstall=null;await p.prompt();return}
-show('התקנה');panel.append(node('p',matchMedia('(display-mode: standalone)').matches?'כבר פתוח כאפליקציה':'באנדרואיד פתח ב־Chrome ובחר ⋮ ← הוספה למסך הבית. במחשב בחר התקנה בשורת הכתובת של Chrome או בתפריט האפליקציות של Edge.'))}
+$('#install').onclick=()=>{
+ show('כניסה מהירה')
+ if(promptInstall)panel.append(button('הוספה למסך הבית',async()=>{const p=promptInstall;if(p){promptInstall=null;dialog.close();await p.prompt()}}))
+ const link=node('a','פתיחת מסך הבית של Hermes')
+ link.href='/#home';link.onclick=e=>{e.preventDefault();history.replaceState(null,'','/#home');choose(newId())}
+ panel.append(link,node('p',matchMedia('(display-mode: standalone)').matches?'האפליקציה כבר פתוחה.':'באנדרואיד, פתח את הקישור ב־Chrome ובחר בתפריט ⋮ הוספה למסך הבית. במחשב אפשר להתקין דרך תפריט Chrome או Edge.'))
+ const copy=copyButton(location.origin+'/#home');copy.textContent='העתקת הקישור הקבוע';panel.append(copy)
+}
 if(navigator.serviceWorker)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>statusBox.textContent='משגר לא זמין בדפדפן זה')
 function stop(){reading++;window.speechSynthesis?.cancel();$('#stop').hidden=true}
 $('#stop').onclick=stop
@@ -762,7 +807,7 @@ $('#mic').onclick=()=>{
 }
 hands.checked=false
 if(R&&window.speechSynthesis)$('#voicelabel').hidden=false
-function choose(id){abortVoice();if(chat)drafts.set(chat,box.value);chat=localStorage.chat=id;box.value=drafts.get(id)||'';dialog.close();previous='';main.replaceChildren();refresh()}
+function choose(id){abortVoice();if(chat)drafts.set(chat,box.value);chat=localStorage.chat=id;box.value=drafts.get(id)||'';dialog.close();previous='';main.replaceChildren();if(!rows.some(row=>row[0]===id))welcome();refresh()}
 const drafts=new Map(), labels={queued:'בתור',running:'בעבודה',paused:'מושהה',done:'הושלם'}
 sel.onchange=()=>choose(sel.value);$('#new').onclick=()=>choose(newId())
 function tasks(){
@@ -791,7 +836,7 @@ async function refresh(){
  if(!r.ok)throw Error()
  let data=await r.json();if(g!==generation)return
  csrf=r.headers.get('X-Pilot-CSRF');rows=data
- if(!chat)chat=localStorage.chat=rows[rows.length-1]?.[0]||newId()
+ if(!chat)chat=localStorage.chat=newId()
  let ids=(r.headers.get('X-Pilot-Ids')||'').split(',')
  if(voiceJob){
     let row=rows[ids.indexOf(voiceJob)]
@@ -802,7 +847,7 @@ async function refresh(){
  }
  let first=!previous,nearBottom=window.innerHeight+window.scrollY>=document.body.scrollHeight-130
  previous=r.headers.get('ETag')||''
- let names=new Map();for(let [id,p] of rows)if(!names.has(id))names.set(id,p.slice(0,35))
+ let names=new Map();for(let [id,p] of rows.slice().reverse())if(!names.has(id))names.set(id,p.slice(0,35))
 if(!names.has(chat))names.set(chat,'שיחה חדשה')
 sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
 let active=rows.filter(j=>['queued','running'].includes(j[3])).length
@@ -810,8 +855,11 @@ statusBox.textContent=active?'משימות פעילות · '+active:''
 if(dialog.open&&mode==='משימות')tasks()
 main.replaceChildren()
 for(let [id,p,a,s,phase] of rows)if(id===chat){let t=node('article',''),q=node('p',p);q.className='ask';t.append(q,node('small',labels[s]+(s==='running'&&phase?' · '+phase:'')))
-if(a)answer(t,a);if(s==='running')t.append(node('progress',''))
-if(a&&window.speechSynthesis)t.append(button('הקראה',()=>speak(a)))
+if(s==='paused'){
+ let fold=node('details','');fold.append(node('summary','המשימה הושהתה · פרטים'),node('p',a||'המשימה הופסקה לפני השלמה'));t.append(fold)
+}else if(a)answer(t,a)
+if(s==='running')t.append(node('progress',''))
+if(a&&s==='done'&&window.speechSynthesis)t.append(button('הקראה',()=>speak(a)))
 if(s==='paused')t.append(button('הכנת המשך',()=>{if(!box.value)box.value='בדוק תחילה קבצים קיימים והמשך רק את מה שחסר במשימה הבאה: '+p;box.focus()}))
 main.append(t)}
 if(!main.children.length)welcome()
@@ -827,10 +875,16 @@ if(clear&&id===chat&&box.value===p)box.value=''
 if(clear&&id!==chat&&drafts.get(id)===p)drafts.delete(id)
 await refresh();if(id===chat)window.scrollTo(0,document.body.scrollHeight)}catch{statusBox.textContent='השליחה לא אושרה. בדוק לפני שליחה חוזרת.'}finally{$('#send').disabled=false}}
 $('#research').onclick=()=>{cancelVoice();if(!box.value.startsWith('/research '))box.value='/research '+box.value;box.focus();statusBox.textContent='מחקר ציבורי בלבד. אין לכלול פרטים אישיים. השיחה והזיכרון לא יצורפו.'}
-$('#memory').onclick=()=>send('/notes',false)
+$('#memory').onclick=()=>{
+ show('זיכרון אישי')
+ let input=node('textarea','');input.placeholder='מה לזכור בשיחות הבאות?';input.maxLength=500
+ panel.append(input,button('שמירה לכל השיחות',()=>{if(input.value.trim()){dialog.close();send('/remember '+input.value.trim(),false)}}),
+ button('הצגת הזיכרון',()=>{dialog.close();send('/notes',false)}),button('היסטוריית שינויים',()=>{dialog.close();send('/versions',false)}))
+}
 $('form').onsubmit=e=>{e.preventDefault();if(rec){if(hands.checked){abortVoice();return}rec.stop();statusBox.textContent='בסיום ההכתבה לחץ שוב לשליחה';return}send(box.value,true)}
 box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
-window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(document.hidden)abortVoice();else refresh()};refresh()
+window.onhashchange=()=>{if(location.hash==='#home')choose(newId())}
+window.onfocus=refresh;window.ononline=refresh;document.onvisibilitychange=()=>{if(document.hidden)abortVoice();else refresh()};if(location.hash==='#home')welcome();refresh()
 </script></html>
 """
 WAKE='<!doctype html><html dir="rtl" lang="he"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="referrer" content="no-referrer"><title>Hermes · התחברות</title>\n<style>\n*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0b1018;color:#eff7ff;font:18px/1.6 system-ui}\nmain{width:min(94%,420px);text-align:center;padding:18px}b{color:#84ebcc;font-size:26px}h1{font-size:26px;margin:10px 0}\np{color:#bfcede}button,a{display:block;width:100%;text-align:center;background:#84ebcc;color:#082820;padding:15px;border:0;border-radius:18px;font:bold 18px system-ui;margin:14px auto;cursor:pointer;text-decoration:none}\nbutton{background:#1b293b;color:#eff7ff}small{color:#bfcede}[hidden]{display:none}\n</style>\n<main><b>Hermes</b><h1 id="title">מתחבר לשיחה…</h1>\n<p id="note" role="status">כשהשיחה תהיה זמינה היא תיפתח כאן אוטומטית.</p>\n<a id="start" target="_blank" rel="noopener noreferrer" href="https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw">הפעלת הענן דרך GitHub</a>\n<button id="check">כבר הפעלתי, בדוק עכשיו</button>\n<small>אם נפתח עורך הקוד ונשאר על המסך, חזור לכאן פעם אחת. אין צורך להקליד פקודה.</small></main>\n<script>\nconst titleEl=document.querySelector(\'#title\'),note=document.querySelector(\'#note\'),start=document.querySelector(\'#start\')\nlet launchTab=null,timer,attempt=0,busy=false,done=false\nasync function probe(){\n if(busy||done)return\n clearTimeout(timer)\n busy=true\n const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),4500)\n try{\n   const r=await fetch(\'/ready\',{cache:\'no-store\',credentials:\'same-origin\',redirect:\'manual\',signal:ctrl.signal})\n   if(r.type===\'opaqueredirect\'){\n     titleEl.textContent=\'נדרש חיבור מחדש\'\n     note.textContent=\'פתח את השיחה והתחבר דרך GitHub אם תתבקש.\'\n     start.textContent=\'חיבור מחדש\';start.href=\'/\';start.target=\'_self\'\n     clearTimeout(timer);return\n   }\n   if(r.ok&&r.headers.get(\'X-Hermes-Ready\')===\'1\'){\n     done=true\n     titleEl.textContent=\'השיחה מוכנה\'\n     try{if(launchTab&&!launchTab.closed)launchTab.close()}catch{}\n     location.replace(\'/\');return\n   }\n }catch{}finally{clearTimeout(timeout);busy=false}\n if(++attempt<22)timer=setTimeout(probe,attempt<5?1800:4500)\n else{\n   titleEl.textContent=\'החיבור מתעכב\'\n   note.textContent=\'הבדיקה האוטומטית נעצרה. אפשר לבדוק שוב בלי להפעיל סביבה נוספת.\'\n   start.hidden=false\n }\n}\nfunction restart(){attempt=0;titleEl.textContent=\'מתחבר לשיחה…\';probe()}\nstart.onclick=e=>{\n if(start.target===\'_self\')return\n e.preventDefault()\n if(!launchTab||launchTab.closed){\n    launchTab=window.open(\'about:blank\',\'_blank\')\n    if(!launchTab){location.assign(start.href);return}\n    launchTab.opener=null\n    launchTab.location.replace(start.href)\n }\n start.hidden=true\n note.textContent=\'הענן עולה. השיחה תיפתח כאן כשהשירות יהיה מוכן.\'\n restart()\n}\ndocument.querySelector(\'#check\').onclick=restart\ndocument.addEventListener(\'visibilitychange\',()=>{if(!document.hidden)restart()})\nwindow.addEventListener(\'pageshow\',()=>{if(!done)probe()})\nprobe()\n</script></html>\n'
@@ -904,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
             zipped=self.accepts_gzip()
             return self.send(PAGE_GZ if zipped else PAGE,'text/html',zipped=zipped)
         if self.path=='/manifest.webmanifest':
-            return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',start_url='/',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
+            return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',id='/',scope='/',start_url='/#home',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
         if self.path=='/ready':return self.send(b'true')
@@ -976,7 +1030,14 @@ if __name__=='__main__':
         asyncio.run(lookup());sys.exit()
     if sys.argv[1:]==['critique']:critique();sys.exit()
     if sys.argv[1:]==['worker']:agent();sys.exit()
-    private()
+    for delay in (0,2,4,8,16,25,30):
+        time.sleep(delay)
+        try:
+            private()
+            break
+        except (RuntimeError,subprocess.SubprocessError,ValueError,OSError):
+            continue
+    else:raise RuntimeError('Private port unavailable')
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
     py=next(INSTALL.glob('installs/*/environments/*/venv/bin/python'))
