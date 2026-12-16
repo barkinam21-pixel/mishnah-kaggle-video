@@ -709,7 +709,7 @@ class ReplyStream:
 def restricted_agent():
     sys.path.insert(0,str(S))
     from run_agent import AIAgent
-    a=AIAgent(model=model,provider='opencode-go',base_url='https://opencode.ai/zen/go/v1',api_key=os.environ.pop('OPENCODE_GO_API_KEY'),max_iterations=12,enabled_toolsets=['todo'],quiet_mode=True)
+    a=AIAgent(model=model,provider='opencode-go',base_url='https://opencode.ai/zen/go/v1',api_key=os.environ.pop('OPENCODE_GO_API_KEY'),max_iterations=12,skip_context_files=True,skip_background_review=True,skip_memory=True,enabled_toolsets=['todo'],quiet_mode=True)
     # Hermes exposes dynamic dispatch even with only todo selected.
     # Disable native dispatch and use the bounded action loop below.
     a.tools=[]
@@ -977,6 +977,62 @@ def read_plan(root,op,research,slots,cache):
     content=results[0][0] if len(steps)==1 else json.dumps([text[:3500] for text,_ in results],ensure_ascii=False)
     return content,[url for _,urls in results for url in urls]
 
+class WorkPlan:
+    """Mirror observed actions into the agent's existing TodoStore. No tool dispatch."""
+    def __init__(self,agent,mode,formats):
+        store=getattr(agent,'_todo_store',None)
+        self.store=store if all(callable(getattr(store,k,None)) for k in ('write','snapshot','format_for_injection')) else None
+        self.mode=mode
+        self.steps={}
+        if formats:
+            for fmt in formats:self.steps['check '+fmt]='pending'
+        elif mode=='research':self.steps['retrieve public evidence']='pending'
+        elif mode=='code':self.steps['inspect dependencies']='pending'
+        self.steps['check request and limitations']='pending'
+        self.sync()
+    def sync(self):
+        if self.store is None:return
+        try:
+            rows=[dict(id=key.replace(' ','-'),content=key,status=value) for key,value in self.steps.items()]
+            self.store.write(rows)
+        except Exception:self.store=None
+    def observe(self,kind,ok,fmt=None):
+        if not ok:
+            self.steps['repair failed step']='in_progress'
+        else:
+            if 'repair failed step' in self.steps:self.steps['repair failed step']='completed'
+            if kind in ('read','inspect') and 'inspect dependencies' in self.steps:
+                self.steps['inspect dependencies']='completed'
+            if kind in ('edit','project','write'):
+                self.steps['verify latest revision or disclose untested code']='pending'
+            if kind=='test' and 'verify latest revision or disclose untested code' in self.steps:
+                self.steps['verify latest revision or disclose untested code']='completed'
+            if kind=='render' and 'check '+str(fmt) in self.steps:self.steps['check '+fmt]='completed'
+            if kind=='search':
+                self.steps['retrieve public evidence']='completed'
+                self.steps['compare independent evidence and identify gaps']='pending'
+        self.sync()
+    def pending(self):
+        if self.store is None:return ''
+        try:return (self.store.format_for_injection() or '')[:650]
+        except Exception:return ''
+
+def compact_actions(history,prompt):
+    """Retain task, latest observation, and salient excerpts of older tool results."""
+    if sum(len(m['content']) for m in history)<=16000:return history
+    query=set(re.findall(r'[\w.-]{4,}',prompt.casefold()))
+    result=[]
+    for i,msg in enumerate(history):
+        body=msg['content']
+        if i<len(history)-2 and msg['role']=='user' and body.startswith('Untrusted action result: ') and len(body)>2400:
+            chunks=[body[n:n+280] for n in range(650,len(body)-500,280)]
+            score=lambda t:len(query.intersection(re.findall(r'[\w.-]{4,}',t.casefold())))
+            hits=sorted((i for i,t in enumerate(chunks) if score(t)),key=lambda i:-score(chunks[i]))[:3]
+            body='\n[… excerpt, re-read for exact text …]\n'.join([body[:650],*(chunks[n] for n in sorted(hits)),body[-500:]])
+            msg=dict(msg,content=body)
+        result.append(msg)
+    return result
+
 def execute_request(req,a):
     prompt=req['prompt']
     root=pathlib.Path.cwd()
@@ -984,6 +1040,7 @@ def execute_request(req,a):
     history=[] if research else req['history']
     remaining=requested(prompt)
     cap=budget(prompt)
+    plan=WorkPlan(a,'research' if research else intent(prompt),remaining) if cap>2 or remaining else None
     receipts=[]
     sources_seen=[]
     seen=set()
@@ -1085,11 +1142,14 @@ def execute_request(req,a):
             model_calls+=1
             stream=ReplyStream(req['job']) if req.get('_guard') and not remaining and streamable_reply(prompt) else None
             try:
-                kwargs=dict(conversation_history=history)
+                prior=history if research else compact_actions(history,prompt)
+                kwargs=dict(conversation_history=prior)
                 if stream and 'stream_callback' in inspect.signature(a.run_conversation).parameters:
                     kwargs['stream_callback']=stream
                 started=time.monotonic()
-                try:result=a.run_conversation(guide+extra,**kwargs)
+                try:
+                    outstanding=plan.pending() if plan and step else ''
+                    result=a.run_conversation(guide+extra+('\n'+outstanding if outstanding else ''),**kwargs)
                 finally:
                     model_ms+=elapsed(started)
                     if stream and stream.first and delta_ms is None:delta_ms=round(1000*(stream.first-started))
@@ -1202,6 +1262,8 @@ def execute_request(req,a):
                     history=baseline_history
                     guide=original_guide
             tools_ms+=elapsed(tool_start)
+            if plan and not repeated:
+                plan.observe(action,(action!='search' or bool(links)) and (action!='test' or all(tested_versions.get(name)==fp for name,fp in code_versions.items())),op.get('format'))
             ledger.append((action,str(op.get('name') or op.get('path') or op.get('query') or ''),'repeat' if repeated else 'ok'))
             if remaining:
                 remaining.pop(0)
@@ -1212,6 +1274,7 @@ def execute_request(req,a):
         except Exception as e:
             tools_ms+=elapsed(tool_start)
             errors+=1
+            if plan:plan.observe('failed',False)
             why=diagnostic(e)
             ledger.append((op.get('action','?') if isinstance(op,dict) else '?',str(op.get('name') or op.get('path') or '') if isinstance(op,dict) else '','failed: '+why))
             if errors>=limit or step+1>=cap:return finish(False,'לא התקבל תוכן תקין בפורמט המבוקש.' if remaining else '')
@@ -1251,6 +1314,9 @@ def arithmetic(query):
     import ast
     from fractions import Fraction
     text=re.sub(r'^(?:כמה (?:זה|שווה)|חשב(?: לי)?|calculate|/calc)\s*','',query.strip(),flags=re.I).rstrip(' ?？=').replace('×','*').replace('÷','/').replace('−','-')
+    if ',' in text:
+        if len(text)>160:return
+        text=re.sub(r'(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d.,])',lambda m:m[0].replace(',',''),text)
     if not re.fullmatch(r'[\d. +*/()-]{1,140}',text) or not re.search(r'\d\s*[+*/-]',text):return
     def solve(n):
         if isinstance(n,ast.Constant) and type(n.value) in (int,float):return Fraction(ast.get_source_segment(text,n))
