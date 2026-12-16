@@ -1,3 +1,10 @@
+# Lab checkpoint · generated artifacts
+
+- Entry checkpoint 66d198d. Staging now requires **six** files including pilot_media.py. Keep bd59044 live. Use stage_pilot.sh for source validation and the original private, idle-only procedure only after billing and profile checks.
+- No original request log or PNGs accessed. Reproduced a plausible failure path. requested() missed plain image wording. Generic JSON could draw only rectangles, ovals and text. Nearly empty frames passed, the final model turn could relabel them. Simple generic sunset requests now take one local keyless worker path with a 1600×900 coastal illustration, fixed provenance, no free-form recap and no model turn. A restricted vocabulary avoids pretending to satisfy arbitrary compositions. No image generation provider or free entitlement verified. Other render requests remain limited. A filename or pixel test cannot prove semantics.
+- Inline same-origin PNGs use a separate no-store route, inert MIME, signature and existing file/visibility checks. Generic renderers now check frame contrast, bounds, encoded PNG/GIF, PDF page structure and raster inputs, WAV samples, MP4 frame decode, Office cell and text round trips and ZIP contents. These checks do not assess factual accuracy, layout fidelity or code correctness.
+- 36 local tests passed across art, delivery, adaptive, recovery, evidence and quality. Real local worker without key, five media formats including ffmpeg decode, Chromium preview and width checks passed. No provider or live service accessed.
+
 # Lab checkpoint · entry and worker latency
 
 - Continued from 9b9cc25. Owner confirmed phone /entry on the reported bd59044 release. No live change. GitHub integration returned 403 for billing and direct existing Codespace lookup. Go allowance and Extra Usage unverified. No inference. Original rollback and quiescent procedure below still apply.

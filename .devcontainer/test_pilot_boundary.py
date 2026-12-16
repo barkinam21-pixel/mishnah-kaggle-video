@@ -38,7 +38,7 @@ class Boundary(TestCase):
         self.assertEqual(self.call('/home?notjoining')[2],app.PAGE)
 
     def test_protected(self):
-        for url in ['/jobs','/jobs?from=home','/events?chat=0','/memory','/files/','/artifacts/','/home/../jobs','/home%3F','/ready']:
+        for url in ['/jobs','/jobs?from=home','/events?chat=0','/memory','/files/','/artifacts/','/preview/x/demo.png','/home/../jobs','/home%3F','/ready']:
             code,h,body=self.call(url)
             self.assertEqual(code,403,url)
             self.assertNotIn('X-Pilot-CSRF',h)

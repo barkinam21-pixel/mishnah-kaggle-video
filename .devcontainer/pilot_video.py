@@ -28,5 +28,10 @@ def save(name, frames, fps=15):
             finally:
                 if proc.poll() is None:proc.kill()
         if not 100<os.stat(dst).st_size<=32000000:raise ValueError('Invalid video size')
+        # Decode the generated file and count all frames, with no inherited credentials.
+        decoded=subprocess.run([binary,'-nostdin','-v','error','-xerror','-threads','2','-i',dst,
+            '-map','0:v:0','-vf','scale=16:9','-pix_fmt','gray','-f','rawvideo','pipe:1'],
+            env={'PATH':'/usr/bin:/bin'},capture_output=True,timeout=25,check=True).stdout
+        if len(decoded)!=(i+1)*144 or len(set(decoded))<2:raise ValueError('Video verification failed')
         os.link(dst,name)
 

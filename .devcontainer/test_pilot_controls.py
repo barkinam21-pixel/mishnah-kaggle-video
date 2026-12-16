@@ -12,10 +12,11 @@ with tempfile.TemporaryDirectory() as tmp:
         c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
         c.execute('create table pilot_phase(job integer primary key,label)')
         c.execute('create table notes(id integer primary key,note,active)')
-        c.execute("insert into jobs values(1,?,'צור מצגת',?,'done')",(chat,'קבצים שנשמרו בפועל\ntips.pptx\nghost.pdf'))
+        c.execute("insert into jobs values(1,?,'צור מצגת',?,'done')",(chat,'קבצים שנשמרו בפועל\ntips.pptx\nghost.pdf\nsunset.png'))
         c.execute("insert into jobs values(2,?,'כותרת בדיקה',NULL,'running')",(chat,))
         assert not app.pause_job(c,str(uuid.uuid4()),2)
     (app.W/chat).mkdir()
+    app.media_tools().sunset().save(app.W/chat/'sunset.png')
     (app.W/chat/'tips.pptx').write_bytes(b'demo')
     with app.db() as c:app.init_recovery(c)
     server=app.ThreadingHTTPServer(('127.0.0.1',8765),app.Handler)
@@ -32,7 +33,9 @@ with tempfile.TemporaryDirectory() as tmp:
         page.locator('#formats button').first.click()
         assert 'PowerPoint' in page.locator('form textarea').input_value()
         page.locator('#resume').click()
-        assert page.locator('a.download').get_attribute('download')=='tips.pptx'
+        assert page.locator('a.download').first.get_attribute('download')=='tips.pptx'
+        page.wait_for_function("document.querySelector('article .preview')?.naturalWidth===1600")
+        assert page.locator('a.download').count()==2
         page.get_by_text('עצירה אחרי הפעולה הנוכחית').click()
         page.get_by_text('הכנת המשך').wait_for()
         for w in [360,1280]:

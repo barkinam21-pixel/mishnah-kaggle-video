@@ -433,6 +433,7 @@ def project(root,op):
     return publish_project(root,op['name'],entries)
 
 def publish_project(root,name,entries):
+    if not entries or not any(data.strip() for data in entries.values()):raise ValueError('empty project')
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as z:
         for path,data in entries.items():
@@ -441,7 +442,7 @@ def publish_project(root,name,entries):
             if path.endswith('.json'):json.loads(data)
             z.writestr(path,data)
     with zipfile.ZipFile(io.BytesIO(out.getvalue())) as z:
-        if z.testzip():raise ValueError()
+        if z.testzip() or {n:z.read(n).decode() for n in z.namelist()}!=entries:raise ValueError()
     return publish(root,name+'.zip',out.getvalue())+' checked ZIP, Python syntax and JSON only'
 
 def isolated_test(root,op):
@@ -515,7 +516,12 @@ def office(root,op):
             sheet['A1'].comment=Comment(op['_verified_source'],'GitHub')
         sheet.auto_filter.ref=sheet.dimensions
         wb.save(output)
-        if openpyxl.load_workbook(output).active.max_row!=len(data):raise ValueError('workbook verification')
+        saved=openpyxl.load_workbook(output).active
+        if saved.max_row!=len(data) or saved.max_column!=width:raise ValueError('workbook verification')
+        for row,source in zip(saved.rows,data):
+            for cell,value in zip(row,source):
+                if cell.data_type=='f' or cell.value!=(None if value=='' else value):
+                    raise ValueError('cell mismatch')
     else:
         pages=op['pages']
         if not 1<=len(pages)<=20:raise ValueError('page count')
@@ -532,7 +538,7 @@ def office(root,op):
             if op.get('_verified_source'):
                 doc.sections[0].footer.paragraphs[0].text='GitHub   '+op['_verified_source']
             doc.save(output)
-            if len(docx.Document(output).paragraphs)!=2*len(pages):raise ValueError('document verification')
+            if [p.text for p in docx.Document(output).paragraphs]!=[page[k].replace('\r','\n') for page in pages for k in ('title','text')]:raise ValueError('document verification')
         else:
             from pptx import Presentation
             from pptx.util import Inches,Pt
@@ -559,8 +565,22 @@ def office(root,op):
                     ref.paragraphs[0].font.size=Pt(12)
                     ref.paragraphs[0].font.color.rgb=RGBColor.from_string('91EFD1')
             deck.save(output)
-            if len(Presentation(output).slides)!=len(pages):raise ValueError('deck verification')
+            if [[shape.text for shape in list(slide.shapes)[:2]] for slide in Presentation(output).slides]!=[[page['title'],page['text']] for page in pages]:raise ValueError('deck verification')
     return publish(root,op['name']+'.'+kind,output.getvalue())
+
+@functools.lru_cache(maxsize=1)
+def media_tools():
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('pilot_media',SOURCE.with_name('pilot_media.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def coastal_sunset(prompt):
+    # Only the narrow generic request can use the local coastal composition.
+    words=re.sub(r'[.,!־-]',' ',prompt.casefold()).split()
+    allowed=set('צור תיצור תכין תצייר צייר הכן שלח לי בבקשה אפשר תמונה תמונת של שקיעה השקיעה יפה ופשוטה פשוטה ופשוט יפהפייה מדהימה יפיפייה פשוט ויפה בים הים מעל על חוף השמש בשקיעה איור נוף עם הרים png please draw create send me make generate a an of the pretty beautiful simple and sunset over sea ocean at beach image picture illustration'.split())
+    return bool(set(words)&{'שקיעה','השקיעה','בשקיעה','sunset'} and set(words)&{'תמונה','תמונת','איור','צייר','תצייר','draw','image','picture','illustration','png'} and set(words)<=allowed)
 
 def render(root,op):
     if op['format'] in ('docx','xlsx','pptx'):return office(root,op)
@@ -585,7 +605,7 @@ def render(root,op):
             shapes=page.get('shapes',[])
             if len(shapes)>100:raise ValueError()
             for typ,coords,color in shapes:
-                if not len(coords)==4 or any(type(x)!=int or not 0<=x<=960 for x in coords):raise ValueError()
+                if not len(coords)==4 or any(type(x)!=int or not 0<=x<bound for x,bound in zip(coords,(961,541,961,541))):raise ValueError()
                 if not re.fullmatch('#[a-fA-F0-9]{6}',color):raise ValueError()
                 {'box':draw.rectangle,'oval':draw.ellipse}[typ](coords,fill=color)
             lines=page.get('text','').splitlines()
@@ -594,6 +614,7 @@ def render(root,op):
                 font=ImageFont.truetype('DejaVuSans.ttf',34 if not i else 25)
                 if len(line)>110 or draw.textlength(line,font=font)>880:raise ValueError('wrap lines')
                 draw.text((480,54+i*52),line,font=font,anchor='mm',fill='#91efd1' if not i else 'white')
+            media_tools().check_frame(img,kind=='png' and not lines)
             frames.append(img)
         if kind=='png':frames[0].save(out,'PNG')
         elif kind=='mp4':
@@ -609,6 +630,7 @@ def render(root,op):
                 finally:os.chdir(prev)
         else:frames[0].save(out,kind.upper(),save_all=True,append_images=frames[1:],duration=450,loop=0)
     else:raise ValueError()
+    media_tools().check_encoded(kind,out.getvalue(),len(tones) if kind=='wav' else len(frames))
     return publish(root,op['name']+'.'+kind,out.getvalue())
 
 def pilot_event(c,job,kind,message):
@@ -742,7 +764,7 @@ def diagnostic(error):
     if isinstance(error,SyntaxError):return f'Python syntax line {error.lineno}, column {error.offset}: {error.msg}'
     if isinstance(error,json.JSONDecodeError):return f'JSON line {error.lineno}, column {error.colno}: {error.msg}'
     if isinstance(error,KeyError):return 'Missing field or project member. Inspect before editing.'
-    if isinstance(error,ValueError) and str(error) in ('schema','empty row','mixed formats','page count','use render','expected one exact match','invalid text length','ragged table','too many lines','wrap lines','unsafe path','unsupported format'):
+    if isinstance(error,ValueError) and str(error) in ('sunset requested','blank or low contrast frame','schema','empty row','mixed formats','page count','use render','expected one exact match','invalid text length','ragged table','too many lines','wrap lines','unsafe path','unsupported format'):
         return str(error)
     return type(error).__name__
 
@@ -760,12 +782,13 @@ def agent():
         print('PILOT_RESULT='+json.dumps(result['final_response']),flush=True)
         return
     if __name__=='__main__':req['_guard']=True
-    state,reply=execute_request(req,restricted_agent())
+    state,reply=execute_request(req,None if coastal_sunset(req['prompt']) else restricted_agent())
     print('PILOT_RESULT='+json.dumps(dict(state=state,reply=reply)),flush=True)
 
 # Determine deliverables from the current request only, never from retrieved text.
 MEDIA=('pptx','docx','xlsx','pdf','png','gif','wav','mp4')
 def requested(prompt):
+    if coastal_sunset(prompt):return ['png']
     q=prompt.split('קובץ מצורף: ')[0].strip().casefold()
     if re.search(r'(?:^|\s)(?:אל ת|ללא יציר|בלי ליצור|do not create|don.t create)',q):return []
     if q.startswith('/') or re.search(r'^(?:מה |איך |האם |תסביר|הסבר|איך|how |what |explain |אל |לא |do not |don.t )',q):
@@ -918,6 +941,8 @@ def execute_request(req,a):
             with db() as c:record_outcome(c,intent(prompt),action,ok)
         if not ok and not body:body='לא הצלחתי לאמת את השלמת הבקשה. אפשר להמשיך מהקבצים שנשמרו.'
         if receipts and req.get('_guard') and ok:phase(req['job'],f'תוצרים {len(receipts)} · סבבי מודל {model_calls}')
+        if any(r.endswith(('.png','.gif','.mp4','.wav','.pdf')) for r in receipts) and 'בקוד מקומי' not in body:
+            body+='\nעיבוד מקומי בקוד בלבד · גרפיקה, שקופיות או צלילים פשוטים לפי הפורמט. ללא מודל יצירה.'
         if receipts:body+='\n\nקבצים שנשמרו בפועל\n'+'\n'.join(receipts)
         if sources_seen:body+='\n\nמקורות שהוחזרו בחיפוש\n'+'\n'.join(sources_seen[:8])
         if research and ok and len({source_identity(url) for url in sources_seen})<2:
@@ -929,6 +954,15 @@ def execute_request(req,a):
         receipts.extend(ready[f] for f in remaining if f in ready)
         remaining=[f for f in remaining if f not in ready]
         if not remaining:return finish(True,'כל הקבצים כבר קיימים ותקינותם נבדקה.')
+    if coastal_sunset(prompt):
+        phase(req['job'],'איור מקומי · שקיעה')
+        output=io.BytesIO()
+        media_tools().sunset().save(output,'PNG')
+        media_tools().check_encoded('png',output.getvalue(),1)
+        token=checkpoint.set((req['job'],'png') if req.get('_guard') else None)
+        try:receipts.append(verified(root,publish(root,'sunset.png',output.getvalue())))
+        finally:checkpoint.reset(token)
+        return finish(True,'שקיעה מעל הים · איור שנוצר בקוד מקומי, ללא מודל תמונות.')
     source_url=None
     source_context=''
     repo=repository_brief(prompt) if remaining else None
@@ -1010,6 +1044,8 @@ def execute_request(req,a):
             return finish(True,reply)
         if step==cap:return finish(False)
         try:
+            if isinstance(op,dict) and (remaining or op.get('action')=='render') and re.search('שקיעה|sunset',prompt,re.I) and not re.search('זריחה|sunrise',prompt,re.I):
+                if re.search('זריחה|sunrise',json.dumps(op,ensure_ascii=False),re.I):raise ValueError('sunset requested')
             if remaining:
                 fmt=remaining[0]
                 name,count=render_contract(fmt,prompt)
@@ -1305,7 +1341,11 @@ def work(i):
         root=W/str(uuid.UUID(chat))
         root.mkdir(exist_ok=True)
         if root.is_symlink():raise ValueError()
-        out=run_worker(i,[str(py),str(pathlib.Path(__file__).resolve()),'worker'],json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
+        argv=[str(py),str(SOURCE),'worker']
+        if coastal_sunset(prompt):
+            argv.append('local-art')
+            env.pop('OPENCODE_GO_API_KEY')
+        out=run_worker(i,argv,json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
         lines=[l[13:] for l in out.stdout.splitlines() if l.startswith('PILOT_RESULT=')]
         if not lines:
             print('worker failure',out.returncode,re.findall(r'\b\w*(?:Error|Exception)\b|\b(?:401|403|429|502)\b',out.stderr+out.stdout)[-6:],flush=True)
@@ -1313,7 +1353,7 @@ def work(i):
         packet=json.loads(lines[-1])
         state,reply=(packet['state'],packet['reply']) if isinstance(packet,dict) else ('done',packet)
         if out.returncode or state not in ('done','partial','paused'):raise RuntimeError()
-        reply=reply.replace(env['OPENCODE_GO_API_KEY'],'[redacted]')
+        reply=reply.replace(os.environ['OPENCODE_GO_API_KEY'],'[redacted]')
     except Exception as e:
         state,reply='paused','המשימה נעצרה. בדוק מה כבר בוצע לפני ניסיון נוסף. '+type(e).__name__
     with db() as c:
@@ -1414,6 +1454,7 @@ article details{width:100%;padding:0}article summary{text-align:start}#install{c
 @media(max-width:640px){#resume{margin-top:9px;padding:9px 14px;display:grid;grid-template-columns:minmax(0,1fr) auto;text-align:right;gap:0;font-size:15px}#resume span{grid-row:1/3;grid-column:2}#resume bdi{grid-column:1;grid-row:2}#orbit{height:72px}nav button{padding-inline:6px}#welcome p{margin-bottom:12px}.ideas button{padding:12px}#voicelabel{padding:2px 6px}#welcome{padding-top:0}#chats{direction:rtl}}
 button,a.download{min-height:46px;touch-action:manipulation}
 button:focus-visible,a:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+article .preview{display:block;width:100%;height:auto;max-height:65vh;object-fit:contain;border-radius:14px;margin-top:12px}
 article .download{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--mint);border-radius:16px;background:var(--wash);color:var(--mint);margin:12px 0;overflow-wrap:anywhere;text-decoration:none}
 .download bdi{flex:1;min-width:0;font-weight:600}
 #formats{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
@@ -1533,6 +1574,14 @@ async function receiptsFor(id,items){
       let link=node('a','↓');link.className='download';link.download=name
       link.href='/files/'+id+'/'+encodeURIComponent(name)
       link.append(node('bdi',name),node('small',readableSize(found.get(name))))
+      if(/\.png$/i.test(name)){
+        const img=node('img','')
+        img.alt=name.endsWith('sunset.png')?'איור שקיעה מעל הים':name
+        img.loading='lazy';img.decoding='async';img.className='preview'
+        img.onerror=()=>img.remove()
+        img.src='/preview/'+id+'/'+encodeURIComponent(name)
+        article.insertBefore(img,article.querySelector('button'))
+      }
       article.insertBefore(link,article.querySelector('button'))
    }
  }catch{}
@@ -2219,12 +2268,19 @@ class Handler(BaseHTTPRequestHandler):
             info=[(n,(root/n).stat()) for n in files(root)]
             info.sort(key=lambda item:item[1].st_mtime_ns,reverse=True)
             return self.send(json.dumps([(n,stat.st_size) for n,stat in info]).encode())
-        if self.path.startswith('/files/'):
+        if self.path.startswith(('/files/','/preview/')):
             from urllib.parse import unquote
             parts=unquote(self.path).split('/')
             if not re.fullmatch('[0-9a-f-]{36}',parts[2]):return self.send_error(400)
             root=W/parts[2]
             if root.is_symlink():return self.deny('path')
+            if self.path.startswith('/preview/'):
+                if len(parts)!=4 or parts[3] not in files(root) or not parts[3].lower().endswith('.png'):return self.send_error(404)
+                path=root/parts[3]
+                if path.stat().st_size>16000000:return self.send_error(413)
+                data=path.read_bytes()
+                if not data.startswith(b'\x89PNG\r\n\x1a\n'):return self.send_error(415)
+                return self.send(data,'image/png')
             if len(parts)==3:return self.send(json.dumps(files(root)).encode())
             if len(parts)==4 and parts[3] in files(root):return self.send((root/parts[3]).read_bytes(),'application/octet-stream')
             return self.send_error(404)
@@ -2316,17 +2372,17 @@ if __name__=='__main__':
     if sys.argv[1:] in (['worker'],['critique']):
         # Hermes can re-exec here. Consume the pipe only in the final process.
         sys.path.insert(0,str(S))
-        import run_agent
+        if sys.argv[1:]!=['worker','local-art']:import run_agent
         sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
     if sys.argv[1:]==['critique']:critique();sys.exit()
-    if sys.argv[1:]==['worker']:agent();sys.exit()
+    if sys.argv[1:] in (['worker'],['worker','local-art']):agent();sys.exit()
     # Wait before binding or changing tasks, even if port registration is slow.
     delay=2
     while not verify_port():
         time.sleep(delay)
         delay=min(30,delay*2)
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
-    missing=[name for name in ('coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py')
+    missing=[name for name in ('coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py','pilot_media.py','pilot_video.py')
              if not SOURCE.with_name(name).is_file()]
     if missing:raise RuntimeError('Incomplete release: '+','.join(missing))
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
