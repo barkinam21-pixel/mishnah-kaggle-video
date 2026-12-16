@@ -1,3 +1,10 @@
+# Verified source candidate · 94d899c · no live cutover
+
+- PR #35, hermes-lab-ad71824. Last tested code 94d899cb431aae4288e90698c571ab798854572b. This note is documentation only. Prior base 9b9cc25 and reported active bd59044 preserved. No merge, no new Codespace, no M3 or live state changes. Owner-reported working link https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/entry .
+- bash stage_pilot.sh passed from committed source. Seven source files plus SHA256SUMS. Manifest SHA-256 4e179e83c3c8b93affce4096a3c75d811993c2fa44a34717b48b420f36c41324. Expected pilot_chat.py SHA-256 541a0125bd2f84068b4c914af58a20a2525f85aeb5b086d9208ed630ac092b09. Re-import from the staged candidate and check_bundle passed. Synthetic 390 px browser preview was visually inspected after PNG decode. Join after simulated readiness 1.59 s. These are test results only.
+- Access blocked here by GitHub HTTP 403 for the Codespace and billing, absent Go credential and unverified overage settings. Keep bd59044 selected until cleared. Reuse the already installed profile dependencies by verified links outside the seven hashed sources. Keep the entire bd59044 directory as rollback and use the private idle-lock, backup, atomic selection and process /ready verification procedure under Private entry recovery below. Never overwrite a live checkout or database. Re-run the owner entry check after any eventual switch.
+- Unverified areas include physical devices, cold GitHub wake, real cookie expiry, paid inference timing, answer quality and creative generalization. No generative image endpoint, unbounded agent tools, native client or live game automation enabled.
+
 # Lab checkpoint · release and offline evaluation
 
 - From f866af1. Fix source gate archive path by resolving the subtree at repo root. The first attempt failed before staging. Corrected gate passed against f866af1 including simulated cold start, stale tokens, network restoration, Chromium 360/1280, boot guard, source checksums, FFmpeg and Office. Run from .devcontainer with bash stage_pilot.sh on an isolated test host. test_pilot_init.py supplies an orphan-reaping init for process fixtures.
