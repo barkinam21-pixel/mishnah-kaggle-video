@@ -16,9 +16,13 @@ async function connect(io){
      const budget=await open(BUDGET),usage=await open(USAGE+'?period=3&group=2')
      dashboards.push(budget,usage)
      const [block,free]=await Promise.all([wait(budget,['blocked'],16000),wait(usage,['allowance'],16000)])
-     if(!block||!free||now()-start>35000)throw Error('חסימת חיובים או יתרה לא אומתו. השרת לא הופעל.')
-     if(await wait(meta,['active','stopped'],2000)!=='stopped')throw Error('המצב השתנה. ההפעלה נעצרה.')
-     editor=await open(START)
+     // Another client may have started the existing space while we checked billing.
+     if(await wait(chat,['chat'],1000)){await focus(chat);ready=true;return}
+     const latest=await wait(meta,['active','stopped'],2000)
+     if(latest==='stopped'){
+       if(!block||!free||now()-start>35000)throw Error('חסימת חיובים או יתרה לא אומתו. השרת לא הופעל.')
+       editor=await open(START)
+     }else if(latest!=='active')throw Error('המצב השתנה. ההפעלה נעצרה.')
    }
    notice('ממתין לחיבור פרטי מאובטח…')
    for(const delay of [5000,9000,14000,20000,25000,26000]){
@@ -31,8 +35,8 @@ async function connect(io){
    await focus(chat)
    throw Error('החיבור עדיין לא הושלם. אפשר להשלים כניסה ב־GitHub ולחזור לשיחה.')
  }finally{
-   if(editor)await close(editor,true)
-   for(const tab of dashboards)await close(tab,false)
+   if(editor&&ready)await close(editor)
+   for(const tab of dashboards)await close(tab)
    if(ready)notice('השיחה נפתחה.')
  }
 }
@@ -62,11 +66,11 @@ else{
      if(tab.url!==APP+'/entry')return false
      await api.tabs.reload(id);return true
    },
-   async close(id,editor){
+   async close(id){
      try{
        const tab=await api.tabs.get(id)
        if(tab.active||touched.has(id))return
-       if(!editor&&tab.url?.split('?')[0]!==made.get(id).split('?')[0])return
+       if(tab.url?.split('?')[0]!==made.get(id)?.split('?')[0])return
        await api.tabs.remove(id)
      }catch{}
    }

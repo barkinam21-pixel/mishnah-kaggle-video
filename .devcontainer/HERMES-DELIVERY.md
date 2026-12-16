@@ -1,3 +1,8 @@
+# Access race recovery · 2026-12-17
+
+- Based on d0e681e24a63b50a339c0a7873c2c678e67e8855. The extension now probes chat after billing checks and re-reads the pinned Codespace state. If another client already started the space or chat is available, join without a second start. If still stopped, require verified budget and allowance and recheck their 35-second freshness after the state probe. Unknown states fail closed. Failed launch retains the startup tab for diagnosis; successful cleanup never closes a tab that navigated away from its original URL or was touched by the user.
+- Executed nine focused old/new mocked-I/O comparisons in isolated V8 JavaScript. The updated 12-path launcher test source also ran in V8 with mocked Node assert/fs/vm adapters, including existing budget/account/unit checks. This is not a Node CLI, physical device, real browser or cold boot test. No model calls, billing changes, deployment or service restart. Existing live revision last documented c3ef3fe remains untouched. Next: run node test_pilot_access.cjs and full access packer on an isolated host, then owner device acceptance.
+
 # Evidence gate and launcher verification · 2026-12-16
 
 - Continued from feeb8d3c40c0f4b79bf847ee296b855a421d0def. Separate download Hermes-Access-16.zip SHA-256 2dbc899adf212b56d6a7caaa39271f20add63f2b82e4c9cb4580e6650a632ef8 contains access tools only. See HERMES-ACCESS-HE.md. The release packer also tests and emits the separate access archive. Owner desktop reported offline. No actual Edge, Android installation, SSH renewal or cold boot certification.
