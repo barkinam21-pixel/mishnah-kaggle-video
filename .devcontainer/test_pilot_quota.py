@@ -40,3 +40,13 @@ class Quota(unittest.TestCase):
             conn.return_value.getresponse.return_value.status=302
             with self.assertRaises(ValueError):q.get_go()
             self.assertEqual(conn.call_count,1)
+
+    def test_cached_deadline(self):
+        record=observation()
+        fresh=dict(eligible=True,observed=record['time'],go=q.windows(meters(),NOW))
+        with patch.object(q,'status',return_value=fresh),patch.object(q,'utc',return_value=NOW):
+            self.assertEqual(q.deadline(),NOW.timestamp()+180)
+            fresh['go']['weekly']['reset']=(NOW+dt.timedelta(seconds=7)).isoformat()
+            self.assertEqual(q.deadline(),NOW.timestamp()+7)
+            fresh['observed']-=181
+            self.assertIsNone(q.deadline())

@@ -132,15 +132,21 @@ _last=None
 def status():
     global _last
     with _lock:
-        if not _last or time.monotonic()-_last[0]>25:
-            _last=(time.monotonic(),collect())
+        try:stamp=(HOME/OBS).stat().st_mtime_ns
+        except OSError:stamp=None
+        if not _last or time.monotonic()-_last[0]>25 or stamp!=_last[2]:
+            _last=(time.monotonic(),collect(),stamp)
         return _last[1]
 
-def permitted():
+def deadline():
     data=status()
-    now=utc()
-    return bool(data['eligible'] and 0<=now.timestamp()-data['observed']<MAX_AGE
-                and all(dt.datetime.fromisoformat(m['reset'])>now for m in data['go'].values()))
+    now=utc().timestamp()
+    if not data['eligible'] or not 0<=now-data['observed']<MAX_AGE:return None
+    expiry=min([data['observed']+MAX_AGE]+[dt.datetime.fromisoformat(m['reset']).timestamp() for m in data['go'].values()])
+    return expiry if expiry>now else None
+
+def permitted():
+    return deadline() is not None
 
 if __name__=='__main__':
     print(json.dumps(collect(),indent=2))

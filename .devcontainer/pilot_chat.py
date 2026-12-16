@@ -13,7 +13,8 @@ model='deepseek-v4.1-flash'
 def db():
     return sqlite3.connect(DB,timeout=15)
 def private():
-    rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],timeout=12,stderr=subprocess.DEVNULL))
+    env={k:os.environ[k] for k in ('HOME','PATH','GH_TOKEN','GITHUB_TOKEN','GH_CONFIG_DIR') if k in os.environ}
+    rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],env=env,timeout=12,stderr=subprocess.DEVNULL))
     if [r['visibility'] for r in rows if r['sourcePort']==8765]!=['private']: raise RuntimeError('Private port required')
 def sources():
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -1381,7 +1382,17 @@ def stop_all_workers(signum=None,frame=None):
     stop_workers(processes)
     if signum is not None:raise SystemExit(0)
 
+class QuotaExpired(RuntimeError):
+    pass
+
 def run_worker(job,argv,stdin,env,cwd,timeout=600):
+    expiry=None
+    if 'OPENCODE_GO_API_KEY' in env:
+        import pilot_quota
+        expiry=pilot_quota.deadline()
+        if not expiry:raise QuotaExpired('quota unverified')
+        if not active_job(job):raise RuntimeError('Worker cancelled')
+
     with tempfile.TemporaryFile(mode='w+t',encoding='utf-8') as source:
         source.write(stdin);source.seek(0)
         with worker_lock:
@@ -1413,6 +1424,8 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
             while proc.poll() is None:
                 if shutdown_requested.is_set() or not active_job(job):
                     stop_worker(proc);cancelled=True;break
+                if expiry is not None and time.time()>=expiry:
+                    raise QuotaExpired('quota window ended')
                 if overflow.is_set() or time.monotonic()-started>timeout:
                     stop_worker(proc);raise RuntimeError('Worker output or time limit')
                 try:proc.wait(timeout=.2)
@@ -1537,6 +1550,8 @@ def work(i):
         state,reply=(packet['state'],packet['reply']) if isinstance(packet,dict) else ('done',packet)
         if out.returncode or state not in ('done','partial','paused'):raise RuntimeError()
         if not local_art:reply=reply.replace(os.environ['OPENCODE_GO_API_KEY'],'[redacted]')
+    except QuotaExpired:
+        state,reply='paused','תוקף אימות המכסות הסתיים. יש לבדוק את התוצרים לפני המשך.'
     except Exception as e:
         state,reply='paused','המשימה נעצרה. בדוק מה כבר בוצע לפני ניסיון נוסף. '+type(e).__name__
     with db() as c:

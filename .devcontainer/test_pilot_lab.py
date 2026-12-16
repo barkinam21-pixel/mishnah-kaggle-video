@@ -67,7 +67,7 @@ def browser(root):
                 page.close()
             b.close()
         print('360px and desktop, worker, task progress, manifest, draft isolation passed')
-    finally:p.port_ok.clear();srv.shutdown()
+    finally:p.port_ok.clear();srv.shutdown();srv.server_close()
 def offline(root):
     import os, subprocess, urllib.request, sys
     from unittest.mock import patch

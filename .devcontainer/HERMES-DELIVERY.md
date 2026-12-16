@@ -1,3 +1,8 @@
+# Candidate gate · bounded observation lifetime
+
+- From e7f0192. Revalidate at worker launch and stop credential-bearing process groups at the earliest observed meter reset or owner observation expiry. A fresh observation invalidates the cached dashboard result. Local workers need no Go credential. GitHub visibility checks no longer inherit the Go key. This is bounded external monitoring, not a guarantee that a provider cancels an already submitted request.
+- 85 discovered tests passed without the earlier socket warning. Separate pinned supervisor rehearsal passed rejection rollback and second activation. Seven pilot_quality tests and test_pilot_reasoning.py passed. Local median context 0.94 ms and fresh process 33.52 ms across 11 samples. History revalidation payload zero for 10 unchanged conditional reads. No measured inference. Final package results follow.
+
 # Local game and playback checkpoint
 
 - From 1e82fd1. /play input-story.html.txt end from town avoid gate plans from a reported location while excluding a blocked scene. Only an explicit and reachable reported position is stored by chat, file and content digest. Invalid locations do not overwrite the last good observation. Supports the existing static HTML section and Ren'Py choice subsets only, without executing uploaded content.

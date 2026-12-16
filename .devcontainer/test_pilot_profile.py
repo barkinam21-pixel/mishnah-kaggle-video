@@ -62,3 +62,8 @@ class Profile(unittest.TestCase):
                 state,reply=c.execute('select state,reply from jobs').fetchone()
                 self.assertEqual(state,'paused')
                 self.assertIn('מכסות',reply)
+
+    def test_expiry_while_worker_running(self):
+        with patch('pilot_quota.deadline',return_value=time.time()+.15):
+            with self.assertRaisesRegex(RuntimeError,'quota'):
+                p.run_worker(1,[sys.executable,'-c','import time;time.sleep(.8)'],'',{'OPENCODE_GO_API_KEY':'fixture'},self.root)

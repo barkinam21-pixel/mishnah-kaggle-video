@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
         browser.close()
     app.port_ok.clear()
     server.shutdown()
+    server.server_close()
     assert not app.active_job(2)
     assert app.arithmetic('כמה זה 1/3 + 2/3')=='1/3 + 2/3 = 1'
     assert app.arithmetic('2**9999') is None
