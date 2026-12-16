@@ -53,3 +53,10 @@ class Art(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('sunset.png',result.stdout)
             with Image.open(work/'sunset.png') as im:im.verify()
+
+    def test_reject_dc_audio(self):
+        out=io.BytesIO()
+        with wave.open(out,'wb') as audio:
+            audio.setparams((1,2,16000,0,'NONE','NONE'))
+            audio.writeframes(b'\x02\x00'*4000)
+        with self.assertRaises(ValueError):p.media_tools().check_encoded('wav',out.getvalue(),1)

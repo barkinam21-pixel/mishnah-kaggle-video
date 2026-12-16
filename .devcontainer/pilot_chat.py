@@ -1444,7 +1444,7 @@ def work(i):
         local=percent_result(prompt) or arithmetic(prompt)
         if prompt.startswith('/play '):
             import pilot_game
-            local=pilot_game.route(W/str(uuid.UUID(chat)),prompt)
+            local=pilot_game.route(W/str(uuid.UUID(chat)),prompt,c)
         if prompt.startswith('/forget '):
             match=re.fullmatch(r'/forget ([0-9]{1,12})',prompt.strip())
             changed=match and c.execute('update notes set active=0 where active=1 and id=?',(match[1],)).rowcount
@@ -1765,6 +1765,18 @@ async function receiptsFor(id,items){
         img.src='/preview/'+id+'/'+encodeURIComponent(name)
         article.insertBefore(img,article.querySelector('button'))
       }
+      if(/\.(gif|mp4|wav)$/i.test(name)){
+        const preview=button('תצוגה מקדימה · '+name,()=>{
+          const tag=/\.gif$/i.test(name)?'img':/\.wav$/i.test(name)?'audio':'video'
+          const media=node(tag,'')
+          media.className='preview';media.controls=true;media.playsInline=true
+          media.setAttribute('aria-label',name);media.alt=name
+          media.onerror=()=>media.replaceWith(node('small','אין תצוגה בדפדפן הזה'))
+          media.src='/preview/'+id+'/'+encodeURIComponent(name)
+          preview.replaceWith(media)
+        })
+        article.insertBefore(preview,article.querySelector('button'))
+      }
       article.insertBefore(link,article.querySelector('button'))
    }
  }catch{}
@@ -1864,7 +1876,7 @@ async function displayFiles(){
        if(box.value.trim()){note.textContent='יש לסיים קודם את הטיוטה';return}
        box.value='/play '+name+' ending';dialog.close();box.focus()
        box.setSelectionRange(box.value.length-6,box.value.length)
-       statusBox.textContent='החלף את ending בשם היעד. מסלול מקומי מ־start ללא הפעלת המשחק.'
+       statusBox.textContent='בחר שם יעד. לדיווח מיקום הוסף from town, לדילוג על מקום הוסף avoid gate. המשחק לא מופעל.'
      }))
    }
    const formats={png:['img','image/png'],gif:['img','image/gif'],wav:['audio','audio/wav'],mp4:['video','video/mp4']}
@@ -2352,6 +2364,12 @@ PAGE=HTML.encode()
 PAGE_GZ=gzip.compress(PAGE,compresslevel=5)
 feed=JobFeed()
 csrf=secrets.token_urlsafe(32)
+def preview_mime(extension,data):
+    if extension=='.png' and data.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png'
+    if extension=='.gif' and data[:6] in (b'GIF89a',b'GIF87a'):return 'image/gif'
+    if extension=='.wav' and data[:4]==b'RIFF' and data[8:12]==b'WAVE':return 'audio/wav'
+    if extension=='.mp4' and data[4:8]==b'ftyp':return 'video/mp4'
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def known_host(self):
@@ -2523,12 +2541,13 @@ class Handler(BaseHTTPRequestHandler):
             root=W/parts[2]
             if root.is_symlink():return self.deny('path')
             if self.path.startswith('/preview/'):
-                if len(parts)!=4 or parts[3] not in files(root) or not parts[3].lower().endswith('.png'):return self.send_error(404)
+                if len(parts)!=4 or parts[3] not in files(root):return self.send_error(404)
                 path=root/parts[3]
                 if path.stat().st_size>16000000:return self.send_error(413)
                 data=path.read_bytes()
-                if not data.startswith(b'\x89PNG\r\n\x1a\n'):return self.send_error(415)
-                return self.send(data,'image/png')
+                mime=preview_mime(path.suffix.lower(),data)
+                if not mime:return self.send_error(415)
+                return self.send(data,mime)
             if len(parts)==3:return self.send(json.dumps(files(root)).encode())
             if len(parts)==4 and parts[3] in files(root):return self.send((root/parts[3]).read_bytes(),'application/octet-stream')
             return self.send_error(404)

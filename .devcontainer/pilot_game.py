@@ -2,6 +2,7 @@
 from collections import deque
 from html.parser import HTMLParser
 import re
+import hashlib
 
 ID = r'[A-Za-z_][A-Za-z_0-9]{0,63}'
 
@@ -77,7 +78,7 @@ def renpy(text):
     return graph
 
 
-def plan(text, kind, goal):
+def plan(text, kind, goal, start='start', avoid=None):
     if len(text.encode()) > 32000:
         raise ValueError('size')
     if kind=='html':
@@ -93,8 +94,10 @@ def plan(text, kind, goal):
         raise ValueError('format')
     if 'start' not in graph or any(dst not in graph for edges in graph.values() for _,dst in edges):
         raise ValueError('missing node')
-    pending = deque([('start',[])])
-    seen = {'start'}
+    if start not in graph or (avoid is not None and (avoid not in graph or avoid==start)):
+        raise ValueError('unknown or excluded current location')
+    pending = deque([(start,[])])
+    seen = {start,avoid}
     while pending:
         node,path = pending.popleft()
         if node==goal:
@@ -106,17 +109,28 @@ def plan(text, kind, goal):
     raise ValueError('unreachable')
 
 
-def route(root, prompt):
-    match=re.fullmatch(r'/play ((?:[a-f0-9]{8}-)?input-[\w.-]+\.(rpy|html)\.txt) ('+ID+r')',prompt.strip())
+def route(root, prompt, db=None):
+    match=re.fullmatch(r'/play ((?:[a-f0-9]{8}-)?input-[\w.-]+\.(rpy|html)\.txt) ('+ID+r')(?: from ('+ID+r'))?(?: avoid ('+ID+r'))?',prompt.strip())
     if not match:
         return 'למסלול מקומי יש לצרף קובץ משחק דרך קבצים ולבחור תכנון מסלול.'
-    name,kind,goal = match.groups()
+    name,kind,goal,reported,avoid = match.groups()
     try:
         path=root/name
         if root.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size>32000:
             raise ValueError('file')
-        choices=plan(path.read_text(encoding='utf-8'),kind,goal)
-        return ('מסלול סטטי מ־start אל '+goal+' · המשחק לא הופעל.\n'+
+        text=path.read_text(encoding='utf-8')
+        start=reported or 'start'
+        if db is not None:
+            db.execute('''create table if not exists pilot_games(chat text,file text,digest text,current text,
+                primary key(chat,file,digest))''')
+            key=(root.name,name,hashlib.sha256(text.encode()).hexdigest())
+            saved=db.execute('select current from pilot_games where chat=? and file=? and digest=?',key).fetchone()
+            if saved and not reported:start=saved[0]
+        choices=plan(text,kind,goal,start,avoid)
+        if db is not None and reported:
+            db.execute('insert or replace into pilot_games values(?,?,?,?)',(*key,start))
+        if not choices:return 'המיקום שדווח כבר נמצא ביעד '+goal
+        return ('מסלול סטטי מ־'+start+' אל '+goal+' · המשחק לא הופעל.\n'+
                 '\n'.join(f'{i}. {title}' for i,title in enumerate(choices,1)))
     except (OSError,ValueError,AssertionError):
         return 'לא נמצא מסלול סטטי מאומת. נתמכים תפריטי jump פשוטים או קישורי HTML פנימיים בין מקטעים, ללא תנאים או סקריפטים.'

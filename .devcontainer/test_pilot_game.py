@@ -43,3 +43,20 @@ label archive:
                 state,reply=c.execute('select state,reply from jobs').fetchone()
                 self.assertEqual(state,'done')
                 self.assertIn('1. → finale',reply)
+
+    def test_replan(self):
+        import tempfile,sqlite3
+        from pathlib import Path
+        text='<section id="start"><a href="#a">path A</a><a href="#b">path B</a></section><section id="a"><a href="#end">end A</a></section><section id="b"><a href="#end">end B</a></section><section id="end">done</section>'
+        with tempfile.TemporaryDirectory() as folder,sqlite3.connect(':memory:') as db:
+            root=Path(folder)
+            file=root/'input-story.html.txt'
+            file.write_text(text)
+            cmd='/play '+file.name+' end'
+            self.assertIn('path B',g.route(root,cmd+' avoid a',db))
+            self.assertIn('end B',g.route(root,cmd+' from b',db))
+            self.assertNotIn('path B',g.route(root,cmd,db))
+            self.assertNotIn('end A',g.route(root,cmd+' from missing',db))
+            self.assertIn('end B',g.route(root,cmd,db))
+            file.write_text(text+' ')
+            self.assertIn('path A',g.route(root,cmd,db))

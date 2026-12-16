@@ -1,3 +1,8 @@
+# Local game and playback checkpoint
+
+- From 1e82fd1. /play input-story.html.txt end from town avoid gate plans from a reported location while excluding a blocked scene. Only an explicit and reachable reported position is stored by chat, file and content digest. Invalid locations do not overwrite the last good observation. Supports the existing static HTML section and Ren'Py choice subsets only, without executing uploaded content.
+- On-demand inline GIF, WAV and MP4 previews use fixed MIME and signature checks on the same protected route as PNG. WAV acceptance checks decoded per-tone polarity, clipping, channel count and sample rate. Eleven media/game cases, the five real format encoders and a Chromium half-second audio preview passed. No model-based image generation or broad UI control.
+
 # Native planning and context checkpoint
 
 - Inspected pinned upstream 1c995639c17da957365945abb9967d30c7cc0cca including run_agent.py, agent/agent_init.py, agent/turn_facade.py, tools/todo_tool.py and agent/verification_stop.py. This is source inspection, not a probe of the owner installation. Native init constructs _todo_store separately from tool registration. WorkPlan uses that store when present to update pending checks and failure recovery after observed actions. It reopens verification after another edit. The existing per-file hash checks remain authoritative. No new terminal or delegate grant. Live agents still have restricted dispatch. Disable extra context-file loading, native memory injection and background review. Keep the existing scoped SQLite recall and explicit notes rather than injecting private context into public research or reviewers.

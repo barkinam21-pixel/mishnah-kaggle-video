@@ -76,8 +76,15 @@ def check_encoded(kind,data,expected):
     if kind=='wav':
         with wave.open(io.BytesIO(data)) as audio:
             samples=audio.readframes(audio.getnframes())
-            if len(samples)!=expected*8000 or not any(samples):
+            if (audio.getnchannels(),audio.getsampwidth(),audio.getframerate())!=(1,2,16000):
+                raise ValueError('wrong PCM format')
+            if len(samples)!=expected*8000:
                 raise ValueError('missing audio')
+            import struct
+            for i in range(expected):
+                segment=struct.unpack_from('<4000h',samples,i*8000)
+                if min(segment)>-100 or max(segment)<100 or max(map(abs,segment))>=32767:
+                    raise ValueError('silent, offset or clipped tone')
     elif kind in ('gif','png'):
         from PIL import Image
         with Image.open(io.BytesIO(data)) as image:
