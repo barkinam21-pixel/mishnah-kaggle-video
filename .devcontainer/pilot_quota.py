@@ -150,3 +150,34 @@ def permitted():
 
 if __name__=='__main__':
     print(json.dumps(collect(),indent=2))
+
+def meter_end(data):
+    return min(dt.datetime.fromisoformat(m['reset']).timestamp() for m in data['go'].values())
+
+def renew(previous,hard_end):
+    """A running worker can only extend on a new, fully verified observation before expiry."""
+    if utc().timestamp()>=previous:return None
+    try:stamp=(HOME/OBS).stat().st_mtime_ns
+    except OSError:return None
+    old=_last
+    if not old:return None
+    if stamp==old[2]:
+        if not old[1]['eligible']:return None
+        now=utc().timestamp()
+        observed=old[1]['observed']
+        if not 0<=now-observed<MAX_AGE or observed>=previous:return None
+        new=min(hard_end,observed+MAX_AGE,meter_end(old[1]))
+        return new if new>now else None
+    # Do not block a worker's watchdog on network I/O. Refresh separately.
+    return _refresh_async(previous,stamp)
+
+_refresh_lock=threading.Lock()
+_refresh_stamp=None
+def _refresh_async(previous,stamp):
+    global _refresh_stamp
+    # Single flight, including across concurrent jobs.
+    with _refresh_lock:
+        if _refresh_stamp!=stamp:
+            _refresh_stamp=stamp
+            threading.Thread(target=status,daemon=True).start()
+    return previous

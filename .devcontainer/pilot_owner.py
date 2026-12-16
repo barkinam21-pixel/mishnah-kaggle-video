@@ -21,6 +21,8 @@ def budget_line(rows):
     if len(rows)!=1:return
     line=rows[0]
     if q.budget_blocked(line):return line
+    if re.fullmatch(r'Account '+re.escape(q.OWNER)+r' · Codespaces \$0\.00 / \$0\.00 spent 100% Usage blocked',line):
+        return 'Codespaces $0.00 Usage blocked' 
     if re.fullmatch(r'Codespaces (?:Product )?(?:Budget )?\$0(?:\.00)? (?:Stop usage )?Usage blocked',line):
         return 'Codespaces $0.00 Usage blocked'
 
@@ -58,7 +60,7 @@ def packet_for(ref):
     require(files['SHA256SUMS']==expected and digest(root/'SHA256SUMS')==(ROOT/'candidate.sha256').read_text().strip(),'modified package')
     return dict(pin=digest(root/'SHA256SUMS'),files=files)
 
-def transmit(record,packet,ref,page):
+def transmit(record,packet,ref,page,session=None):
     # Fresh random destination per session. Only the two owner helpers are copied.
     available()
     folder='.hermes-owner-'+os.urandom(12).hex()
@@ -66,12 +68,18 @@ def transmit(record,packet,ref,page):
     env={k:v for k,v in os.environ.items() if k not in ('GH_DEBUG','OPENCODE_GO_API_KEY')}
     def run(args):
         subprocess.run(args,check=True,timeout=45,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    run(ssh+['mkdir -m 700 '+folder])
-    run(['gh','codespace','cp','-c',q.SPACE,str(ROOT/'pilot_switch.py'),str(ROOT/'pilot_quota.py'),'remote:'+folder+'/'])
+    if session and not ref:
+        folder=session['folder']
+        require(re.fullmatch(r'\.hermes-owner-[0-9a-f]{24}',folder),'session path')
+    else:
+        run(ssh+['mkdir -m 700 '+folder])
+        run(['gh','codespace','cp','-c',q.SPACE,str(ROOT/'pilot_switch.py'),str(ROOT/'pilot_quota.py'),'remote:'+folder+'/'])
+        if session is not None and not ref:session['folder']=folder
     command='python3 -I -B '+folder+'/pilot_switch.py'
     if ref:command+=' --activate '+ref
     with subprocess.Popen(ssh+[command],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,text=True,encoding='utf-8') as proc:
+        require(0<=time.time()-record['time']<90,'Stale owner check')
         proc.stdin.write(json.dumps(dict(packet,observation=record))+'\n')
         proc.stdin.flush()
         success=False

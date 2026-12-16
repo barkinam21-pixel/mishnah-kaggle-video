@@ -1391,6 +1391,7 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
         import pilot_quota
         expiry=pilot_quota.deadline()
         if not expiry:raise QuotaExpired('quota unverified')
+        hard_end=pilot_quota.meter_end(pilot_quota.status())
         if not active_job(job):raise RuntimeError('Worker cancelled')
 
     with tempfile.TemporaryFile(mode='w+t',encoding='utf-8') as source:
@@ -1419,6 +1420,7 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
         ]
         for reader in readers:reader.start()
         started=time.monotonic()
+        next_check=started+2
         cancelled=False
         try:
             while proc.poll() is None:
@@ -1426,6 +1428,10 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
                     stop_worker(proc);cancelled=True;break
                 if expiry is not None and time.time()>=expiry:
                     raise QuotaExpired('quota window ended')
+                if expiry is not None and time.monotonic()>=next_check:
+                    expiry=pilot_quota.renew(expiry,hard_end)
+                    if not expiry:raise QuotaExpired('owner authorization expired')
+                    next_check=time.monotonic()+2
                 if overflow.is_set() or time.monotonic()-started>timeout:
                     stop_worker(proc);raise RuntimeError('Worker output or time limit')
                 try:proc.wait(timeout=.2)
@@ -2222,7 +2228,13 @@ if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document
 async function send(p,clear,voice=false){cancelVoice();if(!p.trim()||$('#send').disabled)return
 if(p.trimStart().startsWith('/')&&p.includes('קובץ מצורף:')){statusBox.textContent='לא ניתן לשלב קובץ פרטי ופקודה';return}
 let id=chat;$('#send').disabled=true
-try{const ack=await submitOnce(id,p)
+try{
+if(typeof window.hermesBeforeSend==='function'){
+ statusBox.textContent='בודק זמינות ומכסות…'
+ await window.hermesBeforeSend()
+ if(chat!==id)return
+}
+const ack=await submitOnce(id,p)
 if(voice&&hands.checked&&id===chat&&!document.hidden){voiceJob=ack.id;previous=''}
 if(clear&&id===chat&&box.value===p)box.value=''
 if(clear&&id!==chat&&drafts.get(id)===p)drafts.delete(id)

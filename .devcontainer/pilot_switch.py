@@ -164,14 +164,25 @@ if not importlib.util.find_spec('run_agent'):raise RuntimeError()
     subprocess.run([str(python),'-I','-B','-c',code,str(new.parent)],env={'PATH':os.environ['PATH'],'HOME':str(home.parent.parent)},
                    check=True,timeout=30,capture_output=True)
 
+def verify_previous(old):
+    if old.parent.name=='c3ef3fe':
+        require(digest(old)=='22b70effeae0bc7f7fa52637cf8e2989fea6ab1da6870919e6215085229f469f','unexpected current release')
+        manifest=''
+        for name in ('coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py','pilot_video.py'):
+            file=old.parent/name
+            require(not file.is_symlink() and file.is_file(),'missing rollback dependency')
+            manifest+=digest(file)+'  '+name+'\n'
+        require(hashlib.sha256(manifest.encode()).hexdigest()=='d4262c922710ce4a52375ecd00976327b4dc9249f441e5794be53b5212057bb3','rollback hash')
+    elif old.parent.name=='bd59044':require(digest(old)==OLD,'old digest')
+    else:
+        require(re.fullmatch('[a-f0-9]{40}',old.parent.name) and (old.parent/'SHA256SUMS').is_file(),'unsupported baseline')
+        require(all(digest(old.parent/n)+'  '+n in (old.parent/'SHA256SUMS').read_text().splitlines() for n in FILES),'baseline integrity')
+
 def activate(home,ref,packet):
     private()
     old=(home/'current-chat.py').resolve(strict=True)
     require(old.parent.parent==home/'releases' and old.name=='pilot_chat.py','old path')
-    if old.parent.name=='bd59044':require(digest(old)==OLD,'old digest')
-    else:
-        require(re.fullmatch('[a-f0-9]{40}',old.parent.name) and (old.parent/'SHA256SUMS').is_file(),'unsupported baseline')
-        require(all(digest(old.parent/n)+'  '+n in (old.parent/'SHA256SUMS').read_text().splitlines() for n in FILES),'baseline integrity')
+    verify_previous(old)
     require(all((old.parent/n).is_file() for n in FILES if n not in ('pilot_game.py','pilot_quota.py','pilot_media.py')),'rollback incomplete')
     require(ready(old),'old readiness')
     identity=processes(home)
