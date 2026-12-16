@@ -8,6 +8,7 @@ js="""
 const assert=require('node:assert/strict')
 let rec,callback,delay,chat='a',csrf='test',out=[],spoken=[]
 const controls={}
+let rows=[['a','q','right','done']]
 function $(name){return controls[name]??={classList:{add(){},remove(){}},replaceChildren(){},addEventListener(){}}}
 const box=$('textarea'),window={speechSynthesis:{}},document={hidden:false},statusBox={}
 const stop=()=>{},glyph=()=>{},send=(...args)=>out.push(args),speak=t=>spoken.push(t)
@@ -34,10 +35,14 @@ result('changed')
 box.value='edited'
 callback()
 assert.equal(out.length,0)
+result('הרמס הקרא תשובה אחרונה')
+assert.deepEqual(spoken,['right'])
+assert.equal(box.value,'')
+spoken=[]
 result('question')
 callback()
 assert.deepEqual(out,[['question',true,true]])
-let ids=['1','2'],rows=[['a','q','wrong','done'],['a','q','right','done']]
+let ids=['1','2'];rows=[['a','q','wrong','done'],['a','q','right','done']]
 voiceJob='2'
 function refreshFixture(){
 """+playback+"""

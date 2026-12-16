@@ -304,6 +304,18 @@ RELEASE=SOURCE.parent.name if SOURCE.parent.parent.name=='releases' else 'source
 SOURCE_SHA256=hashlib.sha256(SOURCE.read_bytes()).hexdigest()
 checkpoint=contextvars.ContextVar('pilot_output',default=None)
 
+def check_bundle(root):
+    """Catch incomplete source transfers before touching the live database."""
+    names=('pilot_chat.py','pilot_game.py','pilot_media.py','pilot_video.py',
+           'coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py')
+    try:
+        for name in (*names,'SHA256SUMS'):
+            if (root/name).is_symlink():raise RuntimeError('Linked release source')
+        expected=''.join(hashlib.sha256((root/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in names)
+        if (root/'SHA256SUMS').read_text()!=expected:raise RuntimeError('Release digest mismatch')
+    except OSError as e:
+        raise RuntimeError('Incomplete release bundle') from e
+
 def init_recovery(c):
     c.execute('create table if not exists pilot_requests(request text primary key,job integer unique not null)')
     c.execute('create table if not exists pilot_resume(parent integer primary key,child integer unique,origin integer not null)')
@@ -1210,7 +1222,7 @@ def execute_request(req,a):
 
 def attach(root,name,text):
     """Store plain UTF-8 only. Never make an upload importable or a project policy file."""
-    if root.is_symlink() or not isinstance(name,str) or not re.fullmatch(r'[\w-][\w.-]{0,60}\.(txt|md|py|js|ts|jsx|tsx|json|csv|html|css|sql|rs|java|go|c|cpp|yaml|yml)',name,re.I):
+    if root.is_symlink() or not isinstance(name,str) or not re.fullmatch(r'[\w-][\w.-]{0,60}\.(txt|md|rpy|py|js|ts|jsx|tsx|json|csv|html|css|sql|rs|java|go|c|cpp|yaml|yml)',name,re.I):
         raise ValueError()
     if not isinstance(text,str) or not text.strip() or len(text.encode())>32000 or '\x00' in text:raise ValueError()
     if re.search(r'(?i)-----BEGIN [\w ]*PRIVATE KEY|\b(?:password|token|secret|api[_-]?key|authorization)\b["\x27 ]*[:=]|gh[pousr]_[\w]{15,}|github_pat_|sk-[a-z0-9_-]{16,}',text):
@@ -1360,6 +1372,9 @@ def work(i):
         if not target:return
         chat,prompt=target
         local=percent_result(prompt) or arithmetic(prompt)
+        if prompt.startswith('/play '):
+            import pilot_game
+            local=pilot_game.route(W/str(uuid.UUID(chat)),prompt)
         if prompt.startswith('/forget '):
             match=re.fullmatch(r'/forget ([0-9]{1,12})',prompt.strip())
             changed=match and c.execute('update notes set active=0 where active=1 and id=?',(match[1],)).rowcount
@@ -1734,7 +1749,7 @@ dialog.addEventListener('close',clearMedia)
 async function displayFiles(){
  show('קבצים');let id=chat
  const picker=node('input','');picker.type='file';picker.hidden=true
- picker.accept='.txt,.md,.py,.js,.ts,.tsx,.jsx,.csv,.json,.html,.css,.sql,.rs,.go,.java,.c,.cpp,.yaml,.yml'
+ picker.accept='.txt,.md,.rpy,.py,.js,.ts,.tsx,.jsx,.csv,.json,.html,.css,.sql,.rs,.go,.java,.c,.cpp,.yaml,.yml'
  const upload=button('צירוף טקסט או קוד',()=>picker.click())
  const note=node('small','עד 32KB. בחירה שומרת עותק בשיחה. בשליחה התוכן עשוי לעבור למודל. אין לצרף סודות.')
  note.setAttribute('role','status')
@@ -1767,6 +1782,14 @@ async function displayFiles(){
       if(box.value.trimStart().startsWith('/')||box.value.includes('קובץ מצורף:')||box.value.length>11800)return
       box.value+='\nקובץ מצורף: '+name+'\n';dialog.close();box.focus();box.setSelectionRange(0,0)
    }))
+   if(/^(?:[a-f0-9]{8}-)?input-.*\.(rpy|html)\.txt$/.test(name)){
+     panel.append(button('תכנון מסלול במשחק',()=>{
+       if(box.value.trim()){note.textContent='יש לסיים קודם את הטיוטה';return}
+       box.value='/play '+name+' ending';dialog.close();box.focus()
+       box.setSelectionRange(box.value.length-6,box.value.length)
+       statusBox.textContent='החלף את ending בשם היעד. מסלול מקומי מ־start ללא הפעלת המשחק.'
+     }))
+   }
    const formats={png:['img','image/png'],gif:['img','image/gif'],wav:['audio','audio/wav'],mp4:['video','video/mp4']}
    let ext=name.split('.').pop().toLowerCase()
    if(!Object.prototype.hasOwnProperty.call(formats,ext))continue
@@ -1793,6 +1816,7 @@ $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
 $('#install').onclick=()=>{
  show('כניסה מהירה')
+ panel.append(node('p','במצב דיבור ושליחה אפשר לומר ״הרמס הקרא תשובה אחרונה״ או ״הרמס פתח קבצים״, ״הרמס פתח משימות״ ו״הרמס פתח זיכרון״. הפקודות אינן נשלחות למודל. זיהוי הדיבור תלוי בדפדפן.'))
  if(promptInstall)panel.append(button('הוספה למסך הבית',async()=>{const p=promptInstall;if(p){promptInstall=null;dialog.close();await p.prompt()}}))
  const link=node('a','כניסה ישירה לשיחה דרך GitHub')
  link.href='/entry';link.onclick=e=>{if(box.value){e.preventDefault();window.open('/entry','_blank','noopener')}}
@@ -1848,6 +1872,15 @@ $('#mic').onclick=()=>{
     if(rec!==r)return
     resetMic()
     if(!ok||!auto||!speech||speech.startsWith('/')||speech!==box.value||document.hidden)return
+    const command=speech.replace(/[.?!,]+$/,'').trim()
+    if(command==='הרמס הקרא תשובה אחרונה'){
+      box.value=''
+      const last=rows.slice().reverse().find(row=>row[0]===chat&&row[3]==='done'&&row[2])
+      if(last)speak(last[2]);else statusBox.textContent='אין תשובה להקראה בשיחה זו'
+      return
+    }
+    const target=new Map([['הרמס פתח קבצים','#files'],['הרמס פתח משימות','#tasks'],['הרמס פתח זיכרון','#memory'],['הרמס פתח כניסה מהירה','#install']]).get(command)
+    if(target){box.value='';$(target).click();return}
     undoVoice.hidden=false
     voiceTimer=setTimeout(()=>{
       undoVoice.hidden=true
@@ -2477,13 +2510,14 @@ if __name__=='__main__':
         sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
     if sys.argv[1:]==['critique']:critique();sys.exit()
     if sys.argv[1:] in (['worker'],['worker','local-art']):agent();sys.exit()
+    if P==INSTALL:check_bundle(SOURCE.parent)
     # Wait before binding or changing tasks, even if port registration is slow.
     delay=2
     while not verify_port():
         time.sleep(delay)
         delay=min(30,delay*2)
     if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
-    missing=[name for name in ('coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py','pilot_media.py','pilot_video.py')
+    missing=[name for name in ('pilot_game.py','coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py','pilot_media.py','pilot_video.py')
              if not SOURCE.with_name(name).is_file()]
     if missing:raise RuntimeError('Incomplete release: '+','.join(missing))
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']

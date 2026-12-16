@@ -36,6 +36,7 @@ def browser(root):
     with p.db() as c:
         c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
         c.execute('create table pilot_phase(job integer primary key,label)')
+        p.init_recovery(c)
         c.execute('insert into jobs values(1,?,?,NULL,"running")',(str(uuid.uuid4()),'בדיקת התקדמות'))
     p.phase(1,'תכנון')
     threading.Thread(target=srv.serve_forever,daemon=True).start()
@@ -66,7 +67,7 @@ def browser(root):
                 page.close()
             b.close()
         print('360px and desktop, worker, task progress, manifest, draft isolation passed')
-    finally:srv.shutdown()
+    finally:p.port_ok.clear();srv.shutdown()
 def offline(root):
     import os, subprocess, urllib.request, sys
     from unittest.mock import patch
@@ -75,6 +76,7 @@ def offline(root):
         c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
         c.execute('create table notes(id integer primary key,note,active)')
         c.execute('create table pilot_phase(job integer primary key,label)')
+        p.init_recovery(c)
     chat=str(uuid.uuid4())
     for i,cmd in enumerate(['/remember hello','/undo','/versions','/restore 1','/notes'],1):
         with p.db() as c:c.execute("insert into jobs values(?,?,?,NULL,'queued')",(i,chat,cmd))

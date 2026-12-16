@@ -23,4 +23,17 @@ class Entry(unittest.TestCase):
     def test_private(self):
         self.assertEqual(p.referenced_input('/research read input-demo.py.txt'),None)
         self.assertEqual(p.referenced_input('קובץ מצורף: input-demo.py.txt'),'input-demo.py.txt')
+
+class Release(unittest.TestCase):
+    def test_no_incomplete_bundle(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            files=['pilot_chat.py','pilot_game.py','pilot_media.py','pilot_video.py','coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py']
+            for f in files:(root/f).write_text(f)
+            with self.assertRaises(RuntimeError):p.check_bundle(root)
+            (root/'SHA256SUMS').write_text(''.join(hashlib.sha256(f.encode()).hexdigest()+'  '+f+'\n' for f in files))
+            p.check_bundle(root)
+            (root/'pilot_game.py').write_text('different')
+            with self.assertRaises(RuntimeError):p.check_bundle(root)
 if __name__=='__main__':unittest.main()

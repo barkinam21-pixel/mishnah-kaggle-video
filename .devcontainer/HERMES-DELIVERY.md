@@ -1,3 +1,10 @@
+# Lab checkpoint · local accessibility and game routes
+
+- Prior 9083436. Source-only candidate now needs seven Python files **and SHA256SUMS** in stage_pilot.sh order. The selected server validates before opening SQLite. A missing, modified or linked source fails closed. This detects transfer mistakes, not authenticity. Verify the digest manifest against a trusted git revision independently. Old bd59044 source and supervisor remain untouched.
+- Opt-in hands-free mode recognizes exact Hebrew commands after mic activation to read the last completed answer in this chat and open files, tasks, memory or installation. See quick entry for wording. Commands use local UI handlers. Recognition may use the browser vendor's service. No background listening. JS fixtures passed, device testing remains.
+- Optional local static game route. Upload a small UTF-8 story.rpy or story.html through files. Clear the attachment draft, reopen files, select תכנון מסלול במשחק and replace ending with the goal label. Or use /play input-story.rpy.txt finale. Supports four-space Ren'Py label start, menu, quoted choices and jump, or HTML sections with IDs and fragment anchors. Shortest path with cycle detection and fail-closed unsupported syntax. No code execution, live game control, conditionals or arbitrary RPG support. Four route tests including a real temporary upload/queue passed.
+- Windows and Android decision remains the shared installable client. A WebView still faces the private proxy. No new OAuth client, native package, lifecycle permissions or browser credentials. Retain direct /entry shortcut plus installed /home wake handler. Tests use a local GitHub stand-in only.
+
 # Lab checkpoint · bounded parallel work
 
 - Prior source 4677f2e. Four regressions reproduced before the fix. Missing original task after a read/edit, ignored second read, serial research, unrequested file mutation for an explanation. Five planning cases now pass including one failed branch and a hard four-search limit. Full discovery passed 60 tests before adding the fifth case. Scripted model and MCP responses, no inference.
