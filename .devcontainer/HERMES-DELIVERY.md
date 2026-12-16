@@ -1,3 +1,8 @@
+# Owner-side connection checkpoint
+
+- From 3428cfb. See HERMES-OWNER.md and the owner ZIP produced by stage_pilot.sh. pilot_owner.py reads the owner dashboards in a separate local Edge/Chromium profile and uses authenticated GitHub CLI only against the named running Codespace. No key copy, login automation, token extraction, settings change or new server. Update requires a full approved revision matching the packaged source, a current matched owner/workspace, direct Go meters, an explicit zero blocking budget, successful preflight and an authenticated external /entry and /ready readback. Default check does not select a release.
+- Ten operator, switch and metering tests passed including mocked official UI origins in Chromium and negative account, status and data checks. No live console, SSH, balance or account activity proven. The strict selectors, API response fields, SSH environment and installed dependencies must be verified with the owner. Unknowns block promotion. A three-minute interactive observation is a limitation for permanent autonomous operation.
+
 # Offline cutover checkpoint · no live deployment
 
 - Built pilot_switch.py for an owner-authorized SSH session. It verifies the target Codespace, private port, selected source and readiness hashes, exact pilot-start.sh hash, lock descriptor, direct child and loopback socket, fresh usage, candidate integrity and dependency imports. Idle transaction plus a second SQLite backup connection, immutable release directories and an atomic symlink retain the prior complete release. New versions reject POST while external acceptance is pending. Failure attempts an idle-only code rollback. Unrecognized processes or an active queue require operator recovery. Never restore an old database.
