@@ -43,8 +43,13 @@ def sources():
             else:
                 if not all(re.fullmatch(r'[\w-][\w.-]*',p) for p in path.split('/')):raise ValueError()
                 urls[source]=f'https://raw.githubusercontent.com/{repo}/{ref}/'+urllib.parse.quote(path)
-        with urllib.request.urlopen(urllib.request.Request(urls[source],headers={'User-Agent':'HermesPilot/1.0'}),timeout=12) as res:
-            raw=res.read(6000001 if source=='tree' else 500000)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(urls[source],headers={'User-Agent':'HermesPilot/1.0'}),timeout=12) as res:
+                raw=res.read(6000001 if source=='tree' else 500000)
+        except urllib.error.HTTPError as err:
+            if exact and (err.code==429 or (err.code==403 and err.headers.get('X-RateLimit-Remaining')=='0')):
+                return json.dumps(dict(pilot_status='rate_limit'))
+            raise
         if source=='code':return urls[source]+'\n'+raw[:7500].decode(errors='replace')
         if source=='tree':
             if len(raw)>6000000:return 'Tree too large. Ask for specific paths.'
@@ -927,8 +932,8 @@ def repository_brief(prompt):
     if not re.search('[a-z]',value) or '..' in value or not value.split('/')[1]:return ''
     return value
 
-def verify_repo(repo):
-    value=public_lookup('github','repo:'+repo)
+def verify_repo(repo,value=None):
+    if value is None:value=public_lookup('github','repo:'+repo)
     url='https://github.com/'+repo
     links=evidence('github',value)
     for item in json.loads(value):
@@ -1046,7 +1051,8 @@ def execute_request(req,a):
     sources_seen=[]
     seen=set()
     errors=0
-    model_calls=model_ms=tools_ms=0
+    model_calls=model_ms=0
+    tools_ms=req.get('lookup_ms',0)
     delta_ms=None
     actions=[]
     ledger=[]
@@ -1103,7 +1109,7 @@ def execute_request(req,a):
             return finish(False,'נדרש מקור ציבורי ברור. לחיפוש עם מסמך Office יש לציין מאגר GitHub ציבורי אחד במבנה owner/repo, ללא קובץ מצורף. למחקר אחר אפשר להשתמש בכפתור מחקר.')
         if req.get('_guard') and not active_job(req['job']):return finish(False)
         phase(req['job'],'חיפוש ואימות מאגר ציבורי ב־GitHub')
-        try:source_url,metadata=verify_repo(repo)
+        try:source_url,metadata=verify_repo(repo,req.get('verified_lookup'))
         except (ValueError,TypeError,OSError,subprocess.SubprocessError):
             return finish(False,'לא הצלחתי לאמת את המאגר הציבורי ב־GitHub. יצירת המסמך נעצרה.')
         sources_seen.append(source_url)
@@ -1453,6 +1459,36 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
                 if worker_processes.get(job) is proc:worker_processes.pop(job,None)
 
 
+repo_retry_after=0.0
+class SourceBlocked(Exception):pass
+
+def preflight_repo(i,prompt,root,payload):
+    global repo_retry_after
+    formats=requested(prompt)
+    if not formats:return
+    repo=repository_brief(prompt)
+    if repo is None:return
+    payload.update(history=[],notes=[])
+    if not repo or not set(formats)<={'docx','pptx','xlsx'}:
+        raise SourceBlocked('ליצירת מסמך ממקור ציבורי יש לציין מאגר GitHub אחד במבנה owner/repo ללא צירוף קובץ פרטי.')
+    # A completed checkpoint must not depend on Internet availability.
+    if set(formats)<=recovered(i,root).keys():return
+    limited='מכסת החיפוש הציבורי ב־GitHub מוגבלת כעת. יצירת המסמך נעצרה לפני הפנייה למודל. אפשר לנסות שוב מאוחר יותר.'
+    if time.monotonic()<repo_retry_after:raise SourceBlocked(limited)
+    phase(i,'אימות מקור ציבורי לפני הפעלת המודל')
+    try:
+        result=run_worker(i,[str(py),'-I',str(SOURCE),'lookup','github','repo:'+repo],
+                          '',{'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},root,timeout=35)
+        if result.returncode or len(result.stdout)>8192:raise ValueError()
+        data=json.loads(result.stdout)
+        if data=={'pilot_status':'rate_limit'}:
+            repo_retry_after=time.monotonic()+60
+            raise SourceBlocked(limited)
+        verify_repo(repo,result.stdout)
+        payload['verified_lookup']=result.stdout
+    except (ValueError,TypeError,KeyError,OSError,subprocess.SubprocessError,RuntimeError) as err:
+        raise SourceBlocked('לא הצלחתי לאמת את המאגר ב־GitHub. לא נשלחה בקשה למודל ולא נוצר מסמך חדש.') from err
+
 def work(i):
     picked=time.time()
     with db() as c:
@@ -1541,7 +1577,17 @@ def work(i):
         argv=[str(py),str(SOURCE),'worker']
         if local_art:argv.append('local-art')
         worker_start=time.monotonic()
-        try:out=run_worker(i,argv,json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
+        try:
+            payload=dict(job=i,prompt=prompt,history=history,notes=notes)
+            if not local_art:
+                preflight_repo(i,prompt,root,payload)
+                if 'verified_lookup' in payload:payload['lookup_ms']=elapsed(worker_start)
+            out=run_worker(i,argv,json.dumps(payload),env,root)
+        except SourceBlocked:
+            with db() as c:
+                c.execute('insert or ignore into pilot_timing(job) values(?)',(i,))
+                c.execute('update pilot_timing set calls=0,model_ms=0,tools_ms=? where job=?',(elapsed(worker_start),i))
+            raise
         finally:
             worker_ms=elapsed(worker_start)
             with db() as c:
@@ -1556,6 +1602,8 @@ def work(i):
         state,reply=(packet['state'],packet['reply']) if isinstance(packet,dict) else ('done',packet)
         if out.returncode or state not in ('done','partial','paused'):raise RuntimeError()
         if not local_art:reply=reply.replace(os.environ['OPENCODE_GO_API_KEY'],'[redacted]')
+    except SourceBlocked as exc:
+        state,reply='paused',str(exc)
     except QuotaExpired:
         state,reply='paused','תוקף אימות המכסות הסתיים. יש לבדוק את התוצרים לפני המשך.'
     except Exception as e:
