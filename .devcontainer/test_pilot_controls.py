@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory() as tmp:
             page.set_viewport_size({'width':w,'height':780})
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         print('Browser fixture ms',page.evaluate('lastTiming'))
+        from unittest.mock import patch
+        with patch('pilot_quota.collect',return_value=dict(checked='2026-12-16T00:00:00Z',eligible=False,go=None,github=None)):
+            page.click('#quota')
+            page.get_by_text('פעולות מקומיות בלבד').wait_for()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         assert not errors,errors
         browser.close()
     app.port_ok.clear()

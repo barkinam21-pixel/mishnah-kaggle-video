@@ -50,3 +50,15 @@ class Profile(unittest.TestCase):
         with p.db() as c:
             model,first=c.execute('select model_ms,delta_ms from pilot_timing where job=1').fetchone()
             self.assertTrue(18<=first<=model)
+
+    def test_unverified_quota_pauses_before_worker(self):
+        for prompt in ('hello','/review hello','/research solar'):
+            with p.db() as c:c.execute("update jobs set state='queued',prompt=?,reply=null",(prompt,))
+            with patch.object(p,'verify_port',return_value=True),patch.object(p,'run_worker') as worker,patch.dict(os.environ,OPENCODE_GO_API_KEY='test'):
+                with patch('pilot_quota.permitted',return_value=False):
+                    p.work(1)
+                worker.assert_not_called()
+            with p.db() as c:
+                state,reply=c.execute('select state,reply from jobs').fetchone()
+                self.assertEqual(state,'paused')
+                self.assertIn('מכסות',reply)

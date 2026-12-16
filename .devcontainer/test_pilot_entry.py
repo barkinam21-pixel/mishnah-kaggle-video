@@ -29,7 +29,7 @@ class Release(unittest.TestCase):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
-            files=['pilot_chat.py','pilot_game.py','pilot_media.py','pilot_video.py','coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py']
+            files=['pilot_chat.py','pilot_game.py','pilot_quota.py','pilot_media.py','pilot_video.py','coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py']
             for f in files:(root/f).write_text(f)
             with self.assertRaises(RuntimeError):p.check_bundle(root)
             (root/'SHA256SUMS').write_text(''.join(hashlib.sha256(f.encode()).hexdigest()+'  '+f+'\n' for f in files))

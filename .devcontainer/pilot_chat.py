@@ -306,7 +306,7 @@ checkpoint=contextvars.ContextVar('pilot_output',default=None)
 
 def check_bundle(root):
     """Catch incomplete source transfers before touching the live database."""
-    names=('pilot_chat.py','pilot_game.py','pilot_media.py','pilot_video.py',
+    names=('pilot_chat.py','pilot_game.py','pilot_quota.py','pilot_media.py','pilot_video.py',
            'coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py')
     try:
         for name in (*names,'SHA256SUMS'):
@@ -1420,10 +1420,18 @@ def work(i):
         c.execute("update jobs set state='running' where id=?",(i,))
         c.execute('insert or replace into pilot_latency(job,started) values(?,?)',(i,time.monotonic()))
     try:
+        import pilot_quota
+        local_art=coastal_sunset(prompt)
+        if not local_art and not pilot_quota.permitted():
+            with db() as c:
+                note='המשימה הושהתה לפני פנייה למודל. בדיקת מכסות וחסימת חיוב לא עברה. חישוב, זיכרון ופעולות מקומיות עדיין זמינים.'
+                if c.execute("update jobs set state='paused',reply=? where id=? and state='running'",(note,i)).rowcount:
+                    pilot_event(c,i,'state','paused')
+            return
         context_start=time.monotonic()
         query=focus_query(prompt,hist)
         # No private history or notes enter a public research/reviewer worker.
-        if prompt.startswith(('/research ','/review ')):
+        if local_art or prompt.startswith(('/research ','/review ')):
             notes,hist=[],[]
         else:
             notes=relevant(query,notes,6)
@@ -1438,16 +1446,15 @@ def work(i):
         port_ms=elapsed(port_start)
         if not active_job(i):return
         phase(i,'תכנון')
-        env={k:os.environ[k] for k in ('PATH','HOME','OPENCODE_GO_API_KEY')}
+        env={k:os.environ[k] for k in ('PATH','HOME')}
+        if not local_art:env['OPENCODE_GO_API_KEY']=os.environ['OPENCODE_GO_API_KEY']
         if os.environ.get('PILOT_CODING_WASI_ROOT'):env['PILOT_CODING_WASI_ROOT']=os.environ['PILOT_CODING_WASI_ROOT']
         env.update(HERMES_HOME=str(P),LANG='C.UTF-8',PYTHONNOUSERSITE='1',UV_OFFLINE='1',PIP_NO_INDEX='1')
         root=W/str(uuid.UUID(chat))
         root.mkdir(exist_ok=True)
         if root.is_symlink():raise ValueError()
         argv=[str(py),str(SOURCE),'worker']
-        if coastal_sunset(prompt):
-            argv.append('local-art')
-            env.pop('OPENCODE_GO_API_KEY')
+        if local_art:argv.append('local-art')
         worker_start=time.monotonic()
         try:out=run_worker(i,argv,json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
         finally:
@@ -1463,7 +1470,7 @@ def work(i):
         packet=json.loads(lines[-1])
         state,reply=(packet['state'],packet['reply']) if isinstance(packet,dict) else ('done',packet)
         if out.returncode or state not in ('done','partial','paused'):raise RuntimeError()
-        reply=reply.replace(os.environ['OPENCODE_GO_API_KEY'],'[redacted]')
+        if not local_art:reply=reply.replace(os.environ['OPENCODE_GO_API_KEY'],'[redacted]')
     except Exception as e:
         state,reply='paused','המשימה נעצרה. בדוק מה כבר בוצע לפני ניסיון נוסף. '+type(e).__name__
     with db() as c:
@@ -1575,7 +1582,7 @@ article[data-state=partial]{border-color:#edb66e}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 </style>
 <header><svg id=brand viewBox="0 0 40 40" aria-hidden=true><path fill=currentColor d="M4 8L14 3V17L26 11V5L36 0V32L26 37V21L14 27V34L4 39Z"/></svg><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new aria-label="שיחה חדשה">＋ <span>שיחה חדשה</span></button><button id=theme aria-label="מצב בהיר או כהה">☼</button></header>
-<nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=install>קיצור דרך</button></nav>
+<nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=quota>מכסות</button><button id=install>קיצור דרך</button></nav>
 <div id=status role=status></div><button id=connect hidden>הפעלה וחיבור מחדש</button><main></main>
 <template id=intro><div id=welcome>
 <svg viewBox="0 0 640 160" id=orbit aria-hidden=true>
@@ -1883,7 +1890,7 @@ $('#mic').onclick=()=>{
       if(last)speak(last[2]);else statusBox.textContent='אין תשובה להקראה בשיחה זו'
       return
     }
-    const target=new Map([['הרמס פתח קבצים','#files'],['הרמס פתח משימות','#tasks'],['הרמס פתח זיכרון','#memory'],['הרמס פתח כניסה מהירה','#install']]).get(command)
+    const target=new Map([['הרמס פתח קבצים','#files'],['הרמס פתח משימות','#tasks'],['הרמס פתח מכסות','#quota'],['הרמס פתח זיכרון','#memory'],['הרמס פתח כניסה מהירה','#install']]).get(command)
     if(target){box.value='';$(target).click();return}
     undoVoice.hidden=false
     voiceTimer=setTimeout(()=>{
@@ -2180,6 +2187,35 @@ async function memoryPanel(){
  await load()
 }
 $('#memory').onclick=memoryPanel
+$('#quota').onclick=async()=>{
+ show('מכסות')
+ const output=node('div','בודק את הנתונים…')
+ output.setAttribute('role','status');panel.append(output)
+ try{
+   const r=await timedFetch('/quota',{headers:{'X-Pilot-CSRF':csrf},cache:'no-store'},14000)
+   if(!r.ok)throw Error()
+   const q=await r.json()
+   if(!output.isConnected)return
+   const stamp=t=>new Date(t).toLocaleString('he-IL')
+   output.replaceChildren(node('strong',q.eligible?'הבדיקה האחרונה עברה':'פעולות מקומיות בלבד'),node('p','נבדק ב־'+stamp(q.checked)))
+   output.append(node('h3','OpenCode Go · Usage API'))
+   for(const [key,label] of [['rolling','חמש שעות'],['weekly','שבוע'],['monthly','חודש']]){
+     const m=q.go?.[key]
+     output.append(node('p',label+' · '+(m?m.used+'% נוצלו · איפוס '+stamp(m.reset)+(m.open?'':' · חסום'):'לא זמין')))
+   }
+   output.append(node('p','שימוש ביתרה בתשלום · '+({off:'כבוי',on:'מופעל'}[q.extra]||'לא אומת')))
+   output.append(node('h3','GitHub · Codespaces'))
+   output.append(node('p',q.github?'אומדן יתרה לפי GitHub Free · '+q.github.core_hours+' שעות ליבה · '+q.github.gb_month+' GB לחודש':'דוח השימוש אינו זמין'))
+   output.append(node('p','חסימה בתקציב אפס · '+(q.blocked?'אומתה':'לא אומתה')))
+   output.append(node('small',q.observed?'מסכי החשבון נבדקו ב־'+stamp(q.observed*1000)+' · תוקף שלוש דקות':'נדרשת בדיקה במסכי הבעלים. דוחות השימוש עשויים להתעדכן באיחור.'))
+   if(q.timing){
+     output.append(node('h3','משימת הרקע האחרונה · אלפיות שנייה'))
+     const labels=['תור','הקשר','בדיקת פורט','תהליך כולל','מספר סבבים','מודל ורשת','מקטע ראשון','כלים']
+     q.timing.forEach((v,i)=>output.append(node('p',labels[i]+' · '+(v??'אין נתון'))))
+   }
+   panel.append(button('בדיקה חוזרת',()=>$('#quota').click()))
+ }catch{output.textContent='בדיקת המכסות אינה זמינה כרגע.'}
+}
 $('form').onsubmit=e=>{e.preventDefault();if(rec){if(hands.checked){abortVoice();return}rec.stop();statusBox.textContent='בסיום ההכתבה לחץ שוב לשליחה';return}send(box.value,true)}
 box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
 window.onhashchange=()=>{if(location.hash==='#home')choose(newId())}
@@ -2387,6 +2423,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',id='/',scope='/',start_url='/home',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
+        if self.path=='/quota':
+            if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin']:return self.deny('site')
+            if not self.valid_csrf():return self.deny('csrf')
+            import pilot_quota
+            result=dict(pilot_quota.status(),eligible=pilot_quota.permitted())
+            with db() as c:
+                row=c.execute('''select queue_ms,context_ms,port_ms,worker_ms,calls,model_ms,delta_ms,tools_ms
+                    from pilot_timing where worker_ms is not null order by job desc limit 1''').fetchone()
+            result['timing']=row
+            return self.send(json.dumps(result).encode())
         if self.path=='/memory':
             if self.headers.get('Sec-Fetch-Site')!='same-origin':return self.deny('site')
             if not self.valid_csrf():return self.deny('csrf')
@@ -2503,6 +2549,8 @@ def dispatch():
     pool.shutdown(wait=True)
 if __name__=='__main__':
     os.umask(0o077)
+    # The supervisor invokes python -I, which omits the script directory.
+    sys.path.insert(0,str(SOURCE.parent))
     if sys.argv[1:]==['sources']:sources();sys.exit()
     if sys.argv[1:2]==['lookup']:
         import asyncio
@@ -2520,7 +2568,7 @@ if __name__=='__main__':
     while not verify_port():
         time.sleep(delay)
         delay=min(30,delay*2)
-    if not os.environ.get('OPENCODE_GO_API_KEY'):raise RuntimeError('Go key missing')
+
     missing=[name for name in ('pilot_game.py','coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py','pilot_media.py','pilot_video.py')
              if not SOURCE.with_name(name).is_file()]
     if missing:raise RuntimeError('Incomplete release: '+','.join(missing))
