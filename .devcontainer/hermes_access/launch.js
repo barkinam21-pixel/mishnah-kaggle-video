@@ -2,27 +2,29 @@
 async function connect(io){
  const {open,wait,focus,notice,close,now}=io
  const dashboards=[]
- let editor,ready=false
+ let editor,ready=false,retain
  try{
    const chat=await open(APP+'/entry')
    if(await wait(chat,['chat'],5500)){await focus(chat);ready=true;return}
    notice('בודק את מצב סביבת העבודה…')
    const meta=await open(CS);dashboards.push(meta)
    const state=await wait(meta,['active','stopped'],12000)
-   if(!state){await focus(meta);throw Error('לא ניתן לאמת את סביבת העבודה. ייתכן שנדרשת כניסה לחשבון GitHub.')}
+   if(!state){retain=meta;await focus(meta);throw Error('לא ניתן לאמת את סביבת העבודה. ייתכן שנדרשת כניסה לחשבון GitHub.')}
    if(state==='stopped'){
      notice('השרת כבוי. בודק את חסימת החיובים ואת יתרת השימוש לפני ההפעלה…')
      const start=now()
-     const budget=await open(BUDGET),usage=await open(USAGE+'?period=3&group=2')
-     dashboards.push(budget,usage)
+     const budget=await open(BUDGET);dashboards.push(budget)
+     const usage=await open(USAGE+'?period=3&group=2');dashboards.push(usage)
      const [block,free]=await Promise.all([wait(budget,['blocked'],16000),wait(usage,['allowance'],16000)])
      // Another client may have started the existing space while we checked billing.
      if(await wait(chat,['chat'],1000)){await focus(chat);ready=true;return}
      const latest=await wait(meta,['active','stopped'],2000)
      if(latest==='stopped'){
-       if(!block||!free||now()-start>35000)throw Error('חסימת חיובים או יתרה לא אומתו. השרת לא הופעל.')
+       if(!block){retain=budget;await focus(budget);throw Error('חסימת חיובים לא אומתה. השרת לא הופעל. בדוק את מסך התקציב ונסה שוב.')}
+       if(!free){retain=usage;await focus(usage);throw Error('יתרת שימוש לא אומתה. השרת לא הופעל. בדוק את מסך השימוש ונסה שוב.')}
+       if(now()-start>35000)throw Error('בדיקת התקציב התיישנה. השרת לא הופעל. נסה שוב.')
        editor=await open(START)
-     }else if(latest!=='active')throw Error('המצב השתנה. ההפעלה נעצרה.')
+     }else if(latest!=='active'){retain=meta;await focus(meta);throw Error('מצב השרת לא אומת מחדש. ההפעלה נעצרה.')}
    }
    notice('ממתין לחיבור פרטי מאובטח…')
    for(const delay of [5000,9000,14000,20000,25000,26000]){
@@ -36,7 +38,7 @@ async function connect(io){
    throw Error('החיבור עדיין לא הושלם. אפשר להשלים כניסה ב־GitHub ולחזור לשיחה.')
  }finally{
    if(editor&&ready)await close(editor)
-   for(const tab of dashboards)await close(tab)
+   for(const tab of dashboards)if(tab!==retain)await close(tab)
    if(ready)notice('השיחה נפתחה.')
  }
 }
