@@ -5,7 +5,7 @@ umask 077
 cd "$(dirname "$0")"
 rev=$(git rev-parse --verify HEAD)
 out=$(mktemp -d)
-git archive "$rev":.devcontainer | tar -xf - -C "$out"
+git -C .. archive "$rev":.devcontainer | tar -xf - -C "$out"
 cd "$out"
 unset OPENCODE_GO_API_KEY GH_TOKEN GITHUB_TOKEN CODESPACE_NAME
 export PYTHONDONTWRITEBYTECODE=1
@@ -19,6 +19,7 @@ python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_i
 python3 test_pilot_init.py bash test_pilot_boot.sh
 python3 test_pilot_join.py
 python3 test_pilot_controls.py
+python3 pilot_acceptance_offline.py --require-all
 sha256sum -c SHA256SUMS
 dest="$out/releases/$rev"
 mkdir -p "$dest"

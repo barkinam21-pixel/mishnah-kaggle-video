@@ -593,9 +593,12 @@ def media_tools():
 
 def coastal_sunset(prompt):
     # Only the narrow generic request can use the local coastal composition.
-    words=re.sub(r'[.,!־-]',' ',prompt.casefold()).split()
-    allowed=set('צור תיצור תכין תצייר צייר הכן שלח לי בבקשה אפשר תמונה תמונת של שקיעה השקיעה יפה ופשוטה פשוטה ופשוט יפהפייה מדהימה יפיפייה פשוט ויפה בים הים מעל על חוף השמש בשקיעה איור נוף עם הרים png please draw create send me make generate a an of the pretty beautiful simple and sunset over sea ocean at beach image picture illustration'.split())
-    return bool(set(words)&{'שקיעה','השקיעה','בשקיעה','sunset'} and set(words)&{'תמונה','תמונת','איור','צייר','תצייר','draw','image','picture','illustration','png'} and set(words)<=allowed)
+    words=re.sub(r'[.,!?？־-]',' ',prompt.casefold()).split()
+    allowed=set('צור תיצור תכין תצייר צייר הכן שלח לי בבקשה אפשר תמונה תמונת של את שוקעת שקיעה השקיעה יפה ופשוטה פשוטה ופשוט יפהפייה מדהימה יפיפייה פשוט ויפה בים הים מעל על חוף השמש בשקיעה איור נוף עם הרים png please draw create send me make generate a an of the pretty beautiful simple and sunset over sea ocean at beach image picture illustration'.split())
+    tokens=set(words)
+    subject=tokens&{'שקיעה','השקיעה','בשקיעה','sunset'} or {'השמש','שוקעת'}<=tokens
+    picture=tokens&{'תמונה','תמונת','איור','צייר','תצייר','draw','image','picture','illustration','png'}
+    return bool(subject and picture and tokens<=allowed)
 
 def render(root,op):
     if op['format'] in ('docx','xlsx','pptx'):return office(root,op)
@@ -816,6 +819,7 @@ def requested(prompt):
         return []
     if not re.search(r'צור|יצ[רו]|תכין|הכן|תבנה|בנה|תעשה|הפק|להכין|שלח|ליצור|להורדה|תכתוב|\b(?:generate|build|make|prepare|write|export|create|send|download|produce)\b|^(?:מצגת|מסמך|טבלת)',q):
         return []
+    q=re.sub(r'גילי?ון אלקטרוני|גילי?ונות אלקטרוניים','אקסל',q)
     kinds=[]
     for match in re.finditer(r'(?<![a-z])(?:pptx|docx|xlsx|pdf|png|gif|wav|mp4|power\s*point|excel|word|spreadsheet)(?![a-z])|אקסל|וורד|פאוור\s*פוינט',q):
         term=match[0].replace(' ','')
@@ -1146,7 +1150,7 @@ def execute_request(req,a):
             labels={'edit':'עריכה','read':'קריאה','write':'כתיבה','search':'מחקר','project':'אריזת פרויקט','inspect':'מיפוי פרויקט','render':'יצירת מדיה','test':'בדיקה מבודדת'}
             if not isinstance(action,str) or action not in labels or (action=='search')!=research:return finish(False)
             if readonly and action not in ('read','inspect'):return finish(False,'לא בוצעה פעולה שמשנה קבצים ללא בקשה מפורשת.')
-            if 'also' in op and action not in ('read','inspect','search'):raise ValueError('schema')
+            if 'also' in op and (not isinstance(op['also'],dict) or action not in ('read','inspect','search')):raise ValueError('schema')
             cost=2 if 'also' in op else 1
             slots-=cost
             if slots<0:return finish(False)
