@@ -13,7 +13,7 @@ files=(pilot_chat.py pilot_game.py pilot_quota.py pilot_media.py pilot_video.py 
 sha256sum "${files[@]}" > SHA256SUMS
 python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
 node test_pilot_launch.cjs
-python3 -m unittest test_pilot_quota test_pilot_game test_pilot_planning test_pilot_profile test_pilot_art test_pilot_delivery test_pilot_evidence test_pilot_recovery
+python3 -m unittest test_pilot_switch test_pilot_quota test_pilot_game test_pilot_planning test_pilot_profile test_pilot_art test_pilot_delivery test_pilot_evidence test_pilot_recovery
 python3 test_pilot_lab.py --browser
 python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_autonomy test_pilot_voice
 python3 test_pilot_init.py bash test_pilot_boot.sh

@@ -2473,6 +2473,8 @@ class Handler(BaseHTTPRequestHandler):
         return 'gzip' in [x.strip() for x in self.headers.get('Accept-Encoding','').split(',')]
     def do_POST(self):
         if self.blocked():return
+        if P==INSTALL and SOURCE.with_name('.pending').exists():
+            return self.send_error(503)
         if not self.known_host():return self.deny('host')
         if self.path!='/jobs':return self.deny('route')
         if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin']:return self.deny('site')
