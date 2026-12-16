@@ -22,7 +22,7 @@ def budget_line(rows):
     line=rows[0]
     if q.budget_blocked(line):return line
     if re.fullmatch(r'Account '+re.escape(q.OWNER)+r' · Codespaces \$0\.00 / \$0\.00 spent 100% Usage blocked',line):
-        return 'Codespaces $0.00 Usage blocked' 
+        return 'Codespaces $0.00 Usage blocked'
     if re.fullmatch(r'Codespaces (?:Product )?(?:Budget )?\$0(?:\.00)? (?:Stop usage )?Usage blocked',line):
         return 'Codespaces $0.00 Usage blocked'
 

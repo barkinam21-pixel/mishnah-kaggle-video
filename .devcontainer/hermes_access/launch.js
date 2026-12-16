@@ -1,0 +1,84 @@
+'use strict'
+async function connect(io){
+ const {open,wait,focus,notice,close,now}=io
+ const dashboards=[]
+ let editor,ready=false
+ try{
+   const chat=await open(APP+'/entry')
+   if(await wait(chat,['chat'],5500)){await focus(chat);ready=true;return}
+   notice('בודק את מצב סביבת העבודה…')
+   const meta=await open(CS);dashboards.push(meta)
+   const state=await wait(meta,['active','stopped'],12000)
+   if(!state){await focus(meta);throw Error('לא ניתן לאמת את סביבת העבודה. ייתכן שנדרשת כניסה לחשבון GitHub.')}
+   if(state==='stopped'){
+     notice('השרת כבוי. בודק את חסימת החיובים ואת יתרת השימוש לפני ההפעלה…')
+     const start=now()
+     const budget=await open(BUDGET),usage=await open(USAGE+'?period=3&group=2')
+     dashboards.push(budget,usage)
+     const [block,free]=await Promise.all([wait(budget,['blocked'],16000),wait(usage,['allowance'],16000)])
+     if(!block||!free||now()-start>35000)throw Error('חסימת חיובים או יתרה לא אומתו. השרת לא הופעל.')
+     if(await wait(meta,['active','stopped'],2000)!=='stopped')throw Error('המצב השתנה. ההפעלה נעצרה.')
+     editor=await open(START)
+   }
+   notice('ממתין לחיבור פרטי מאובטח…')
+   for(const delay of [5000,9000,14000,20000,25000,26000]){
+     if(await wait(chat,['chat'],delay)){
+       await focus(chat);ready=true
+       return
+     }
+     if(delay!==26000 && !await io.reenter(chat))break
+   }
+   await focus(chat)
+   throw Error('החיבור עדיין לא הושלם. אפשר להשלים כניסה ב־GitHub ולחזור לשיחה.')
+ }finally{
+   if(editor)await close(editor,true)
+   for(const tab of dashboards)await close(tab,false)
+   if(ready)notice('השיחה נפתחה.')
+ }
+}
+if(typeof module!=='undefined')module.exports=connect
+else{
+ const api=globalThis.browser||chrome, info=document.getElementById('info'),again=document.getElementById('again')
+ const notice=s=>{info.textContent=s}
+ document.getElementById('direct').href=APP+'/entry'
+ const made=new Map(),touched=new Set()
+ api.tabs.onActivated.addListener(({tabId})=>touched.add(tabId))
+ const io={
+   now:Date.now,notice,
+   async open(url){const tab=await api.tabs.create({url,active:false});made.set(tab.id,url);return tab.id},
+   async wait(id,options,ms){
+     const end=Date.now()+ms
+     do{
+       try{const value=await api.tabs.sendMessage(id,'status');if(options.includes(value))return value}catch{}
+       await new Promise(r=>setTimeout(r,450))
+     }while(Date.now()<end)
+   },
+   async focus(id){await api.tabs.update(id,{active:true})},
+   async reenter(id){
+     const tab=await api.tabs.get(id)
+     // Never replace a login, draft, unrelated navigation or active user tab.
+     if(tab.active||touched.has(id))return false
+     if(tab.status==='loading'||!tab.url)return true
+     if(tab.url!==APP+'/entry')return false
+     await api.tabs.reload(id);return true
+   },
+   async close(id,editor){
+     try{
+       const tab=await api.tabs.get(id)
+       if(tab.active||touched.has(id))return
+       if(!editor&&tab.url?.split('?')[0]!==made.get(id).split('?')[0])return
+       await api.tabs.remove(id)
+     }catch{}
+   }
+ }
+ async function run(){
+   again.hidden=true
+   try{await navigator.locks.request('hermes-access',{ifAvailable:true},async lock=>{
+     if(!lock)throw Error('כבר מתבצעת בדיקת חיבור.')
+     await connect(io)
+     window.close()
+   })}catch(e){notice(/^[א-ת]/.test(e.message)?e.message:'החיבור לא הושלם. לא נשלחה בקשת הפעלה נוספת.');again.hidden=false}
+ }
+ again.onclick=run
+ run()
+}
