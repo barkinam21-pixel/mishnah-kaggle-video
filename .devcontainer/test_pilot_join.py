@@ -74,5 +74,5 @@ def exercise():
                 with p.db() as c:assert c.execute('select count(*) from jobs').fetchone()==(1,)
                 assert not errors,errors
                 print('Tab isolation, offline draft, reconnect, csrf rotation and single enqueue passed')
-            finally:browser.close();srv.shutdown()
+            finally:browser.close();p.port_ok.clear();srv.shutdown()
 if __name__=='__main__':exercise()

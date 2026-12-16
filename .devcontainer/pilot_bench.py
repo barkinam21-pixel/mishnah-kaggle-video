@@ -22,3 +22,16 @@ if __name__=='__main__':
         hist=[(f'סיכום הוצאות רבעון {i}',('החזר הוצאות נסיעה ורכבת '+str(i))*60) for i in range(80)]
         measure('80 turn recall',lambda:p.remember_context('איפה הכרטיס לרכבת?',hist))
         measure('fresh worker print',lambda:p.run_worker(1,[sys.executable,'-c','print(42)'],'',{'PATH':os.environ['PATH']},root))
+        with p.db() as c:
+            c.execute('create table pilot_phase(job integer primary key,label)')
+            c.executemany("insert into jobs(chat,prompt,reply,state) values('demo',?,?,'done')",hist+hist[:69])
+        feed=p.JobFeed()
+        tag=feed.get(None,True)[0]
+        stream=p.ReplyStream(1)
+        total=0
+        for i in range(10):
+            stream('example answer '*14)
+            tag,data,*_=feed.get(tag,True)
+            total+=len(data or b'')
+        print('10 conditional history response bodies during streaming, gzip bytes',total)
+        feed.connection.close()

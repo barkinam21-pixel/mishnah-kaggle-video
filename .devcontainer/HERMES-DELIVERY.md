@@ -1,3 +1,9 @@
+# Lab checkpoint · streaming and measurement
+
+- Prior candidate 7f9465f. Same private deployment gates. Added pilot_timing for normal worker jobs. queue_ms from submitted wall time, context_ms for selection/compaction outside the write transaction, port_ms for GitHub CLI, worker_ms inclusive, calls, model_ms including adapter/network, delta_ms from adapter invocation to first accepted callback, tools_ms within the action loop. pilot_latency.first_ms records initial flushed text. Browser lastTiming is fetch+parse and DOM to next animation frame. These measures overlap. No provider-only timing or separate reviewer attribution. Missing timings are unknown.
+- In pilot_bench.py 10 conditional reads across real SQLite delta commits with 150 jobs transferred 55,480 compressed body bytes on 7f9465f and zero after preserving unchanged response validators. Phase changes still invalidate them. Context median 0.93 ms, Python print worker median 33.92 ms. Chromium fixture snapshot fetch+parse 4.8 ms and DOM to frame 7.2 ms, loopback only. 19 timing, streaming, evidence checks passed with an orphan-reaping init. Callback tests are scripted, no live model.
+- Firecrawl official docs confirm private port cookies expire after three hours (https://docs.github.com/en/codespaces/reference/security-in-github-codespaces). https://opencode.ai/docs/go/ documents authenticated GET https://opencode.ai/inference/go/v1/usage with rolling, weekly and monthly percentages. No Go credential here. Check all meters AND disabled extra usage before any live test. No evidence for an included image backend.
+
 # Lab checkpoint · generated artifacts
 
 - Entry checkpoint 66d198d. Staging now requires **six** files including pilot_media.py. Keep bd59044 live. Use stage_pilot.sh for source validation and the original private, idle-only procedure only after billing and profile checks.

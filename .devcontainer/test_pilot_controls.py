@@ -41,8 +41,10 @@ with tempfile.TemporaryDirectory() as tmp:
         for w in [360,1280]:
             page.set_viewport_size({'width':w,'height':780})
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        print('Browser fixture ms',page.evaluate('lastTiming'))
         assert not errors,errors
         browser.close()
+    app.port_ok.clear()
     server.shutdown()
     assert not app.active_job(2)
     assert app.arithmetic('כמה זה 1/3 + 2/3')=='1/3 + 2/3 = 1'

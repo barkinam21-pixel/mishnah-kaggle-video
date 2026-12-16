@@ -312,6 +312,9 @@ def init_recovery(c):
     c.execute('create index if not exists pilot_events_job on pilot_events(job,seq)')
     c.execute('create table if not exists pilot_streams(job integer primary key,text text not null,truncated integer not null)')
     c.execute('create table if not exists pilot_latency(job integer primary key,started real,first_ms integer,total_ms integer)')
+    c.execute('''create table if not exists pilot_timing(job integer primary key,submitted real,
+        queue_ms integer,context_ms integer,port_ms integer,worker_ms integer,
+        calls integer,model_ms integer,delta_ms integer,tools_ms integer)''')
     c.execute('create table if not exists pilot_learning(mode text not null,action text not null,successes integer not null,failures integer not null,primary key(mode,action))')
 
 def origin_id(c,i):
@@ -633,6 +636,9 @@ def render(root,op):
     media_tools().check_encoded(kind,out.getvalue(),len(tones) if kind=='wav' else len(frames))
     return publish(root,op['name']+'.'+kind,out.getvalue())
 
+def elapsed(start):
+    return round(1000*(time.monotonic()-start))
+
 def pilot_event(c,job,kind,message):
     c.execute('insert into pilot_events(job,kind,message) values(?,?,?)',(job,kind,str(message)[:400]))
     c.execute('delete from pilot_events where job=? and seq not in (select seq from pilot_events where job=? order by seq desc limit 32)',(job,job))
@@ -646,6 +652,7 @@ def phase(job,label):
 class ReplyStream:
     def __init__(self,job):
         self.job=job
+        self.first=None
         self.prefix=''
         self.pending=''
         self.suppressed=False
@@ -654,6 +661,7 @@ class ReplyStream:
 
     def __call__(self,delta):
         if not isinstance(delta,str) or not delta or self.suppressed:return
+        if self.first is None:self.first=time.monotonic()
         self.pending+=delta
         if not self.decided:
             self.prefix+=delta
@@ -662,6 +670,7 @@ class ReplyStream:
                 self.suppressed=True;self.pending='';return
             if len(stripped)<12 and not stripped.endswith(('\n',':')):return
             self.decided=True
+            self.flush();return
         if len(self.pending)>=180 or time.monotonic()-self.last>=.12:self.flush()
 
     def flush(self):
@@ -922,7 +931,8 @@ def execute_request(req,a):
     sources_seen=[]
     seen=set()
     errors=0
-    model_calls=0
+    model_calls=model_ms=tools_ms=0
+    delta_ms=None
     actions=[]
     ledger=[]
     outputs={}
@@ -938,7 +948,11 @@ def execute_request(req,a):
     def finish(ok,body=''):
         if req.get('_guard'):
             action=actions[-1] if actions else 'render' if remaining else 'answer'
-            with db() as c:record_outcome(c,intent(prompt),action,ok)
+            with db() as c:
+                record_outcome(c,intent(prompt),action,ok)
+                c.execute('insert or ignore into pilot_timing(job) values(?)',(req['job'],))
+                c.execute('update pilot_timing set calls=?,model_ms=?,delta_ms=?,tools_ms=? where job=?',
+                    (model_calls,model_ms,delta_ms,tools_ms,req['job']))
         if not ok and not body:body='לא הצלחתי לאמת את השלמת הבקשה. אפשר להמשיך מהקבצים שנשמרו.'
         if receipts and req.get('_guard') and ok:phase(req['job'],f'תוצרים {len(receipts)} · סבבי מודל {model_calls}')
         if any(r.endswith(('.png','.gif','.mp4','.wav','.pdf')) for r in receipts) and 'בקוד מקומי' not in body:
@@ -956,12 +970,14 @@ def execute_request(req,a):
         if not remaining:return finish(True,'כל הקבצים כבר קיימים ותקינותם נבדקה.')
     if coastal_sunset(prompt):
         phase(req['job'],'איור מקומי · שקיעה')
+        tool_start=time.monotonic()
         output=io.BytesIO()
         media_tools().sunset().save(output,'PNG')
         media_tools().check_encoded('png',output.getvalue(),1)
         token=checkpoint.set((req['job'],'png') if req.get('_guard') else None)
         try:receipts.append(verified(root,publish(root,'sunset.png',output.getvalue())))
         finally:checkpoint.reset(token)
+        tools_ms+=elapsed(tool_start)
         return finish(True,'שקיעה מעל הים · איור שנוצר בקוד מקומי, ללא מודל תמונות.')
     source_url=None
     source_context=''
@@ -1010,7 +1026,11 @@ def execute_request(req,a):
                 kwargs=dict(conversation_history=history)
                 if stream and 'stream_callback' in inspect.signature(a.run_conversation).parameters:
                     kwargs['stream_callback']=stream
-                result=a.run_conversation(guide+extra,**kwargs)
+                started=time.monotonic()
+                try:result=a.run_conversation(guide+extra,**kwargs)
+                finally:
+                    model_ms+=elapsed(started)
+                    if stream and stream.first and delta_ms is None:delta_ms=round(1000*(stream.first-started))
                 if stream:stream.flush()
             except Exception:return finish(False)
             reply=result.get('final_response') or ''
@@ -1043,6 +1063,7 @@ def execute_request(req,a):
                 reply=reply.rstrip()+'\n\nהערת אימות: הקוד לא הורץ בבדיקה בפועל (נבדק תחביר או JSON בלבד כשהדבר אפשרי).'
             return finish(True,reply)
         if step==cap:return finish(False)
+        tool_start=time.monotonic()
         try:
             if isinstance(op,dict) and (remaining or op.get('action')=='render') and re.search('שקיעה|sunset',prompt,re.I) and not re.search('זריחה|sunrise',prompt,re.I):
                 if re.search('זריחה|sunrise',json.dumps(op,ensure_ascii=False),re.I):raise ValueError('sunset requested')
@@ -1110,6 +1131,7 @@ def execute_request(req,a):
                     name,fingerprint=output_fingerprint(root,receipt)
                     code_versions[name]=fingerprint
                     history=baseline_history
+            tools_ms+=elapsed(tool_start)
             ledger.append((action,str(op.get('name') or op.get('path') or op.get('query') or ''),'repeat' if repeated else 'ok'))
             if remaining:
                 remaining.pop(0)
@@ -1118,6 +1140,7 @@ def execute_request(req,a):
                 phase(req['job'],f'נשמרו {len(receipts)} · בהכנה '+remaining[0].upper())
                 continue
         except Exception as e:
+            tools_ms+=elapsed(tool_start)
             errors+=1
             why=diagnostic(e)
             ledger.append((op.get('action','?') if isinstance(op,dict) else '?',str(op.get('name') or op.get('path') or '') if isinstance(op,dict) else '','failed: '+why))
@@ -1276,6 +1299,7 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
 
 
 def work(i):
+    picked=time.time()
     with db() as c:
         c.execute("begin immediate")
         target=c.execute("select chat,prompt from jobs where id=? and state='queued'",(i,)).fetchone()
@@ -1320,21 +1344,26 @@ def work(i):
             result='\n\n'.join(documents[k][:700] for k in rank_context(query,documents)[:5])
             c.execute("update jobs set state='done',reply=? where id=?",(result or 'אין תוצאות בשיחה הנוכחית',i))
             return
+        c.execute("update jobs set state='running' where id=?",(i,))
+        c.execute('insert or replace into pilot_latency(job,started) values(?,?)',(i,time.monotonic()))
+    try:
+        context_start=time.monotonic()
         query=focus_query(prompt,hist)
         notes=relevant(query,notes,6)
         # No private history or notes enter a public research/reviewer worker.
         if prompt.startswith(('/research ','/review ')):
             notes,hist=[],[]
         else:hist=remember_context(query,hist)
-        c.execute("update jobs set state='running' where id=?",(i,))
-        c.execute('insert or replace into pilot_latency(job,started) values(?,?)',(i,time.monotonic()))
-    try:
+        history=compact_dialogue(hist,3800 if intent(prompt)=='direct' and prompt==query and len(prompt)<100 else 7600)
+        context_ms=elapsed(context_start)
+        port_start=time.monotonic()
         if not verify_port():
             # Still before any model or tool call. Keep this request in its original order.
             with db() as c:c.execute("update jobs set state='queued' where id=? and state='running'",(i,))
             return
+        port_ms=elapsed(port_start)
+        if not active_job(i):return
         phase(i,'תכנון')
-        history=compact_dialogue(hist,3800 if intent(prompt)=='direct' and prompt==query and len(prompt)<100 else 7600)
         env={k:os.environ[k] for k in ('PATH','HOME','OPENCODE_GO_API_KEY')}
         if os.environ.get('PILOT_CODING_WASI_ROOT'):env['PILOT_CODING_WASI_ROOT']=os.environ['PILOT_CODING_WASI_ROOT']
         env.update(HERMES_HOME=str(P),LANG='C.UTF-8',PYTHONNOUSERSITE='1',UV_OFFLINE='1',PIP_NO_INDEX='1')
@@ -1345,7 +1374,14 @@ def work(i):
         if coastal_sunset(prompt):
             argv.append('local-art')
             env.pop('OPENCODE_GO_API_KEY')
-        out=run_worker(i,argv,json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
+        worker_start=time.monotonic()
+        try:out=run_worker(i,argv,json.dumps(dict(job=i,prompt=prompt,history=history,notes=notes)),env,root)
+        finally:
+            worker_ms=elapsed(worker_start)
+            with db() as c:
+                c.execute('insert or ignore into pilot_timing(job) values(?)',(i,))
+                c.execute('''update pilot_timing set queue_ms=max(0,round((?-submitted)*1000)),
+                    context_ms=?,port_ms=?,worker_ms=? where job=?''',(picked,context_ms,port_ms,worker_ms,i))
         lines=[l[13:] for l in out.stdout.splitlines() if l.startswith('PILOT_RESULT=')]
         if not lines:
             print('worker failure',out.returncode,re.findall(r'\b\w*(?:Error|Exception)\b|\b(?:401|403|429|502)\b',out.stderr+out.stdout)[-6:],flush=True)
@@ -1843,7 +1879,7 @@ function streamChat(id){
     renderLive(job)
     return
    }
-   if(data.kind==='phase')statusBox.textContent=data.message
+   if(data.kind==='phase'){statusBox.textContent=data.message;return}
    if(data.kind==='state'){liveAnswers.delete(String(data.job||''));liveTruncated.delete(String(data.job||''))}
    previous='';clearTimeout(timer);timer=setTimeout(refresh,30)
   }catch{}
@@ -1895,7 +1931,9 @@ async function submitOnce(id,p){
  }catch{}
  throw Error('unconfirmed')
 }
+const lastTiming={}
 async function refresh(){
+ let received;const started=performance.now()
  clearTimeout(timer);let g=++generation
  try{
  inFlight?.abort()
@@ -1925,6 +1963,8 @@ async function refresh(){
  }
  if(!r.ok||!r.headers.get('X-Pilot-CSRF'))throw Error()
  let data=await r.json();if(g!==generation)return
+ received=performance.now()
+ lastTiming.fetchAndParseMs=received-started
  if(!Array.isArray(data))throw Error()
  delete sessionStorage.hermesAuth
  connect.hidden=true;failures=0
@@ -1974,6 +2014,7 @@ else if(s==='paused'||s==='partial')t.append(button('הכנת המשך',()=>{if(
 main.append(t)
 if(s==='running'&&ids[idx]&&liveAnswers.has(ids[idx]))renderLive(ids[idx])}
 receiptsFor(chat,deliveries)
+ requestAnimationFrame(()=>{if(g===generation)lastTiming.domToFrameMs=performance.now()-received})
 if(!main.children.length)welcome()
 if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document.body.scrollHeight)
  }catch{if(g===generation){
@@ -2099,10 +2140,13 @@ class JobFeed:
             revision=c.execute('pragma data_version').fetchone()[0]
             if revision!=self.version:
                 rows=c.execute('select chat,prompt,reply,state,label,jobs.id from jobs left join pilot_phase on jobs.id=pilot_phase.job order by jobs.id desc limit 150').fetchall()
-                self.ids=",".join(str(row[5]) for row in reversed(rows))
-                self.body=json.dumps([row[:5] for row in reversed(rows)],ensure_ascii=False,separators=(',',':')).encode()
-                self.zipped=None
-                self.etag='W/"'+secrets.token_hex(16)+'"'
+                # Stream chunks, timings and memory edits don't change the history response.
+                if self.version is None or rows!=self.rows:
+                    self.rows=rows
+                    self.ids=",".join(str(row[5]) for row in reversed(rows))
+                    self.body=json.dumps([row[:5] for row in reversed(rows)],ensure_ascii=False,separators=(',',':')).encode()
+                    self.zipped=None
+                    self.etag='W/"'+secrets.token_hex(16)+'"'
                 self.version=revision
             if known==self.etag:return self.etag,None,False,None
             if compressed and len(self.body)>1400:
@@ -2222,7 +2266,7 @@ class Handler(BaseHTTPRequestHandler):
                     if time.monotonic()>=heartbeat:
                         self.wfile.write(b': keepalive\n\n');self.wfile.flush()
                         heartbeat=time.monotonic()+10
-                time.sleep(.2 if rows else .35)
+                time.sleep(.1 if rows else .2)
         except (BrokenPipeError,ConnectionResetError,OSError):
             return
     def do_GET(self):
@@ -2337,6 +2381,8 @@ class Handler(BaseHTTPRequestHandler):
                 job=old[0]
             else:
                 job=c.execute("insert into jobs(chat,prompt,state) values(?,?,'queued')",(chat,p)).lastrowid
+                if c.execute("select 1 from sqlite_master where name='pilot_timing'").fetchone():
+                    c.execute('insert into pilot_timing(job,submitted) values(?,?)',(job,time.time()))
                 if request:c.execute('insert into pilot_requests values(?,?)',(request,job))
         wake_queue.set()
         self.send(json.dumps(dict(id=str(job))).encode())
