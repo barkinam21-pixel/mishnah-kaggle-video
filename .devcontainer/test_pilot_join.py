@@ -1,5 +1,5 @@
 """Exercise real service-worker and page navigation with a local GitHub stand-in."""
-import pathlib,tempfile,threading,time
+import shutil,pathlib,tempfile,threading,time
 from unittest.mock import patch
 import pilot_chat as p
 from playwright.sync_api import sync_playwright
@@ -11,10 +11,10 @@ def exercise():
             c.execute('create table jobs(id integer primary key,chat,prompt,reply,state)')
             c.execute('create table pilot_phase(job integer primary key,label)')
             p.init_recovery(c)
-        with p.ThreadingHTTPServer(('127.0.0.1',0),p.Handler) as srv,sync_playwright() as pw:
-            p.host='localhost:'+str(srv.server_port)
+        with p.ThreadingHTTPServer(('127.0.0.1',8765),p.Handler) as srv,sync_playwright() as pw:
+            p.host='127.0.0.1:'+str(srv.server_port)
             threading.Thread(target=srv.serve_forever,daemon=True).start()
-            browser=pw.chromium.launch(ignore_default_args=["--disable-popup-blocking"])
+            browser=pw.chromium.launch(executable_path=shutil.which('chromium'),ignore_default_args=["--disable-popup-blocking"])
             try:
                 ctx=browser.new_context(viewport={'width':360,'height':780},is_mobile=True,has_touch=True)
                 visited=[]
@@ -27,7 +27,8 @@ def exercise():
                 page=ctx.new_page()
                 ctx.set_default_timeout(6500)
                 url='http://'+p.host+'/home'
-                page.goto(url)
+                page.goto('http://'+p.host+'/entry?source=phone')
+                page.wait_for_url(url)
                 page.wait_for_function("!!navigator.serviceWorker.controller && !!csrf")
                 p.port_ok.clear()
                 page.reload()
@@ -58,6 +59,19 @@ def exercise():
                     wait.locator('#send').tap()
                     wait.wait_for_function('!document.querySelector("form textarea").value')
                     with p.db() as c:assert c.execute('select prompt from jobs').fetchall()==[('טיוטה בזמן ניתוק',)]
+                current=wait.evaluate("chat")
+                wait.close()
+                reopened=ctx.new_page()
+                reopened.goto('http://'+p.host+'/entry')
+                reopened.wait_for_function('!!csrf')
+                assert reopened.evaluate("chat")==current
+                reopened.locator('form textarea').fill('טיוטה')
+                ctx.set_offline(True)
+                reopened.get_by_text('ממתין לרשת',exact=False).wait_for(timeout=900)
+                ctx.set_offline(False)
+                reopened.wait_for_function('!!csrf && !document.querySelector("#status").textContent.includes("ממתין לרשת")')
+                assert reopened.locator('form textarea').input_value()=='טיוטה'
+                with p.db() as c:assert c.execute('select count(*) from jobs').fetchone()==(1,)
                 assert not errors,errors
                 print('Tab isolation, offline draft, reconnect, csrf rotation and single enqueue passed')
             finally:browser.close();srv.shutdown()

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Build a verified, immutable source candidate. No profile operations or cutover.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+rev=$(git rev-parse --verify HEAD)
+out=$(mktemp -d)
+git archive "$rev":.devcontainer | tar -xf - -C "$out"
+cd "$out"
+unset OPENCODE_GO_API_KEY GH_TOKEN GITHUB_TOKEN CODESPACE_NAME
+export PYTHONDONTWRITEBYTECODE=1
+files=(pilot_chat.py pilot_video.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py)
+sha256sum "${files[@]}" > SHA256SUMS
+python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
+node test_pilot_launch.cjs
+bash test_pilot_boot.sh
+python3 test_pilot_join.py
+python3 test_pilot_controls.py
+sha256sum -c SHA256SUMS
+dest="$out/releases/$rev"
+mkdir -p "$dest"
+cp "${files[@]}" SHA256SUMS "$dest/"
+(cd "$dest" && sha256sum -c SHA256SUMS)
+chmod -R a-w "$dest"
+echo "Verified source candidate only: $dest"

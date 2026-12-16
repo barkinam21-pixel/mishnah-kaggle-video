@@ -1220,7 +1220,8 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
                     stop_worker(proc);cancelled=True;break
                 if overflow.is_set() or time.monotonic()-started>timeout:
                     stop_worker(proc);raise RuntimeError('Worker output or time limit')
-                time.sleep(.2)
+                try:proc.wait(timeout=.2)
+                except subprocess.TimeoutExpired:pass
             stop_worker(proc)
             for reader in readers:reader.join(2)
             if overflow.is_set():raise RuntimeError('Worker output or time limit')
@@ -1653,10 +1654,10 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInsta
 $('#install').onclick=()=>{
  show('כניסה מהירה')
  if(promptInstall)panel.append(button('הוספה למסך הבית',async()=>{const p=promptInstall;if(p){promptInstall=null;dialog.close();await p.prompt()}}))
- const link=node('a','פתיחת מסך הבית של Hermes')
- link.href='/home';link.onclick=e=>{e.preventDefault();history.replaceState(null,'','/home');choose(newId())}
+ const link=node('a','כניסה ישירה לשיחה דרך GitHub')
+ link.href='/entry';link.onclick=e=>{if(box.value){e.preventDefault();window.open('/entry','_blank','noopener')}}
  panel.append(link,node('p',matchMedia('(display-mode: standalone)').matches?'האפליקציה כבר פתוחה.':'באנדרואיד, פתח את הקישור ב־Chrome ובחר בתפריט ⋮ הוספה למסך הבית. במחשב אפשר להתקין דרך תפריט Chrome או Edge.'))
- const copy=copyButton(location.origin+'/home');copy.textContent='העתקת הקישור הקבוע';panel.append(copy)
+ const copy=copyButton(location.origin+'/entry');copy.textContent='העתקת הקישור הקבוע';panel.append(copy)
 }
 if(navigator.serviceWorker)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>statusBox.textContent='משגר לא זמין בדפדפן זה')
 function stop(){reading++;window.speechSynthesis?.cancel();$('#stop').hidden=true}
@@ -2000,6 +2001,12 @@ $('#memory').onclick=memoryPanel
 $('form').onsubmit=e=>{e.preventDefault();if(rec){if(hands.checked){abortVoice();return}rec.stop();statusBox.textContent='בסיום ההכתבה לחץ שוב לשליחה';return}send(box.value,true)}
 box.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter')$('form').requestSubmit()}
 window.onhashchange=()=>{if(location.hash==='#home')choose(newId())}
+window.onoffline=()=>{
+ ++generation;inFlight?.abort();clearTimeout(timer);abortVoice()
+ eventStream?.close();eventStream=null
+ csrf='';previous='';connect.hidden=true
+ statusBox.textContent='ממתין לרשת. הטיוטה נשארת כאן.'
+}
 window.onfocus=rejoin;window.ononline=rejoin;window.onpageshow=e=>{if(e.persisted)rejoin()};document.onvisibilitychange=()=>{if(document.hidden){abortVoice();clearTimeout(timer);eventStream?.close();eventStream=null}else rejoin()};if(location.pathname==='/home'||location.hash==='#home')welcome();refresh()
 </script></html>
 """

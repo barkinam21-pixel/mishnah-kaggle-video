@@ -1,3 +1,10 @@
+# Lab checkpoint · entry and worker latency
+
+- Continued from 9b9cc25. Owner confirmed phone /entry on the reported bd59044 release. No live change. GitHub integration returned 403 for billing and direct existing Codespace lookup. Go allowance and Extra Usage unverified. No inference. Original rollback and quiescent procedure below still apply.
+- Fresh source gate from .devcontainer on an isolated Linux test host with Chromium, Python, Playwright and Node: bash stage_pilot.sh. Use an init that reaps orphan processes. It archives committed HEAD, runs entry and boot checks and stages only the five versioned sources with digests. It does not supply the seven profile dependency links or select a release. Verify those separately. Never run the loopback browser fixtures over a live listener.
+- Temporary Chromium 360 px test passed on /entry with query cleanup, simulated wake, network outage, one submission after CSRF rotation, tab close and reopen, same chat and unsent draft during disconnection. Permanent link now uses /entry. PWA /home retains offline wake. Draft text stays in memory only.
+- python pilot_bench.py on this host, median of 11 before → after. Fresh Python print worker 203.82 → 17.45 ms by waiting for exit with a bounded timeout. 80-turn recall 0.87 → 0.95 ms. Conditional loopback /jobs baseline 0.80 ms. No DeepSeek or end-to-end performance inference. PID 1 here does not reap orphans. Use an init/subreaper for process group tests.
+
 # Private entry recovery · 2026-12-15
 
 ## Current checkpoint

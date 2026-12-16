@@ -1,4 +1,4 @@
-import tempfile,uuid,time,statistics,threading
+import shutil,tempfile,uuid,time,statistics,threading
 from pathlib import Path
 import pilot_chat as app
 from playwright.sync_api import sync_playwright
@@ -18,12 +18,12 @@ with tempfile.TemporaryDirectory() as tmp:
     (app.W/chat).mkdir()
     (app.W/chat/'tips.pptx').write_bytes(b'demo')
     with app.db() as c:app.init_recovery(c)
-    server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+    server=app.ThreadingHTTPServer(('127.0.0.1',8765),app.Handler)
     app.port_ok.set()  # private fixture on an ephemeral loopback port
     app.host='127.0.0.1:'+str(server.server_port)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     with sync_playwright() as pw:
-        browser=pw.chromium.launch()
+        browser=pw.chromium.launch(executable_path=shutil.which('chromium'),)
         errors=[]
         page=browser.new_page(viewport={'width':360,'height':780})
         page.set_default_timeout(4000)
