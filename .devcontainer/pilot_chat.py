@@ -794,7 +794,7 @@ def diagnostic(error):
     if isinstance(error,SyntaxError):return f'Python syntax line {error.lineno}, column {error.offset}: {error.msg}'
     if isinstance(error,json.JSONDecodeError):return f'JSON line {error.lineno}, column {error.colno}: {error.msg}'
     if isinstance(error,KeyError):return 'Missing field or project member. Inspect before editing.'
-    if isinstance(error,ValueError) and str(error) in ('sunset requested','blank or low contrast frame','schema','empty row','mixed formats','page count','use render','expected one exact match','invalid text length','ragged table','too many lines','wrap lines','unsafe path','unsupported format'):
+    if isinstance(error,ValueError) and str(error) in ('sunset requested','blank or low contrast frame','schema','empty row','mixed formats','page count','use render','expected one exact match','invalid text length','ragged table','too many lines','wrap lines','unsafe path','unsupported format','unknown action','research action required','public search unavailable in chat'):
         return str(error)
     return type(error).__name__
 
@@ -933,6 +933,9 @@ def test_output_requires_verification(root,base,receipt,outputs):
                    (n not in original and n.lower().endswith(CODE_SUFFIX)) for n in outputs)
 
 def remedy(why,repeated):
+    if why=='unknown action':return 'Use only an action explicitly listed in the original tool instructions, or answer with the limitation. Do not invent native tools.'
+    if why=='research action required':return 'Public research only: use the allowed search JSON or report missing evidence. Never read or modify local files.'
+    if why=='public search unavailable in chat':return 'No public search in ordinary chat. Answer with limitations and suggest /research; do not claim you browsed.'
     if repeated:return 'The same failure happened before: change approach (smaller change, rewrite the whole file, or stop and state the limit) instead of retrying it.'
     if 'exact match' in why or why.startswith('Missing field'):return 'Read the file with find or line first and copy the text exactly.'
     if why.startswith(('Python syntax','JSON')):return 'Rewrite the complete content with the error fixed rather than patching around it.'
@@ -1247,7 +1250,10 @@ def execute_request(req,a):
                 op.pop('_verified_source',None)
             action=op['action']
             labels={'edit':'עריכה','read':'קריאה','write':'כתיבה','search':'מחקר','project':'אריזת פרויקט','inspect':'מיפוי פרויקט','render':'יצירת מדיה','test':'בדיקה מבודדת'}
-            if not isinstance(action,str) or action not in labels or (action=='search')!=research:return finish(False)
+            if not isinstance(action,str) or action not in labels:
+                raise ValueError('research action required' if research else 'unknown action')
+            if (action=='search')!=research:
+                raise ValueError('research action required' if research else 'public search unavailable in chat')
             if readonly and action not in ('read','inspect'):return finish(False,'לא בוצעה פעולה שמשנה קבצים ללא בקשה מפורשת.')
             if 'also' in op and (not isinstance(op['also'],dict) or action not in ('read','inspect','search')):raise ValueError('schema')
             cost=2 if 'also' in op else 1

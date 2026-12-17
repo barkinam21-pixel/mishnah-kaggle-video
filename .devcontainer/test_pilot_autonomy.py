@@ -69,6 +69,14 @@ SCENARIOS={
  'test_exported_config_requires_verification':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n','config.json':'{}'}),
     act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['config.json']),'נבדק בהרצה מבודדת'],
     ok=lambda r:r['state']=='done' and r['calls']==3 and bool(DISCLOSURE.search(r['body'])) and 't1.zip' in r['body']),
+ 'unknown_native_action_recovers':dict(script=[act(action='terminal',command='fixture'),write('calc.py',GOOD),'בוצע'],
+    ok=lambda r:r['state']=='done' and r['calls']==3 and 'calc.py' in r['files'] and 'Do not invent native tools' in r['guides'][1]),
+ 'unhashable_action_recovers':dict(script=[act(action=['read']),write('calc.py',GOOD),'בוצע'],
+    ok=lambda r:r['state']=='done' and r['calls']==3 and 'calc.py' in r['files']),
+ 'chat_search_recovers_without_lookup':dict(script=[act(action='search',source='web',query='fixture'),'אין לי מידע עדכני'],prompt='מה זה אינפלציה',
+    ok=lambda r:r['state']=='done' and r['calls']==2 and not r['files'] and 'suggest /research' in r['guides'][1]),
+ 'readonly_mutation_still_stops':dict(script=[write('calc.py',GOOD),'בוצע'],prompt='מה זה אינפלציה',
+    ok=lambda r:r['state']=='paused' and r['calls']==1 and not r['files']),
  'plain_answer_single_call':dict(script=['שלום, הנה התשובה'],prompt='מה זה אינפלציה',
     ok=lambda r:r['calls']==1 and r['state']=='done'),
  'endless_distinct_reads_terminate':dict(script=[act(action='read',name='calc.py',line=i) for i in range(1,40)],seed={'calc.py':GOOD*30},
@@ -110,6 +118,17 @@ def evaluate():
     return {name:bool(spec['ok'](run(spec))) for name,spec in SCENARIOS.items()}
 
 class Autonomy(unittest.TestCase):
+    def test_research_scope_recovery(self):
+        source='https://github.com/example/project'
+        with patch.object(p,'public_lookup',return_value=json.dumps([['example/project',source,'fixture']])) as lookup:
+            r=run(dict(prompt='/research project metadata',script=[write('blocked.py',GOOD),
+                act(action='search',source='github',query='fixture'),'Source: '+source]))
+        lookup.assert_called_once_with('github','fixture')
+        self.assertEqual(r['state'],'done')
+        self.assertEqual(r['calls'],3)
+        self.assertFalse(r['files'])
+        self.assertIn('Never read or modify local files',r['guides'][1])
+        self.assertIn(source,r['body'])
     def test_scenarios(self):
         results=evaluate()
         self.assertEqual([name for name,ok in results.items() if not ok],[],results)
