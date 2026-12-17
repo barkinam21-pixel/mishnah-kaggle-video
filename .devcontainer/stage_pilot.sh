@@ -15,6 +15,8 @@ python3 pilot_source_guard.py --self-test
 python3 pilot_source_guard.py "${files[@]}"
 sha256sum "${files[@]}" > SHA256SUMS
 python3 -m unittest pilot_quality.Quality.test_routes
+# Run the offline reasoning regressions before any browser-dependent checks.
+python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_routing test_pilot_semantics test_pilot_adaptive test_pilot_autonomy test_pilot_voice
 python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
 node test_pilot_launch.cjs
 node test_pilot_access.cjs
@@ -22,7 +24,6 @@ python3 -m unittest test_pilot_start test_pilot_preflight
 python3 -I pack_pilot_access.py Hermes-Access.zip
 python3 -m unittest test_pilot_native test_pilot_owner test_pilot_switch test_pilot_quota test_pilot_game test_pilot_planning test_pilot_profile test_pilot_art test_pilot_delivery test_pilot_evidence test_pilot_recovery
 python3 test_pilot_lab.py --browser
-python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_autonomy test_pilot_voice
 python3 test_pilot_init.py bash test_pilot_boot.sh
 python3 test_pilot_join.py
 python3 test_pilot_controls.py
