@@ -60,6 +60,15 @@ SCENARIOS={
     ok=lambda r:r['state']=='partial' and r['calls']==2 and bool(DISCLOSURE.search(r['body']))),
  'partial_verified_code_has_no_missing_test_note':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['out.txt']),''],
     ok=lambda r:r['state']=='partial' and r['calls']==3 and not DISCLOSURE.search(r['body'])),
+ 'test_exported_changed_code_requires_verification':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),
+    act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['main.py']),'נבדק בהרצה מבודדת'],
+    ok=lambda r:r['state']=='done' and r['calls']==3 and bool(DISCLOSURE.search(r['body'])) and 't1.zip' in r['body']),
+ 'test_exported_new_code_requires_verification':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n'}),
+    act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['generated.py']),'נבדק בהרצה מבודדת'],
+    ok=lambda r:r['state']=='done' and r['calls']==3 and bool(DISCLOSURE.search(r['body'])) and 't1.zip' in r['body']),
+ 'test_exported_config_requires_verification':dict(script=[act(action='project',name='site',files={'main.py':'print(1)\n','config.json':'{}'}),
+    act(action='test',base='site.zip',name='t1',steps=['main.py'],outputs=['config.json']),'נבדק בהרצה מבודדת'],
+    ok=lambda r:r['state']=='done' and r['calls']==3 and bool(DISCLOSURE.search(r['body'])) and 't1.zip' in r['body']),
  'plain_answer_single_call':dict(script=['שלום, הנה התשובה'],prompt='מה זה אינפלציה',
     ok=lambda r:r['calls']==1 and r['state']=='done'),
  'endless_distinct_reads_terminate':dict(script=[act(action='read',name='calc.py',line=i) for i in range(1,40)],seed={'calc.py':GOOD*30},
@@ -78,7 +87,12 @@ class Model:
 
 def fake_isolated(root,op):
     name=op['name']+'.zip'
-    with zipfile.ZipFile(root/name,'w') as z:z.writestr('out.txt','1')
+    with zipfile.ZipFile(root/op['base']) as z:
+        entries={n:z.read(n) for n in z.namelist()}
+    for output in op['outputs']:
+        entries[output]=b'print(2)\n' if output.endswith('.py') else b'1'
+    with zipfile.ZipFile(root/name,'w') as z:
+        for n,data in entries.items():z.writestr(n,data)
     return 'Saved '+name+' checked ZIP'
 
 def run(spec):

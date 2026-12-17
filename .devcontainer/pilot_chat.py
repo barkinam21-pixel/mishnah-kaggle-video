@@ -924,6 +924,14 @@ def changes_code(op,root=None,receipt=None):
             return any(not item.is_dir() and item.filename.lower().endswith(CODE_SUFFIX) for item in bundle.infolist())
     return False
 
+def test_output_requires_verification(root,base,receipt,outputs):
+    """A test may export changed inputs or new code, which it did not necessarily run."""
+    with zipfile.ZipFile(root/base) as before, zipfile.ZipFile(root/receipt) as after:
+        original=set(before.namelist())
+        if not any(n.lower().endswith(CODE_SUFFIX) for n in after.namelist()):return False
+        return any((n in original and before.read(n)!=after.read(n)) or
+                   (n not in original and n.lower().endswith(CODE_SUFFIX)) for n in outputs)
+
 def remedy(why,repeated):
     if repeated:return 'The same failure happened before: change approach (smaller change, rewrite the whole file, or stop and state the limit) instead of retrying it.'
     if 'exact match' in why or why.startswith('Missing field'):return 'Read the file with find or line first and copy the text exactly.'
@@ -1277,6 +1285,9 @@ def execute_request(req,a):
                 reply=json.dumps({key:op[key] for key in ('action','name','format','base') if key in op})
                 if action=='test':
                     tested_versions.update((output_fingerprint(root,op['base']),))
+                    if test_output_requires_verification(root,op['base'],receipt,op['outputs']):
+                        name,fingerprint=output_fingerprint(root,receipt)
+                        code_versions[name]=fingerprint
                 elif changes_code(op,root,receipt):
                     if action in ('project','edit') and op.get('base'):
                         code_versions.pop(op['base'],None)
