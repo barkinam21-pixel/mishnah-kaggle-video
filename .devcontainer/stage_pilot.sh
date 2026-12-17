@@ -10,7 +10,22 @@ cd "$out"
 unset OPENCODE_GO_API_KEY GH_TOKEN GITHUB_TOKEN CODESPACE_NAME
 export PYTHONDONTWRITEBYTECODE=1
 files=(pilot_chat.py pilot_game.py pilot_quota.py pilot_media.py pilot_video.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py)
+# Reject malformed or duplicated core source before running any imported checks.
+python3 - "${files[@]}" <<'PY'
+import ast, pathlib, sys
+for filename in sys.argv[1:]:
+    path=pathlib.Path(filename)
+    data=path.read_bytes()
+    compile(data, str(path), 'exec')
+    if path.name=='pilot_chat.py':
+        tree=ast.parse(data, filename=str(path))
+        names=[node.name for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))]
+        for name in ('requested','execute_request','dispatch','Handler'):
+            if names.count(name)!=1:
+                raise SystemExit('Invalid core definition count: '+name)
+PY
 sha256sum "${files[@]}" > SHA256SUMS
+python3 -m unittest pilot_quality.Quality.test_routes
 python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
 node test_pilot_launch.cjs
 node test_pilot_access.cjs
