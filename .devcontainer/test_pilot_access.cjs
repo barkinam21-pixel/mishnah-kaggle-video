@@ -41,7 +41,31 @@ async function scenario({online=false,state='stopped',budget=true,available=true
  if(expired||refreshSlow||refreshFails)assert(closed.includes(access.BUDGET))
  if(!online&&state==='stopped'&&!chatDuring&&!openFails)assert.equal(portals,2)
 }
+async function tabCases(reenter){
+ const home=access.APP+'/home',entry=access.APP+'/entry'
+ const cases=[
+  [{url:home},false,true,0],
+  [{url:home,active:true},true,true,0],
+  [{url:home+'/'},false,true,0],
+  [{url:home+'?joining'},false,true,0],
+  [{url:entry,status:'complete'},false,true,1],
+  [{url:entry,status:'loading'},false,true,0],
+  [{url:entry,active:true},false,false,0],
+  [{url:entry},true,false,0],
+  [{url:'https://github.com/login',status:'loading'},false,false,0],
+  [{url:'https://example.org/'},false,false,0],
+  [{status:'loading'},false,true,0],
+  [{url:home+'/unrelated'},false,false,0]
+ ]
+ for(const [tab,touched,keep,reloads] of cases){
+  let count=0
+  const api={tabs:{get:async()=>tab,reload:async()=>{count++}}}
+  assert.equal(await reenter(api,1,new Set(touched?[1]:[])),keep)
+  assert.equal(count,reloads)
+ }
+}
 ;(async()=>{
+ await tabCases(scope.reenterTab)
  for(const s of [{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true},{refreshSlow:true},{refreshFails:true}])await scenario(s)
- console.log('PASS 15 launcher paths plus account, budget, month, unit, headroom and diagnostic tab checks')
+ console.log('PASS 15 launcher paths, 12 tab continuation cases plus parser checks')
 })().catch(e=>{console.error(e);process.exitCode=1})

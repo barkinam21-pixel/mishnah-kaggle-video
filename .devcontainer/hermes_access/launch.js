@@ -44,6 +44,17 @@ async function connect(io){
    if(ready)notice('השיחה נפתחה.')
  }
 }
+async function reenterTab(api,id,touched){
+ const tab=await api.tabs.get(id)
+ // The app may already have replaced /entry with /home before readiness.
+ // Continue bounded passive probes there; never reload a home page or draft.
+ if([APP+'/home',APP+'/home/',APP+'/home?joining'].includes(tab.url))return true
+ if(tab.active||touched.has(id))return false
+ if(!tab.url)return true
+ if(tab.url!==APP+'/entry')return false
+ if(tab.status==='loading')return true
+ await api.tabs.reload(id);return true
+}
 if(typeof module!=='undefined')module.exports=connect
 else{
  const api=globalThis.browser||chrome, info=document.getElementById('info'),again=document.getElementById('again')
@@ -62,14 +73,7 @@ else{
      }while(Date.now()<end)
    },
    async focus(id){await api.tabs.update(id,{active:true})},
-   async reenter(id){
-     const tab=await api.tabs.get(id)
-     // Never replace a login, draft, unrelated navigation or active user tab.
-     if(tab.active||touched.has(id))return false
-     if(tab.status==='loading'||!tab.url)return true
-     if(tab.url!==APP+'/entry')return false
-     await api.tabs.reload(id);return true
-   },
+   reenter:id=>reenterTab(api,id,touched),
    async close(id){
      try{
        const tab=await api.tabs.get(id)
