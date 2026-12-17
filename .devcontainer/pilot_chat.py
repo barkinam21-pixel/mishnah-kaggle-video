@@ -1096,6 +1096,9 @@ def execute_request(req,a):
         if receipts and req.get('_guard') and ok:phase(req['job'],f'תוצרים {len(receipts)} · סבבי מודל {model_calls}')
         if any(r.endswith(('.png','.gif','.mp4','.wav','.pdf')) for r in receipts) and 'בקוד מקומי' not in body:
             body+='\nעיבוד מקומי בקוד בלבד · גרפיקה, שקופיות או צלילים פשוטים לפי הפורמט. ללא מודל יצירה.'
+        unverified=[name for name,fingerprint in code_versions.items() if tested_versions.get(name)!=fingerprint]
+        if unverified and not research:
+            body+='\n\nהערת אימות: הקוד לא הורץ בבדיקה בפועל עבור הגרסאות הבאות (נבדק תחביר או JSON בלבד כשהדבר אפשרי): '+', '.join(unverified)+'.'
         if receipts:body+='\n\nקבצים שנשמרו בפועל\n'+'\n'.join(receipts)
         if sources_seen:body+='\n\nמקורות שהוחזרו בחיפוש\n'+'\n'.join(sources_seen[:8])
         if research and ok and len({source_identity(url) for url in sources_seen})<2:
@@ -1206,7 +1209,6 @@ def execute_request(req,a):
                     nudged=True
                     guide+=' Code versions changed but were never executed. '+json.dumps(dict(artifacts=unverified))+'. Test the exact current ZIP revision named above, not an older or unrelated ZIP; otherwise state exactly what is unverified.'
                     continue
-                reply=reply.rstrip()+'\n\nהערת אימות: הקוד לא הורץ בבדיקה בפועל (נבדק תחביר או JSON בלבד כשהדבר אפשרי).'
             return finish(True,reply)
         if step==cap or slots<=0:return finish(False)
         tool_start=time.monotonic()
