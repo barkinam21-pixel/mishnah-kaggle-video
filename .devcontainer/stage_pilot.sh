@@ -2,6 +2,11 @@
 # Build a verified, immutable source candidate. No profile operations or cutover.
 set -euo pipefail
 umask 077
+mode=${1:-}
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != --offline-only ) ]]; then
+    echo "Usage: $0 [--offline-only]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")"
 rev=$(git rev-parse --verify HEAD)
 out=$(mktemp -d)
@@ -21,14 +26,20 @@ python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
 node test_pilot_launch.cjs
 node test_pilot_access.cjs
 python3 -m unittest test_pilot_start test_pilot_preflight
-python3 -I pack_pilot_access.py Hermes-Access.zip
 python3 -m unittest test_pilot_native test_pilot_owner test_pilot_switch test_pilot_quota test_pilot_game test_pilot_planning test_pilot_profile test_pilot_art test_pilot_delivery test_pilot_evidence test_pilot_recovery
-python3 test_pilot_lab.py --browser
 python3 test_pilot_init.py bash test_pilot_boot.sh
+python3 pilot_acceptance_offline.py --require-all
+if [[ "$mode" == --offline-only ]]; then
+    python3 test_pilot_lab.py
+    sha256sum -c SHA256SUMS
+    echo "Offline checks passed only (browser checks NOT run; no release packages): $out"
+    exit 0
+fi
+python3 test_pilot_lab.py --browser
 python3 test_pilot_join.py
 python3 test_pilot_controls.py
-python3 pilot_acceptance_offline.py --require-all
 sha256sum -c SHA256SUMS
+python3 -I pack_pilot_access.py Hermes-Access.zip
 dest="$out/releases/$rev"
 mkdir -p "$dest"
 cp "${files[@]}" SHA256SUMS "$dest/"
