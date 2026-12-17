@@ -900,6 +900,11 @@ def parse_action(text):
     try:return json.loads(text)
     except (ValueError,RecursionError):return None
 
+def malformed_action_reply(text):
+    """Recognize a broken tool envelope, not ordinary prose or generic JSON."""
+    text=re.sub(r'^```(?:json)?\s*','',text.strip(),flags=re.I)
+    return bool(re.match(r'^\{\s*"action"',text))
+
 def verified(root,value):
     name=value.removeprefix('Saved ').split(' checked ZIP')[0]
     if not value.startswith('Saved ') or name not in files(root) or not (root/name).stat().st_size:
@@ -1206,7 +1211,12 @@ def execute_request(req,a):
                 prepared={f:op[f] for f in remaining if isinstance(op.get(f),dict)}
                 op=prepared.pop(remaining[0],op)
         if not remaining and (not isinstance(op,dict) or 'action' not in op):
-            if reply.lstrip().startswith(('{"action"','```json\n{"action"')):return finish(False)
+            if op is None and malformed_action_reply(reply):
+                errors+=1
+                if errors>=limit or step+1>=cap:return finish(False)
+                phase(req['job'],'תיקון ובדיקה')
+                guide+=' Malformed tool JSON. Return one complete valid action object using the allowed schema, or answer honestly without claiming an action ran.'
+                continue
             if research and not sources_seen:
                 if step==0:
                     guide+=' Search is mandatory. Return only the allowed search JSON. Do not guess references.'
