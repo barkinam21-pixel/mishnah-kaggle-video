@@ -18,13 +18,15 @@ async function connect(io){
      const [block,free]=await Promise.all([wait(budget,['blocked'],16000),wait(usage,['allowance'],16000)])
      // Another client may have started the existing space while we checked billing.
      if(await wait(chat,['chat'],1000)){await focus(chat);ready=true;return}
-     const latest=await wait(meta,['active','stopped'],2000)
+     // Use a fresh portal document: the first dashboard may still show a cached stopped state.
+     const freshMeta=await open(CS);dashboards.push(freshMeta)
+     const latest=await wait(freshMeta,['active','stopped'],12000)
      if(latest==='stopped'){
        if(!block){retain=budget;await focus(budget);throw Error('חסימת חיובים לא אומתה. השרת לא הופעל. בדוק את מסך התקציב ונסה שוב.')}
        if(!free){retain=usage;await focus(usage);throw Error('יתרת שימוש לא אומתה. השרת לא הופעל. בדוק את מסך השימוש ונסה שוב.')}
        if(now()-start>35000)throw Error('בדיקת התקציב התיישנה. השרת לא הופעל. נסה שוב.')
        editor=await open(START)
-     }else if(latest!=='active'){retain=meta;await focus(meta);throw Error('מצב השרת לא אומת מחדש. ההפעלה נעצרה.')}
+     }else if(latest!=='active'){retain=freshMeta;await focus(freshMeta);throw Error('מצב השרת לא אומת מחדש. ההפעלה נעצרה.')}
    }
    notice('ממתין לחיבור פרטי מאובטח…')
    for(const delay of [5000,9000,14000,20000,25000,26000]){
