@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Hermes · כניסה פרטית",
+  "description": "גישה לסביבה קיימת בלבד, עם בדיקת חשבון ותקציב לפני הפעלה.",
+  "version": "0.1.0",
+  "action": {"default_title":"פתיחת Hermes"},
+  "background": {"service_worker":"open.js"},
+  "host_permissions": ["https://github.com/*", "https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/*"],
+  "content_scripts": [{
+    "matches":["https://github.com/codespaces","https://github.com/codespaces?*","https://github.com/settings/billing/budgets*","https://github.com/settings/billing/usage*","https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/*"],
+    "js":["access.js"], "run_at":"document_idle"
+  }]
+}
