@@ -823,7 +823,8 @@ def requested(prompt):
     if re.search(r'(?:^|\s)(?:אל ת|ללא יציר|בלי ליצור|do not create|don.t create)',q):return []
     if q.startswith('/') or re.search(r'^(?:מה |איך |האם |תסביר|הסבר|איך|how |what |explain |אל |לא |do not |don.t )',q):
         return []
-    if not re.search(r'צור|יצ[רו]|תכין|הכן|תבנה|בנה|תעשה|הפק|להכין|שלח|ליצור|להורדה|תכתוב|\b(?:generate|build|make|prepare|write|export|create|send|download|produce)\b|^(?:מצגת|מסמך|טבלת)',q):
+    direct_doc=bool(re.search(r'^(?:בבקשה\s+)?(?:(?:(?:תוכל|אפשר)\s+)?(?:צור|תיצור|תכין|הכן|להכין|תכתוב|כתוב|לכתוב|תעשה|תבנה|בנה|הפק|שלח)\s+(?:לי\s+)?(?:את\s+)?מסמך(?=\s|$|[.,:!?])|(?:please\s+)?(?:create|write|prepare|generate|make)\s+(?:(?:me|a|the|an)\s+){0,2}document\b|מסמך(?:\s|$))',q))
+    if not direct_doc and not re.search(r'צור|יצ[רו]|תכין|הכן|תבנה|בנה|תעשה|הפק|להכין|שלח|ליצור|להורדה|תכתוב|\b(?:generate|build|make|prepare|write|export|create|send|download|produce)\b|^(?:מצגת|מסמך|טבלת)',q):
         return []
     q=re.sub(r'גילי?ון אלקטרוני|גילי?ונות אלקטרוניים','אקסל',q)
     kinds=[]
@@ -832,6 +833,7 @@ def requested(prompt):
         fmt=term if term in MEDIA else 'xlsx' if term in ('excel','spreadsheet','אקסל') else 'docx' if term in ('word','וורד') else 'pptx'
         if term=='word' and not re.search(r'מסמך|קובץ|וורד|microsoft word|word (document|file)|\.docx',q):continue
         if fmt not in kinds:kinds.append(fmt)
+    if not kinds and direct_doc:kinds.append('docx')
     if not kinds and re.search(r'מצגת|שקופיות|\b(deck|slides|presentation)\b',q):kinds.append('pptx')
     return kinds
 
