@@ -914,9 +914,15 @@ def output_fingerprint(root,name):
 
 CODE_SUFFIX=('.py','.js','.mjs','.ts','.tsx','.jsx','.html','.css','.sh','.sql','.rs','.go','.java','.c','.cpp')
 
-def changes_code(op):
+def changes_code(op,root=None,receipt=None):
     names=[op.get('name'),op.get('path'),*(op.get('files') or {})] if isinstance(op.get('files') or {},dict) else [op.get('name'),op.get('path')]
-    return any(isinstance(n,str) and n.lower().endswith(CODE_SUFFIX) for n in names)
+    if any(isinstance(n,str) and n.lower().endswith(CODE_SUFFIX) for n in names):return True
+    # A new revision of a code project is not the previously tested ZIP, even if
+    # the requested update only touched documentation or configuration.
+    if root is not None and isinstance(receipt,str) and receipt.endswith('.zip') and op.get('action') in ('project','edit'):
+        with zipfile.ZipFile(root/receipt) as bundle:
+            return any(not item.is_dir() and item.filename.lower().endswith(CODE_SUFFIX) for item in bundle.infolist())
+    return False
 
 def remedy(why,repeated):
     if repeated:return 'The same failure happened before: change approach (smaller change, rewrite the whole file, or stop and state the limit) instead of retrying it.'
@@ -1269,7 +1275,7 @@ def execute_request(req,a):
                 reply=json.dumps({key:op[key] for key in ('action','name','format','base') if key in op})
                 if action=='test':
                     tested_versions.update((output_fingerprint(root,op['base']),))
-                elif changes_code(op):
+                elif changes_code(op,root,receipt):
                     if action in ('project','edit') and op.get('base'):
                         code_versions.pop(op['base'],None)
                     if action in ('write','edit'):
