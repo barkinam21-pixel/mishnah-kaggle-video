@@ -1027,26 +1027,31 @@ class WorkPlan:
             rows=[dict(id=key.replace(' ','-'),content=key,status=value) for key,value in self.steps.items()]
             self.store.write(rows)
         except Exception:self.store=None
-    def observe(self,kind,ok,fmt=None):
+    def observe(self,kind,ok,fmt=None,*,needs_verification=None):
         if not ok:
             self.steps['repair failed step']='in_progress'
         else:
             if 'repair failed step' in self.steps:self.steps['repair failed step']='completed'
             if kind in ('read','inspect') and 'inspect dependencies' in self.steps:
                 self.steps['inspect dependencies']='completed'
-            if kind in ('edit','project','write'):
-                self.steps['verify latest revision or disclose untested code']='pending'
-            if kind=='test' and 'verify latest revision or disclose untested code' in self.steps:
-                self.steps['verify latest revision or disclose untested code']='completed'
+            # A successful scoped test is not a failed action just because another
+            # revision remains untested. Prose writes do not create test obligations.
+            verification='verify latest revision or disclose untested code'
+            if needs_verification is True:self.steps[verification]='pending'
+            elif needs_verification is False and verification in self.steps:self.steps[verification]='completed'
             if kind=='render' and 'check '+str(fmt) in self.steps:self.steps['check '+fmt]='completed'
             if kind=='search':
                 self.steps['retrieve public evidence']='completed'
                 self.steps['compare independent evidence and identify gaps']='pending'
         self.sync()
     def pending(self):
-        if self.store is None:return ''
-        try:return (self.store.format_for_injection() or '')[:650]
-        except Exception:return ''
+        if self.store is not None:
+            try:
+                native=self.store.format_for_injection()
+                if isinstance(native,str) and native.strip():return native[:650]
+            except Exception:self.store=None
+        # The observed local plan still works without a compatible native store.
+        return ('Outstanding plan: '+'; '.join(key for key,value in self.steps.items() if value!='completed'))[:650] if any(value!='completed' for value in self.steps.values()) else ''
 
 def compact_actions(history,prompt):
     """Retain task, latest observation, and salient excerpts of older tool results."""
@@ -1300,7 +1305,8 @@ def execute_request(req,a):
                     guide=original_guide
             tools_ms+=elapsed(tool_start)
             if plan and not repeated:
-                plan.observe(action,(action!='search' or bool(links)) and (action!='test' or all(tested_versions.get(name)==fp for name,fp in code_versions.items())),op.get('format'))
+                plan.observe(action,action!='search' or bool(links),op.get('format'),
+                    needs_verification=any(tested_versions.get(name)!=fp for name,fp in code_versions.items()))
             ledger.append((action,str(op.get('name') or op.get('path') or op.get('query') or ''),'repeat' if repeated else 'ok'))
             if remaining:
                 remaining.pop(0)
