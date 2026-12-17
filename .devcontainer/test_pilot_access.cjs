@@ -13,33 +13,35 @@ assert(access.enough(usage))
 for(const bad of ['','Codespaces unknown',usage+'\nCodespaces unknown',usage.replace('16.98','26.65'),usage.replace('8.89','15'),usage.replace('GB-month','hr'),usage.replace('$0\n','$4\n')])assert(!access.enough(bad))
 assert(access.current('Timeframe: Current month Group by: SKUs Usage for Dec 1 - Dec 31, 2026.',new Date('2026-12-16')))
 assert(!access.current('Timeframe: Current month Group by: SKUs Usage for Nov 1 - Nov 30, 2026.',new Date('2026-12-16')))
-async function scenario({online=false,state='stopped',budget=true,available=true,fail=false,changed=false,chatDuring=false,expired=false,unknown=false,openFails=false}){
- let starts=0,checks=0,focus=null,attempts=0,states=0,clock=0
+async function scenario({online=false,state='stopped',budget=true,available=true,fail=false,changed=false,chatDuring=false,expired=false,unknown=false,openFails=false,refreshSlow=false,refreshFails=false}){
+ let starts=0,checks=0,focus=null,attempts=0,portals=0,clock=0
  const closed=[]
- const io={now:()=>clock,notice(){},close(id){closed.push(id)},focus(id){focus=id},async open(url){if(openFails&&url.startsWith(access.USAGE))throw Error('fixture open failed');if(url===access.START)starts++;return url},
+ const io={now:()=>clock,notice(){},close(id){closed.push(id)},focus(id){focus=id},async open(url){if(openFails&&url.startsWith(access.USAGE))throw Error('fixture open failed');if(url===access.CS&&++portals===2){if(refreshFails)throw Error('fixture fresh portal open failed');if(refreshSlow)clock=36000;return url+'#fresh-fixture'}if(url===access.START)starts++;return url},
  async reenter(){attempts++;return true},
  async wait(url){
-  if(url===access.CS){const seen=states++;return seen?(unknown?null:changed?'active':state):state}
+  if(url===access.CS)return state // The initial document stays stale.
+  if(url===access.CS+'#fresh-fixture')return unknown?null:changed?'active':state
   if(url===access.BUDGET)return budget?'blocked':null
   if(url.startsWith(access.USAGE)){if(expired)clock=36000;return available?'allowance':null}
   if(url===access.APP+'/entry'&&(online||(!fail&&++checks>=(chatDuring?2:3))))return 'chat'
  }}
- const waking=!openFails&&!online&&state==='stopped'&&!chatDuring&&!changed&&!unknown&&budget&&available&&!expired
- const reject=!online&&(openFails||fail||!state||(!chatDuring&&state==='stopped'&&(unknown||(!changed&&(!budget||!available||expired)))))
+ const waking=!openFails&&!online&&state==='stopped'&&!chatDuring&&!changed&&!unknown&&budget&&available&&!expired&&!refreshSlow&&!refreshFails
+ const reject=!online&&(openFails||fail||!state||(!chatDuring&&state==='stopped'&&(refreshFails||unknown||(!changed&&(!budget||!available||expired||refreshSlow)))))
  if(reject)await assert.rejects(connect(io))
  else{await connect(io);assert.equal(focus,access.APP+'/entry')}
  assert.equal(starts,Number(waking))
  assert.equal(closed.includes(access.START),waking&&!reject)
  assert(attempts<=6)
- if(!online&&state==='stopped'&&!changed&&!chatDuring&&!openFails){
-  const retained=unknown?access.CS:!budget?access.BUDGET:!available?access.USAGE+'?period=3&group=2':null
+ if(!online&&state==='stopped'&&!changed&&!chatDuring&&!openFails&&!refreshFails){
+  const retained=unknown?access.CS+'#fresh-fixture':!budget?access.BUDGET:!available?access.USAGE+'?period=3&group=2':null
   if(retained){assert.equal(focus,retained);assert(!closed.includes(retained))}
  }
  if(state===null){assert.equal(focus,access.CS);assert(!closed.includes(access.CS))}
  if(openFails){assert(closed.includes(access.BUDGET));assert(closed.includes(access.CS))}
- if(expired)assert(closed.includes(access.BUDGET))
+ if(expired||refreshSlow||refreshFails)assert(closed.includes(access.BUDGET))
+ if(!online&&state==='stopped'&&!chatDuring&&!openFails)assert.equal(portals,2)
 }
 ;(async()=>{
- for(const s of [{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true}])await scenario(s)
- console.log('PASS 13 launcher paths plus account, budget, month, unit, headroom and diagnostic tab checks')
+ for(const s of [{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true},{refreshSlow:true},{refreshFails:true}])await scenario(s)
+ console.log('PASS 15 launcher paths plus account, budget, month, unit, headroom and diagnostic tab checks')
 })().catch(e=>{console.error(e);process.exitCode=1})
