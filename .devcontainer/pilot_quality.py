@@ -26,6 +26,20 @@ CASES=[
  ('תכין GIF','gif'),
  ('create a deck','pptx'),
  ('calculate 2+2',''),
+ ("תכין לי מסמך על ההיסטוריה","docx"),
+ ("כתוב לי מסמך עם המלצות","docx"),
+ ("תוכל להכין לי מסמך על הנושא","docx"),
+ ("תכין מסמך שמסביר איך ליצור מצגת","docx"),
+ ("please create a document about history","docx"),
+ ("create a document in PDF","pdf"),
+ ("תכתוב לי מסמך PDF","pdf"),
+ ("תכתוב לי הסבר על מסמך",""),
+ ("איך ליצור מסמך",""),
+ ("אל תכין מסמך",""),
+ ("תכין לי מסמך וורד","docx"),
+ ("תכין לי טבלה של מחירים",""),
+ ("write a document about presentation skills","docx"),
+ ("write a story about a document",""),
 ]
 class Quality(unittest.TestCase):
     def test_routes(self):
