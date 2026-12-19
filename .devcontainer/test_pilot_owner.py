@@ -4,7 +4,7 @@ import pilot_owner as o
 import pilot_quota as q
 from test_pilot_quota import report,NOW
 
-class Owner(TestCase):
+class OwnerBrowser(TestCase):
     def test_dashboard(self):
         from playwright.sync_api import sync_playwright
         import shutil
@@ -21,6 +21,31 @@ class Owner(TestCase):
             go.goto('https://opencode.ai.invalid/console/wrk_abc123/go')
             with self.assertRaises(RuntimeError):o.screens(gh,go)
             browser.close()
+
+class Owner(TestCase):
+    def test_fallback_switches(self):
+        from types import SimpleNamespace
+        class Locator:
+            def __init__(self, states): self.states=states
+            def count(self): return len(self.states)
+            def is_visible(self): return self.states[0][0]
+            def get_attribute(self,*args,**kwargs): return self.states[0][1]
+        gh=SimpleNamespace(url=o.BUDGETS,
+            locator=lambda *args: Locator([(True,q.OWNER)]),
+            get_by_role=lambda *args: SimpleNamespace(all_inner_texts=lambda:['Codespaces $0.00 Usage blocked']))
+        off=(True,'false'); on=(True,'true'); unknown=(True,None); hidden=(False,'false')
+        cases=[([off],[],True),([],[off],True),([off],[off],True),
+            ([off],[on],False),([off],[unknown],False),([off],[off,off],False),
+            ([off,off],[off],False),([off],[hidden],False),([],[],False),
+            ([on],[off],False),([hidden],[off],False)]
+        for first,second,expected in cases:
+            with self.subTest(first=first,second=second):
+                states={'Use balance':first,'Extra usage':second}
+                go=SimpleNamespace(url='https://opencode.ai/console/wrk_abc123/go',
+                    get_by_role=lambda role,name,exact: Locator(states[name]))
+                if expected:self.assertEqual(o.screens(gh,go)['state'],'false')
+                else:
+                    with self.assertRaises(RuntimeError):o.screens(gh,go)
     def test_scope(self):
         for state in ('Shutdown','Starting','Unavailable'):
             with patch.object(q,'gh_json',return_value={'state':state}):

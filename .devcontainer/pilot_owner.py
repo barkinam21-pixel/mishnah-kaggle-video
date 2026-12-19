@@ -33,13 +33,16 @@ def screens(gh,go):
     require(gh.locator('meta[name=user-login]').get_attribute('content',timeout=1500)==q.OWNER,'account mismatch')
     line=budget_line(gh.get_by_role('row').all_inner_texts())
     require(line,'Cannot verify a single Codespaces zero budget with Usage blocked')
+    verified=[]
     for label in ('Use balance','Extra usage'):
         item=go.get_by_role('switch',name=label,exact=True)
-        if item.count()==1 and item.is_visible():
-            state=item.get_attribute('aria-checked')
-            require(state=='false','Paid fallback is on or unknown')
-            return dict(time=time.time(),user=q.OWNER,budget=line,workspace=m[1],control=label,state=state)
-    raise RuntimeError('No identifiable Go fallback switch')
+        count=item.count()
+        if not count:continue
+        require(count==1 and item.is_visible(),'Ambiguous Go fallback switch')
+        require(item.get_attribute('aria-checked')=='false','Paid fallback is on or unknown')
+        verified.append(label)
+    require(verified,'No identifiable Go fallback switch')
+    return dict(time=time.time(),user=q.OWNER,budget=line,workspace=m[1],control=verified[0],state='false')
 
 def validate_entry(page,ref=None,sha=None):
     res=page.goto(BASE+'/entry',timeout=25000)
