@@ -24,6 +24,17 @@ def check_source(filename, data):
         if missing:
             raise ValueError(f'{filename}: missing core definitions: {", ".join(missing)}')
 
+        # A duplicated HTTP handler silently replaces the earlier implementation.
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == 'Handler':
+                methods = defaultdict(list)
+                for member in node.body:
+                    if isinstance(member, DEFINITIONS):
+                        methods[member.name].append(member.lineno)
+                for name, lines in methods.items():
+                    if len(lines) > 1:
+                        raise ValueError(f'{filename}: duplicate Handler definition {name} at lines {lines}')
+
 
 class GuardTests(unittest.TestCase):
     VALID = b'def requested(): pass\ndef execute_request(): pass\ndef dispatch(): pass\nclass Handler: pass\n'
@@ -53,6 +64,20 @@ class GuardTests(unittest.TestCase):
 
     def test_nested_names_are_independent(self):
         check_source('pilot_game.py', b'def a():\n    def helper(): pass\ndef b():\n    def helper(): pass\n')
+
+    def test_duplicate_handler_method(self):
+        data = self.VALID.replace(b'class Handler: pass', b'class Handler:\n    def do_POST(self): pass\n    def do_POST(self): pass')
+        with self.assertRaisesRegex(ValueError, 'duplicate Handler definition do_POST'):
+            check_source('pilot_chat.py', data)
+
+    def test_duplicate_handler_method_mixed_async(self):
+        data = self.VALID.replace(b'class Handler: pass', b'class Handler:\n    def valid_csrf(self): pass\n    async def valid_csrf(self): pass')
+        with self.assertRaisesRegex(ValueError, 'duplicate Handler definition valid_csrf'):
+            check_source('pilot_chat.py', data)
+
+    def test_handler_names_independent_of_other_classes(self):
+        data = self.VALID.replace(b'class Handler: pass', b'class Handler:\n    def do_GET(self): pass\nclass Other:\n    def do_GET(self): pass')
+        check_source('pilot_chat.py', data)
 
     def test_no_source_execution(self):
         check_source('pilot_chat.py', self.VALID + b'raise RuntimeError("must not execute")\n')
