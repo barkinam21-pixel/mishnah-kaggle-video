@@ -13,6 +13,23 @@ assert(access.enough(usage))
 for(const bad of ['','Codespaces unknown',usage+'\nCodespaces unknown',usage.replace('16.98','26.65'),usage.replace('8.89','15'),usage.replace('GB-month','hr'),usage.replace('$0\n','$4\n')])assert(!access.enough(bad))
 assert(access.current('Timeframe: Current month Group by: SKUs Usage for Dec 1 - Dec 31, 2026.',new Date('2026-12-16')))
 assert(!access.current('Timeframe: Current month Group by: SKUs Usage for Nov 1 - Nov 30, 2026.',new Date('2026-12-16')))
+const calendarCases=[
+ ["2026-12-20","Dec 1 - Dec 31, 2026.",true],
+ ["2026-12-20","Dec 1 - Dec 01, 2026.",false],
+ ["2026-12-20","Dec 1 - Dec 5, 2026.",false],
+ ["2026-12-20","Dec 1 - Dec 32, 2026.",false],
+ ["2026-12-20","Nov 1 - Nov 30, 2026.",false],
+ ["2026-12-20","Dec 1 - Dec 31, 2025.",false],
+ ["2026-12-20","Dec 1 - Dec 31, 2026. Usage for Nov 1 - Nov 30, 2026.",false],
+ ["2028-02-16","Feb 1 - Feb 29, 2028.",true],
+ ["2027-02-16","Feb 1 - Feb 29, 2027.",false],
+ ["2027-02-16","Feb 1 - Feb 28, 2027.",true],
+ ["2027-04-16","Apr 1 - Apr 30, 2027.",true],
+ ["2027-04-16","Apr 1 - Apr 31, 2027.",false]
+]
+for(const [date,range,expected] of calendarCases){
+ assert.equal(access.current('Timeframe: Current month Group by: SKUs Usage for '+range,new Date(date)),expected,range)
+}
 async function scenario({online=false,state='stopped',budget=true,available=true,fail=false,changed=false,chatDuring=false,expired=false,unknown=false,openFails=false,refreshSlow=false,refreshFails=false}){
  let starts=0,checks=0,focus=null,attempts=0,portals=0,clock=0
  const closed=[]
