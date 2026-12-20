@@ -50,7 +50,17 @@ trap stop_guard HUP INT TERM
 private() {
   for delay in 0 4 12 30; do
     sleep "$delay"
-    if timeout --signal=TERM --kill-after=2 "$port_timeout" gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | python3 -I -c 'import sys,json;sys.exit([i["visibility"] for i in json.load(sys.stdin) if i["sourcePort"]==8765]!=["private"])' 2>/dev/null; then
+    if timeout --signal=TERM --kill-after=2 "$port_timeout" gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | python3 -I -c 'import sys,json
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+rows = json.load(sys.stdin, object_pairs_hook=unique)
+valid = isinstance(rows, list) and all(isinstance(row, dict) and type(row.get("sourcePort")) is int and 1 <= row["sourcePort"] <= 65535 and row.get("visibility") in ("private", "public", "org") for row in rows)
+sys.exit(not valid or [row["visibility"] for row in rows if row["sourcePort"] == 8765] != ["private"])' 2>/dev/null; then
       return 0
     fi
   done
