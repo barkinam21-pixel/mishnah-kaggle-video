@@ -81,8 +81,63 @@ async function tabCases(reenter){
   assert.equal(count,reloads)
  }
 }
+async function pollingCases(source,access){
+ const cases=[
+  {name:'healthy',want:'ready',portal:false},
+  {name:'hung initial chat',want:'ready',portal:true},
+  {name:'late initial chat',want:'ready',portal:true},
+  {name:'transient rejection',want:'ready',portal:false},
+  {name:'hung portal',want:'retry',portal:true,focus:access.CS},
+  {name:'hung budget',want:'retry',portal:true,focus:access.BUDGET},
+  {name:'late budget',want:'retry',portal:true,focus:access.BUDGET}
+ ]
+ const results=[]
+ for(const c of cases){
+  let clock=0,next=0,ready=false,focus=null,chatProbes=0
+  const timers=new Map(),tabs=new Map(),opened=[],nodes={info:{},again:{hidden:false},direct:{}}
+  const schedule=(fn,ms)=>{const id=++next;timers.set(id,{fn,at:clock+ms});return id}
+  const never=()=>new Promise(()=>{})
+  const later=(value,ms)=>new Promise(r=>schedule(()=>r(value),ms))
+  const api={tabs:{onActivated:{addListener(){}},async create({url,active}){const id=++next;opened.push(url);tabs.set(id,{url,active});return {id}},async get(id){return tabs.get(id)},async reload(){},async remove(id){tabs.delete(id)},async update(id,{active}){const tab=tabs.get(id);tab.active=active;focus=tab.url},async sendMessage(id){
+    const {url}=tabs.get(id)
+    if(url===access.APP+'/entry'){
+     chatProbes++
+     if(c.name==='healthy')return 'chat'
+     if(c.name==='transient rejection'){if(chatProbes===1)throw Error('no receiver');return 'chat'}
+     if(c.name==='hung initial chat'||c.name==='late initial chat'){
+      if(opened.includes(access.CS))return 'chat'
+      return c.name==='hung initial chat'?never():later('chat',6000)
+     }
+     return 'pending'
+    }
+    if(url===access.CS){if(c.name==='hung portal')return never();return c.name.includes('budget')?'stopped':'active'}
+    if(url===access.BUDGET)return c.name==='hung budget'?never():later('blocked',17000)
+    if(url.startsWith(access.USAGE))return 'allowance'
+    throw Error('unexpected tab')
+  }}}
+  vm.runInNewContext(source,{...access,chrome:api,document:{getElementById:id=>nodes[id]},navigator:{locks:{request:async(_name,_opts,fn)=>fn({})}},window:{close(){ready=true}},Date:{now:()=>clock},performance:{now:()=>clock},setTimeout:schedule,clearTimeout:id=>timers.delete(id)})
+  for(let step=0;step<500;step++){
+   await new Promise(setImmediate)
+   if(ready||!nodes.again.hidden)break
+   const nextTimer=[...timers.entries()].sort((a,b)=>a[1].at-b[1].at)[0]
+   if(!nextTimer)break
+   const [id,{fn,at}]=nextTimer;timers.delete(id);clock=at;fn()
+  }
+  const got=ready?'ready':nodes.again.hidden?'stalled':'retry'
+  try{
+   assert.equal(got,c.want,c.name)
+   assert.equal(opened.includes(access.CS),c.portal,c.name)
+   assert.equal(opened.includes(access.START),false,c.name)
+   if(c.focus)assert.equal(focus,c.focus,c.name)
+   results.push([c.name,'PASS',clock])
+  }catch(e){results.push([c.name,'FAIL',e.message,got,clock])}
+ }
+ return results
+}
 ;(async()=>{
  await tabCases(scope.reenterTab)
  for(const s of [{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true},{refreshSlow:true},{refreshFails:true}])await scenario(s)
- console.log('PASS 15 launcher paths, 12 tab continuation cases plus parser checks')
+ const polling=await pollingCases(fs.readFileSync(__dirname+'/hermes_access/launch.js','utf8'),access)
+ for(const [name,status,detail] of polling)assert.equal(status,'PASS',name+': '+detail)
+ console.log('PASS 15 launcher paths, 12 tab continuation cases, 7 browser polling cases plus parser checks')
 })().catch(e=>{console.error(e);process.exitCode=1})

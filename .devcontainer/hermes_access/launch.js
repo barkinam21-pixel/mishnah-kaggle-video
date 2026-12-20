@@ -66,11 +66,22 @@ else{
    now:Date.now,notice,
    async open(url){const tab=await api.tabs.create({url,active:false});made.set(tab.id,url);return tab.id},
    async wait(id,options,ms){
-     const end=Date.now()+ms
-     do{
-       try{const value=await api.tabs.sendMessage(id,'status');if(options.includes(value))return value}catch{}
-       await new Promise(r=>setTimeout(r,450))
-     }while(Date.now()<end)
+     const end=performance.now()+ms
+     while(performance.now()<end){
+       let timer
+       try{
+         // A disconnected content script must not stall the launcher or return stale approval.
+         const remaining=end-performance.now()
+         if(remaining<=0)break
+         const value=await Promise.race([
+           new Promise(r=>{timer=setTimeout(r,Math.min(4500,remaining))}),
+           api.tabs.sendMessage(id,'status')
+         ])
+         if(performance.now()<end&&options.includes(value))return value
+       }catch{}finally{clearTimeout(timer)}
+       const remaining=end-performance.now()
+       if(remaining>0)await new Promise(r=>setTimeout(r,Math.min(450,remaining)))
+     }
    },
    async focus(id){await api.tabs.update(id,{active:true})},
    reenter:id=>reenterTab(api,id,touched),
