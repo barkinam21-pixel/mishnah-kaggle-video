@@ -24,6 +24,82 @@ class Entry(unittest.TestCase):
         self.assertEqual(p.referenced_input('/research read input-demo.py.txt'),None)
         self.assertEqual(p.referenced_input('קובץ מצורף: input-demo.py.txt'),'input-demo.py.txt')
 
+class Imports(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root=Path(folder.name)
+
+    def test_document_text_only(self):
+        import docx, io, json
+        from unittest.mock import Mock,patch
+        doc=docx.Document()
+        doc.add_paragraph('טקסט בגוף המסמך')
+        doc.add_table(rows=1,cols=1).cell(0,0).text='עוד פסקה'
+        doc.core_properties.author='DO-NOT-INCLUDE'
+        data=io.BytesIO()
+        doc.save(data)
+        saved=p.import_upload(self.root,'docx',data.getvalue())
+        self.assertEqual((self.root/saved).read_text(),'טקסט בגוף המסמך\nעוד פסקה')
+        self.assertEqual(len(p.files(self.root)),1)
+        req=dict(prompt='תמצת\nקובץ מצורף: '+saved,history=[],notes=[],job=1)
+        self.assertEqual(p.referenced_input(req['prompt']),saved)
+        with patch.object(Path,'cwd',return_value=self.root),patch.object(p,'phase'):
+            agent=Mock()
+            agent.run_conversation.return_value={'final_response':json.dumps(dict(action='write',name='unexpected.txt',text='bad'))}
+            self.assertEqual(p.execute_request(req,agent)[0],'paused')
+            self.assertIn('עוד פסקה',agent.run_conversation.call_args.args[0])
+            self.assertNotIn('DO-NOT-INCLUDE',agent.run_conversation.call_args.args[0])
+        self.assertEqual(p.files(self.root),[saved])
+
+    def test_document_guard(self):
+        import io,zipfile,docx
+        def archive(replace):
+            src=io.BytesIO()
+            d=docx.Document()
+            d.add_paragraph('שלום')
+            d.save(src)
+            out=io.BytesIO()
+            with zipfile.ZipFile(src) as original,zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as result:
+                pieces={name:original.read(name) for name in original.namelist()}
+                pieces.update(replace)
+                for name,value in pieces.items():result.writestr(name,value)
+            return out.getvalue()
+        for item in [{'../foo':b'x'},{'word/vbaProject.bin':b'any'},
+                     {'word/document.xml':b'<!DOCTYPE doc><doc/>'},
+                     {'WORD/document.xml':b'other'},
+                     {'word/document.xml':b'A'*3000000},
+                     {'word/hidden':b'A'*9000000}]:
+            with self.subTest(parts=list(item)),self.assertRaises(ValueError):
+                p.import_upload(self.root,'docx',archive(item))
+        d=docx.Document()
+        d.add_paragraph('token=do-not-import')
+        data=io.BytesIO()
+        d.save(data)
+        with self.assertRaises(ValueError):p.import_upload(self.root,'docx',data.getvalue())
+        self.assertFalse(p.files(self.root))
+
+    def test_picture_metadata_and_limits(self):
+        import io
+        from PIL import Image,PngImagePlugin
+        from unittest.mock import patch
+        def png(size):
+            text=PngImagePlugin.PngInfo()
+            text.add_text('name','DO-NOT-INCLUDE')
+            data=io.BytesIO()
+            Image.new('RGB',size,(123,80,78)).save(data,'PNG',pnginfo=text)
+            return data.getvalue()
+        for raw in [b'wrong',png((1500,1)),png((16,16))[:32]]:
+            with self.assertRaises(ValueError):p.import_upload(self.root,'png',raw)
+        saved=p.import_upload(self.root,'png',png((17,8)))
+        with Image.open(self.root/saved) as pic:
+            self.assertEqual(pic.getpixel((0,0)),(123,80,78,255))
+            self.assertNotIn('name',pic.info)
+        self.assertNotIn(b'DO-NOT-INCLUDE',(self.root/saved).read_bytes())
+        with self.assertRaises(ValueError):p.artifact(self.root,dict(action='read',name=saved))
+        with patch.object(Path,'cwd',return_value=self.root):
+            self.assertNotIn(saved,p.tool_prompt(dict(prompt='קבצים',notes=[]),False))
+
 class Release(unittest.TestCase):
     def test_no_incomplete_bundle(self):
         import hashlib

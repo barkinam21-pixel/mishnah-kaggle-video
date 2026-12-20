@@ -85,6 +85,31 @@ with tempfile.TemporaryDirectory() as tmp:
             page.click('#quota')
             page.get_by_text('פעולות מקומיות בלבד').wait_for()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.keyboard.press('Escape')
+        page.click('#files')
+        picker=page.locator('dialog input[type=file]')
+        import docx,io
+        word=docx.Document()
+        word.add_paragraph('בדיקת מסמך בעברית')
+        buff=io.BytesIO()
+        word.save(buff)
+        picker.set_input_files(dict(name='טיול קצר.docx',mimeType='application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer=buff.getvalue()))
+        page.wait_for_function('!document.querySelector("dialog").open')
+        saved=app.referenced_input(page.locator('form textarea').input_value())
+        assert saved and (app.W/chat/saved).read_text()=='בדיקת מסמך בעברית'
+        page.locator('form textarea').fill('')
+        page.click('#files')
+        picker.set_input_files(app.W/chat/'sunset.png')
+        page.get_by_text('התמונה נשמרה בקבצים.',exact=False).wait_for()
+        photo=page.locator('dialog a[download^="photo-"]')
+        with page.expect_download() as file:
+            photo.click()
+        from PIL import Image
+        with Image.open(file.value.path()) as image:
+            assert image.size==(768,432)
+        assert not page.locator('form textarea').input_value()
+        assert page.evaluate("""async()=> (await fetch('/import/png',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:'test'})).status""")==403
+        print('DOCX text, normalized photo download, CSRF and separation from model draft passed')
         assert not errors,errors
         browser.close()
     app.port_ok.clear()
