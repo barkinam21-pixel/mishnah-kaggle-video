@@ -12,6 +12,11 @@ class Boot(unittest.TestCase):
         for wrong in [ROW.replace('pixel','other'),ROW.replace('Usage blocked','Alert only'),ROW.replace('$0.00 spent','$8.00 spent'),ROW.replace('$0.00 /','$1.00 /')]:
             self.assertIsNone(o.budget_line([wrong]))
         self.assertIsNone(o.budget_line([ROW,ROW]))
+    def test_cli_cannot_start_without_recovery_evidence(self):
+        import pilot_launch as l
+        with patch.object(l,'cli') as cli:
+            with self.assertRaisesRegex(RuntimeError,'No start sent'):l.start()
+            cli.assert_not_called()
     def test_cold_start(self):
         import pilot_launch as l
         api,check,post=Mock(side_effect=[state(s) for s in ('Shutdown','Starting','Available')]),Mock(return_value=dict(core_hours=5,gb_month=1)),Mock()

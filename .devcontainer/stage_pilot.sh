@@ -17,7 +17,7 @@ export PYTHONDONTWRITEBYTECODE=1
 files=(pilot_chat.py pilot_game.py pilot_quota.py pilot_media.py pilot_video.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py)
 # Freeze every release/access/owner package input, not only server sources.
 package_inputs=("${files[@]}" pilot_launch.py pilot_switch.py pilot_owner.py
-    HERMES-ACCESS-HE.md HERMES-OWNER.md pack_pilot_access.py
+    HERMES-ACCESS-HE.md HERMES-OWNER.md pack_pilot_access.py install_hermes.cmd
     hermes_access/access.js hermes_access/launch.js hermes_access/open.js
     hermes_access/start.html hermes_access/manifest.json)
 package_hashes=$(sha256sum "${package_inputs[@]}")
@@ -34,7 +34,7 @@ verify_stage_inputs() {
 python3 -m unittest pilot_quality.Quality.test_routes
 # Run the offline reasoning regressions before any browser-dependent checks.
 python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_routing test_pilot_semantics test_pilot_adaptive test_pilot_autonomy test_pilot_voice
-python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect
+python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect test_pilot_final_eval
 node test_pilot_launch.cjs
 node test_pilot_access.cjs
 python3 -m unittest test_pilot_start test_pilot_preflight

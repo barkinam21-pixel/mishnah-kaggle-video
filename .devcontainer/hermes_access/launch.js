@@ -27,7 +27,9 @@ async function connect(io){
        // A clock correction or suspended browser must not extend an approval's lifetime.
        const ages=[now()-start,wallNow()-wallStart]
        if(!ages.every(age=>Number.isFinite(age)&&age>=0&&age<=35000))throw Error('בדיקת התקציב התיישנה. השרת לא הופעל. נסה שוב.')
-       editor=await open(START)
+       // The extension cannot attest Go settings, private forwarding or rollback.
+       if(!io.ownerStart)throw Error('חסרים אימות המנוי, פרטיות הפורט ויכולת השחזור. לא נשלחה בקשת הפעלה.')
+       editor=await io.ownerStart()
      }else if(latest!=='active'){retain=freshMeta;await focus(freshMeta);throw Error('מצב השרת לא אומת מחדש. ההפעלה נעצרה.')}
    }
    notice('ממתין לחיבור פרטי מאובטח…')

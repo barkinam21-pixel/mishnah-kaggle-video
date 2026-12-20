@@ -19,8 +19,8 @@ async function test(){
  await pause()
  assert.equal(events.length,0)
  els['#start'].onclick()
- assert.equal(child.opener,null)
- assert.deepEqual(events,['/home?joining','https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw'])
+ assert.equal(child.opener,123)
+ assert.deepEqual(events,['/home?joining'])
  events=[]
  let {ctx}=start('?joining',async()=>new Response('<html>GitHub</html>'))
  await pause()
@@ -59,6 +59,6 @@ async function test(){
  assert.equal(sent.length,2)
  assert.equal(sent[0].body,sent[1].body)
  assert.equal(sent[1].headers['X-Pilot-CSRF'],'fresh')
- console.log('Foreground handoff, delayed startup, login loop guard, SW routes, stale-session replay passed')
+ console.log('In-place retry without starting resources, delayed startup, login loop guard, SW routes, stale-session replay passed')
 }
 test()

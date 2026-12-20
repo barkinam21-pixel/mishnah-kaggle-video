@@ -41,7 +41,8 @@ def cli(*args):
     return subprocess.check_output(['gh',*args],env=env,stderr=subprocess.DEVNULL,timeout=30)
 
 def start():
-    cli('api','--method','POST',ENDPOINT+'/start','--silent')
+    # Dashboard reads alone cannot prove private forwarding and a current rollback.
+    raise RuntimeError('Cannot verify private port and recovery while stopped. No start sent.')
 
 def ui_report(body,now):
     lines=[s.strip() for s in body.splitlines() if s.strip()]

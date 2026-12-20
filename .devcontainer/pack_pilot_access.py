@@ -5,6 +5,7 @@ ROOT=Path(__file__).resolve().parent
 def build(out):
     parts={f:(ROOT/f).read_bytes() for f in ('pilot_launch.py','pilot_switch.py','pilot_owner.py','pilot_quota.py','HERMES-ACCESS-HE.md')}
     parts['Open.url']=b'[InternetShortcut]\r\nURL=https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/entry\r\n'
+    parts['Install.cmd']=(ROOT/'install_hermes.cmd').read_bytes()
     parts['Hermes.cmd']=b'@echo off\r\nsetlocal\r\ncd /d "%~dp0"\r\npy -3 -I pilot_launch.py\r\nif errorlevel 1 pause\r\n'
     for folder in ('Edge','Firefox'):
         for name in ('access.js','launch.js','open.js','start.html','manifest.json'):

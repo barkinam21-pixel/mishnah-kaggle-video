@@ -34,12 +34,11 @@ def exercise():
                 page.reload()
                 page.locator('#start').wait_for()
                 assert not visited
-                with ctx.expect_page() as child:
-                    page.locator('#start').tap()
-                wait=child.value
+                page.locator('#start').tap()
+                wait=page
                 wait.wait_for_url('**/home?joining')
                 wait.get_by_text('מכין את השיחה…').wait_for()
-                assert visited==['https://github.com/codespaces/fluffy-disco-xr9x5v466q99h9qw'],visited
+                assert not visited and len(ctx.pages)==1,visited
                 assert wait.evaluate('window.opener===null && document.documentElement.scrollWidth<=innerWidth')
                 stamp=time.monotonic()
                 p.port_ok.set()
@@ -73,6 +72,6 @@ def exercise():
                 assert reopened.locator('form textarea').input_value()=='טיוטה'
                 with p.db() as c:assert c.execute('select count(*) from jobs').fetchone()==(1,)
                 assert not errors,errors
-                print('Tab isolation, offline draft, reconnect, csrf rotation and single enqueue passed')
+                print('Same-tab retry without unverified wake, offline draft, reconnect, csrf rotation and single enqueue passed')
             finally:browser.close();p.port_ok.clear();srv.shutdown()
 if __name__=='__main__':exercise()
