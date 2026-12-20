@@ -36,6 +36,14 @@ function current(text,now=new Date()){
  return text.includes('Timeframe: Current month') && text.includes('Group by: SKUs') &&
     periods.length===1 && periods[0]===`Usage for ${month} 1 - ${month} ${last}, ${year}.`
 }
+// Hidden dashboard templates are not evidence of the owner's current state.
+function visible(el){
+ if(!el||!el.getClientRects().length||getComputedStyle(el).visibility!=='visible')return false
+ for(let node=el;node;node=node.parentElement){
+  if(node.hidden||node.getAttribute('aria-hidden')==='true'||Number(getComputedStyle(node).opacity)===0)return false
+ }
+ return true
+}
 function classify(){
  if(location.origin===APP){
    if(location.pathname!='/home' || !document.querySelector('#send') || !document.querySelector('#connect[hidden]'))return 'pending'
@@ -43,16 +51,21 @@ function classify(){
  }
  if(location.origin!==GH||document.querySelector('meta[name="user-login"]')?.content!==OWNER)return 'pending'
  const url=location.origin+location.pathname
- if(url===BUDGET)return blocked([...document.querySelectorAll('tr,[role=row]')].map(x=>x.innerText))?'blocked':'pending'
+ if(url===BUDGET){
+  const rows=[...document.querySelectorAll('tr,[role=row]')].filter(x=>/\bCodespaces\b/.test(norm(x.innerText)))
+  return rows.length===1&&visible(rows[0])&&blocked(rows.map(x=>x.innerText))?'blocked':'pending'
+ }
  if(url===USAGE){
-  const t=document.querySelector('[aria-label="Usage breakdown table (scrollable)"]')
-  return t&&current(document.body.innerText)&&enough(t.innerText)?'allowance':'pending'
+  const tables=[...document.querySelectorAll('[aria-label="Usage breakdown table (scrollable)"]')]
+  return tables.length===1&&visible(tables[0])&&current(document.body.innerText)&&enough(tables[0].innerText)?'allowance':'pending'
  }
  if(url===CS){
-  const a=[...document.links].find(x=>x.href===START)
+  const links=[...document.links].filter(x=>x.href===START)
+  if(links.length!==1||!visible(links[0]))return 'pending'
+  const a=links[0]
   for(let e=a;e&&e!==document.body;e=e.parentElement){
    const labels=e.innerText.split('\n').map(norm)
-   if(!labels.some(x=>x.includes('4-core')) || !e.querySelector('a[href="/'+OWNER+'/mishnah-kaggle-video"]'))continue
+   if(!labels.some(x=>x.includes('4-core')) || !visible(e.querySelector('a[href="/'+OWNER+'/mishnah-kaggle-video"]')))continue
    if([...e.querySelectorAll('a[href^="/codespaces/"]')].some(x=>x.href!==START))return 'pending'
    if(labels.includes('Active'))return 'active'
    if(labels.some(x=>/^(Stopped|Shutdown|Shut down|Stopped .+ ago)$/i.test(x)))return 'stopped'
