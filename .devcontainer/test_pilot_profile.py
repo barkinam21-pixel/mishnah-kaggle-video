@@ -1,3 +1,4 @@
+import datetime as dt
 import tempfile, time, unittest, uuid, os, sys
 from pathlib import Path
 from unittest.mock import patch
@@ -64,6 +65,12 @@ class Profile(unittest.TestCase):
                 self.assertIn('מכסות',reply)
 
     def test_expiry_while_worker_running(self):
-        with patch('pilot_quota.deadline',return_value=time.time()+.15):
-            with self.assertRaisesRegex(RuntimeError,'quota'):
+        now=dt.datetime.now(dt.timezone.utc)
+        reset=(now+dt.timedelta(seconds=.25)).isoformat()
+        snapshot=dict(eligible=True,observed=now.timestamp(),
+                      go={key:dict(reset=reset) for key in ('rolling','weekly','monthly')})
+        with patch('pilot_quota.status',return_value=snapshot) as status:
+            with self.assertRaisesRegex(p.QuotaExpired,'quota window ended'):
                 p.run_worker(1,[sys.executable,'-c','import time;time.sleep(.8)'],'',{'OPENCODE_GO_API_KEY':'fixture'},self.root)
+            status.assert_called_once_with()
+            self.assertNotIn(1,p.worker_processes)

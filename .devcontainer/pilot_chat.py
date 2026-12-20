@@ -1447,9 +1447,9 @@ def run_worker(job,argv,stdin,env,cwd,timeout=600):
     expiry=None
     if 'OPENCODE_GO_API_KEY' in env:
         import pilot_quota
-        expiry=pilot_quota.deadline()
-        if not expiry:raise QuotaExpired('quota unverified')
-        hard_end=pilot_quota.meter_end(pilot_quota.status())
+        window=pilot_quota.worker_window()
+        if not window:raise QuotaExpired('quota unverified')
+        expiry,hard_end=window
         if not active_job(job):raise RuntimeError('Worker cancelled')
 
     with tempfile.TemporaryFile(mode='w+t',encoding='utf-8') as source:

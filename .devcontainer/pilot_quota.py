@@ -150,12 +150,18 @@ def status():
             _last=(time.monotonic(),collect(),stamp)
         return _last[1]
 
-def deadline():
+def worker_window():
+    """Authorize and cap a job using one immutable observation, even across refreshes."""
     data=status()
     now=utc().timestamp()
     if not data['eligible'] or not 0<=now-data['observed']<MAX_AGE:return None
-    expiry=min([data['observed']+MAX_AGE]+[dt.datetime.fromisoformat(m['reset']).timestamp() for m in data['go'].values()])
-    return expiry if expiry>now else None
+    hard_end=meter_end(data)
+    expiry=min(data['observed']+MAX_AGE,hard_end)
+    return (expiry,hard_end) if expiry>now else None
+
+def deadline():
+    window=worker_window()
+    return window[0] if window else None
 
 def permitted():
     return deadline() is not None
