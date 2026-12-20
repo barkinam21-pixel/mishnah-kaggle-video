@@ -1,6 +1,6 @@
 'use strict'
 async function connect(io){
- const {open,wait,focus,notice,close,now}=io
+ const {open,wait,focus,notice,close,now,wallNow=now}=io
  const dashboards=[]
  let editor,ready=false,retain
  try{
@@ -12,7 +12,7 @@ async function connect(io){
    if(!state){retain=meta;await focus(meta);throw Error('לא ניתן לאמת את סביבת העבודה. ייתכן שנדרשת כניסה לחשבון GitHub.')}
    if(state==='stopped'){
      notice('השרת כבוי. בודק את חסימת החיובים ואת יתרת השימוש לפני ההפעלה…')
-     const start=now()
+     const start=now(),wallStart=wallNow()
      const budget=await open(BUDGET);dashboards.push(budget)
      const usage=await open(USAGE+'?period=3&group=2');dashboards.push(usage)
      const [block,free]=await Promise.all([wait(budget,['blocked'],16000),wait(usage,['allowance'],16000)])
@@ -24,7 +24,9 @@ async function connect(io){
      if(latest==='stopped'){
        if(!block){retain=budget;await focus(budget);throw Error('חסימת חיובים לא אומתה. השרת לא הופעל. בדוק את מסך התקציב ונסה שוב.')}
        if(!free){retain=usage;await focus(usage);throw Error('יתרת שימוש לא אומתה. השרת לא הופעל. בדוק את מסך השימוש ונסה שוב.')}
-       if(now()-start>35000)throw Error('בדיקת התקציב התיישנה. השרת לא הופעל. נסה שוב.')
+       // A clock correction or suspended browser must not extend an approval's lifetime.
+       const ages=[now()-start,wallNow()-wallStart]
+       if(!ages.every(age=>Number.isFinite(age)&&age>=0&&age<=35000))throw Error('בדיקת התקציב התיישנה. השרת לא הופעל. נסה שוב.')
        editor=await open(START)
      }else if(latest!=='active'){retain=freshMeta;await focus(freshMeta);throw Error('מצב השרת לא אומת מחדש. ההפעלה נעצרה.')}
    }
@@ -63,7 +65,7 @@ else{
  const made=new Map(),touched=new Set()
  api.tabs.onActivated.addListener(({tabId})=>touched.add(tabId))
  const io={
-   now:Date.now,notice,
+   now:()=>performance.now(),wallNow:Date.now,notice,
    async open(url){const tab=await api.tabs.create({url,active:false});made.set(tab.id,url);return tab.id},
    async wait(id,options,ms){
      const end=performance.now()+ms

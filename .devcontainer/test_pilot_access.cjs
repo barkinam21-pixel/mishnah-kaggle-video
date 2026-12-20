@@ -134,10 +134,31 @@ async function pollingCases(source,access){
  }
  return results
 }
+async function clockCases(connect,access){
+ const cases=[
+  ['fresh',20000,20000,true],['exact deadline',35000,35000,true],
+  ['monotonic expired',35001,1000,false],['wall expired during suspension',1000,35001,false],
+  ['wall clock backwards',1000,-1,false],['monotonic backwards',-1,1000,false],
+  ['invalid monotonic clock',NaN,1000,false],['invalid wall clock',1000,NaN,false]
+ ]
+ const results=[]
+ for(const [name,mono,wall,expected] of cases){
+  let portals=0,starts=0,checks=0,elapsed=false
+  const io={now:()=>elapsed?mono:0,wallNow:()=>elapsed?wall:0,notice(){},close(){},focus(){},async reenter(){return true},
+   async open(url){if(url===access.CS)return url+'#'+ ++portals;if(url===access.START)starts++;return url},
+   async wait(url){if(url===access.CS+'#1')return 'stopped';if(url===access.CS+'#2'){elapsed=true;return 'stopped'}
+    if(url===access.BUDGET)return 'blocked';if(url.startsWith(access.USAGE))return 'allowance';if(url===access.APP+'/entry'&&++checks>=3)return 'chat'}
+  }
+  let ok=true;try{await connect(io)}catch{ok=false}
+  results.push([name,ok===expected&&starts===Number(expected)])
+ }
+ return results
+}
 ;(async()=>{
+ for(const [name,ok] of await clockCases(connect,access))assert(ok,name)
  await tabCases(scope.reenterTab)
  for(const s of [{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true},{refreshSlow:true},{refreshFails:true}])await scenario(s)
  const polling=await pollingCases(fs.readFileSync(__dirname+'/hermes_access/launch.js','utf8'),access)
  for(const [name,status,detail] of polling)assert.equal(status,'PASS',name+': '+detail)
- console.log('PASS 15 launcher paths, 12 tab continuation cases, 7 browser polling cases plus parser checks')
+ console.log('PASS 15 launcher paths, 12 tab continuation cases, 7 browser polling cases, 8 dual-clock freshness cases plus parser checks')
 })().catch(e=>{console.error(e);process.exitCode=1})
