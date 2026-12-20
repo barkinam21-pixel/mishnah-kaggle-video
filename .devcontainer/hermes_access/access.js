@@ -29,8 +29,12 @@ function enough(body){
 }
 function current(text,now=new Date()){
  const month=now.toLocaleDateString('en-US',{month:'short',timeZone:'UTC'})
+ const year=now.getUTCFullYear()
+ const last=new Date(Date.UTC(year,now.getUTCMonth()+1,0)).getUTCDate()
+ // Match the full calendar-month range, not an arbitrary partial or invalid date.
+ const periods=text.match(/\bUsage for\s+[^\n.]+\./g)||[]
  return text.includes('Timeframe: Current month') && text.includes('Group by: SKUs') &&
-    new RegExp('Usage for '+month+' 1 - '+month+' [0-9]+, '+now.getUTCFullYear()+'\\.').test(text)
+    periods.length===1 && periods[0]===`Usage for ${month} 1 - ${month} ${last}, ${year}.`
 }
 function classify(){
  if(location.origin===APP){
