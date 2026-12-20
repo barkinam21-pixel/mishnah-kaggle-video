@@ -3,6 +3,40 @@ from pathlib import Path
 import pilot_chat as app
 from playwright.sync_api import sync_playwright
 
+
+def check_keyboard(browser,url):
+    for width,height,theme in [(320,568,'dark'),(640,480,'light'),(1366,768,'light')]:
+        page=browser.new_page(viewport=dict(width=width,height=height),reduced_motion='reduce')
+        try:
+            page.set_default_timeout(4000)
+            page.goto(url)
+            page.locator('#resume').wait_for()
+            if theme=='light':page.locator('#theme').click()
+            assert page.evaluate('document.documentElement.dataset.theme')==theme
+            assert page.evaluate('document.getAnimations().length===0')
+            if width==1366:
+                page.locator('form textarea').evaluate("el=>el.style.height='35vh'")
+            page.locator('#install').focus()
+            for key in ('Tab','Shift+Tab'):
+                for _ in range(16):
+                    page.keyboard.press(key)
+                    name,visible=page.evaluate("""()=>{
+                        const el=document.activeElement,r=el.getBoundingClientRect()
+                        const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+                        return [el.id||el.textContent.slice(0,24),el.contains(hit)]
+                    }""")
+                    assert visible,(width,height,theme,key,name,'focused control obscured')
+                    if name==('resume' if key=='Tab' else 'install'):break
+                else:raise AssertionError((width,key,'unexpected tab order'))
+            page.locator('#tasks').focus()
+            page.keyboard.press('Enter')
+            page.get_by_role('dialog',name='משימות').wait_for()
+            page.keyboard.press('Escape')
+            assert page.evaluate("document.activeElement.id==='tasks'")
+        finally:
+            page.close()
+    print('Welcome keyboard access in both directions, dialog name and focus return passed')
+
 with tempfile.TemporaryDirectory() as tmp:
     app.W=Path(tmp)
     app.DB=app.W/'demo.sqlite'
@@ -26,6 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=shutil.which('chromium'),)
+        check_keyboard(browser,'http://'+app.host+'/#home')
         errors=[]
         page=browser.new_page(viewport={'width':360,'height':780})
         page.set_default_timeout(4000)

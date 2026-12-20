@@ -15,6 +15,24 @@ class Adaptive(unittest.TestCase):
         self.assertEqual(p.percent_result('כמה זה 12.5% מ־240?').split('= ')[1],'30')
         self.assertEqual(p.percent_result('15 אחוז מתוך 99.9').split('= ')[1],'14.985')
         self.assertIsNone(p.percent_result('חשב 30% מהסכום הקודם'))
+    def test_local_pair_does_not_require_a_worker_pool(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name in ('one','two'):(root/name).write_text(name)
+            op=dict(action='read',name='one',also=dict(action='read',name='two'))
+            with patch.object(p.concurrent.futures,'ThreadPoolExecutor',side_effect=AssertionError('thread creation')):
+                body,links=p.read_plan(root,op,False,2,{})
+            self.assertEqual((json.loads(body),links),(['one','two'],[]))
+
+    def test_workbook_routing_cost_independent_of_rows(self):
+        request=dict(prompt='צור טבלת Excel עם הוצאות',history=[],notes=[],job=1)
+        class A:
+            def run_conversation(self,guide,conversation_history):
+                return dict(final_response=json.dumps(dict(rows=[['Item','Value']]+[[str(i),i] for i in range(200)])))
+        with tempfile.TemporaryDirectory() as d,patch.object(Path,'cwd',return_value=Path(d)),patch.object(p,'phase'),patch.object(p,'requested',wraps=p.requested) as route:
+            self.assertEqual(p.execute_request(request,A())[0],'done')
+            self.assertLessEqual(route.call_count,2)
+
     def test_paired(self):
         request=dict(prompt='צור מסמך Word עם 2 סעיפים וקובץ Excel על הירח',history=[],notes=[],job=1)
         class A:

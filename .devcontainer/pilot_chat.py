@@ -172,7 +172,8 @@ def intent(prompt):
     q=re.sub(r'(?:אל|בלי|don.t|do not|no) (?:ת)?(?:הסבר|explain\w*|explanation)\w*','',prompt.casefold())
     best,score=('direct',0)
     for mode,signals in INTENT_SIGNALS:
-        value=max([w for pattern,w in signals if pattern.search(q)],default=0)+0.25*sum(1 for pattern,w in signals if pattern.search(q))
+        weights=[w for pattern,w in signals if pattern.search(q)]
+        value=max(weights,default=0)+0.25*len(weights)
         if mode=='plan' and len(q)>400:value=max(value,3)
         if value>score and value>=2:best,score=mode,value
     return best
@@ -1007,7 +1008,8 @@ def read_plan(root,op,research,slots,cache):
             if len(steps)==1:raise
             return 'Read failed: '+diagnostic(exc),[]
     pairs=list(zip(steps,signatures))
-    if len(steps)==1:results=[resolve(pairs[0])]
+    if len(steps)==1 or not research:
+        results=[resolve(pair) for pair in pairs]
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
             results=list(workers.map(resolve,pairs))
@@ -1083,6 +1085,7 @@ def execute_request(req,a):
     research=prompt.startswith('/research ')
     history=[] if research else req['history']
     remaining=requested(prompt)
+    multiple_formats=len(remaining)>1
     cap=budget(prompt)
     plan=WorkPlan(a,'research' if research else intent(prompt),remaining) if cap>2 or remaining else None
     receipts=[]
@@ -1250,7 +1253,7 @@ def execute_request(req,a):
                 if fmt=='xlsx':
                     for row in op[field]:
                         if not isinstance(row,list) or not any(v is not None and str(v).strip() for v in row):raise ValueError('empty row')
-                        if len(requested(prompt))>1 and any(re.search(r'\.(docx|pptx|xlsx)\b',str(v),re.I) for v in row):raise ValueError('mixed formats')
+                        if multiple_formats and any(re.search(r'\.(docx|pptx|xlsx)\b',str(v),re.I) for v in row):raise ValueError('mixed formats')
                 op={'action':'render','name':name,'format':fmt,field:op[field]}
                 if source_url:
                     for link in re.findall(r'https?://[^\s"<>]+',json.dumps(op,ensure_ascii=False),re.I):
@@ -1284,7 +1287,7 @@ def execute_request(req,a):
                     if url not in sources_seen:sources_seen.append(url)
                 if cost==2:
                     second=op['also']
-                    ledger.append((second['action'],str(second.get('name') or second.get('path') or second.get('query') or ''),'parallel'))
+                    ledger.append((second['action'],str(second.get('name') or second.get('path') or second.get('query') or ''),'parallel' if research else 'paired'))
             elif action=='test':value=isolated_test(root,op)
             elif action in ('project','inspect') or (action=='edit' and op.get('base')):value=project(root,op)
             elif action=='render':
@@ -1686,6 +1689,8 @@ button>svg{margin-inline-end:5px}
 svg{width:21px;height:21px;flex:none;vertical-align:middle}
 header{display:flex;align-items:center;gap:10px;background:var(--canvas);position:sticky;top:0;z-index:2;border-bottom:1px solid var(--rule);padding:12px 4vw}
 header strong{font-size:22px;letter-spacing:-.7px;margin-left:12px}
+/* Keep tab targets clear of sticky controls, including a resized composer. */
+html{scroll-padding-block:var(--top-clearance,82px) calc(var(--composer-height,210px) + max(8px,env(safe-area-inset-bottom)) + 8px)}
 #brand{color:var(--mint);width:34px;height:34px}
 #chats{flex:1;max-width:340px;min-width:0;background:var(--tile);font-size:.94em;text-overflow:ellipsis}
 #new{margin-inline-start:auto;background:var(--wash);color:var(--mint);font-weight:650}
@@ -1829,6 +1834,14 @@ function glyph(key){
 }
 for(let key of Object.keys(paths))$('#'+key)?.prepend(glyph(key))
 const html=document.documentElement
+if(window.ResizeObserver){
+ const bars=new ResizeObserver(()=>{
+   html.style.setProperty('--top-clearance',($('header').offsetHeight+8)+'px')
+   html.style.setProperty('--composer-height',$('form').offsetHeight+'px')
+ })
+ bars.observe($('header'))
+ bars.observe($('form'))
+}
 html.dataset.theme=localStorage.hermesTheme||'dark'
 $('#theme').onclick=()=>html.dataset.theme=localStorage.hermesTheme=html.dataset.theme==='light'?'dark':'light'
 function welcome(){
@@ -2021,7 +2034,7 @@ async function displayFiles(){
  }catch{panel.append('לא ניתן לטעון קבצים')}
 }
 
-function show(title){abortVoice();clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
+function show(title){dialog.setAttribute('aria-label',title);abortVoice();clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
 $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
 $('#install').onclick=()=>{
