@@ -70,7 +70,24 @@ def exercise():
                 ctx.set_offline(False)
                 reopened.wait_for_function('!!csrf && !document.querySelector("#status").textContent.includes("ממתין לרשת")')
                 assert reopened.locator('form textarea').input_value()=='טיוטה'
-                with p.db() as c:assert c.execute('select count(*) from jobs').fetchone()==(1,)
+                ctx.set_offline(True)
+                reopened.reload()
+                reopened.get_by_text('ממתין לחיבור לאינטרנט').wait_for()
+                ctx.set_offline(False)
+                reopened.wait_for_function('!!document.querySelector("form textarea") && !!csrf')
+                assert reopened.locator('form textarea').input_value()=='טיוטה','unsent draft lost on offline reload'
+                assert reopened.evaluate('sessionStorage.getItem("interruptedDraft")') is None
+                with p.db() as c:
+                    assert c.execute('select count(*) from jobs').fetchone()==(1,)
+                    c.execute("update jobs set state='done',reply='completed fixture'")
+                reopened.evaluate('refresh()')
+                reopened.locator('#completion').get_by_text('המשימה הושלמה',exact=False).wait_for()
+                assert 'completed fixture' not in reopened.locator('#completion').inner_text()
+                reopened.locator('#completion button').click()
+                reopened.evaluate('refresh()')
+                assert reopened.locator('#completion button').count()==0
+                print('Interrupted tab recovered the draft without posting. Completion announced once.')
+
                 assert not errors,errors
                 print('Same-tab retry without unverified wake, offline draft, reconnect, csrf rotation and single enqueue passed')
             finally:browser.close();p.port_ok.clear();srv.shutdown()

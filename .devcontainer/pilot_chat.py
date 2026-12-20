@@ -1754,7 +1754,9 @@ html{scroll-padding-block:var(--top-clearance,82px) calc(var(--composer-height,2
 #theme{padding:10px;font-size:24px;line-height:1;min-width:46px}
 nav{display:flex;justify-content:center;flex-wrap:wrap;gap:4px;margin:10px auto;color:var(--muted);font-size:.95em}
 #status{font-size:.93em;color:var(--mint);text-align:center;padding:0 12px}
-#status:empty{display:none}
+#status:empty,#completion:empty{display:none}
+#completion{background:var(--wash);text-align:center;color:var(--mint)}
+#completion button{color:inherit;font-weight:600}
 #connect:not([hidden]){display:block;position:sticky;top:75px;z-index:3;background:#84ebcc;color:#062920;margin:10px auto;min-height:56px;padding:13px 26px;font-size:1.08em;font-weight:700}
 main,form,details{max-width:820px;width:calc(100% - 32px);margin:auto}
 main{min-height:calc(100vh - 382px);min-height:calc(100dvh - 382px);padding:14px 0}
@@ -1832,7 +1834,7 @@ article[data-state=partial]{border-color:#edb66e}
 </style>
 <header><svg id=brand viewBox="0 0 40 40" aria-hidden=true><path fill=currentColor d="M4 8L14 3V17L26 11V5L36 0V32L26 37V21L14 27V34L4 39Z"/></svg><strong>Hermes</strong><select id=chats aria-label="היסטוריית שיחות"></select><button id=new aria-label="שיחה חדשה">＋ <span>שיחה חדשה</span></button><button id=theme aria-label="מצב בהיר או כהה">☼</button></header>
 <nav><button id=tasks>משימות</button><button id=files>קבצים</button><button id=memory>זיכרון</button><button id=research>מחקר</button><button id=quota>מכסות</button><button id=install>קיצור דרך</button></nav>
-<div id=status role=status></div><button id=connect hidden>ניסיון חיבור חוזר</button><main></main>
+<div id=completion role=status aria-atomic=true></div><div id=status role=status></div><button id=connect hidden>ניסיון חיבור חוזר</button><main></main>
 <template id=intro><div id=welcome>
 <svg viewBox="0 0 640 160" id=orbit aria-hidden=true>
 <defs><linearGradient id=aurora><stop stop-color="#709fff" stop-opacity="0"/><stop offset=".33" stop-color="#709fff"/><stop offset=".55" stop-color="#69e6cc"/><stop offset=".72" stop-color="#20c6ac"/><stop offset="1" stop-color="#20c6ac" stop-opacity="0"/></linearGradient>
@@ -1846,7 +1848,7 @@ article[data-state=partial]{border-color:#edb66e}
 <button data-start="צור מצגת PDF בעברית עם כותרות קצרות ואיורים בנושא "><b>יצירה</b><small>מצגת להורדה</small></button>
 </div><div id=formats aria-label="תוצרים מהירים"><button data-format="צור מצגת PowerPoint של 5 שקופיות בעברית בנושא ">מצגת</button><button data-format="צור מסמך Word בעברית בנושא ">מסמך</button><button data-format="צור טבלת Excel עם כותרות בעברית בנושא ">טבלה</button><button data-format="צור PDF בעברית בנושא ">PDF</button></div></div></template>
 <form><label id=voicelabel hidden><input type=checkbox id=hands autocomplete=off>דיבור, שליחה אחרי 4 שניות והקראה</label><button id=cancelVoice type=button hidden>ביטול שליחה</button><textarea rows=2 maxlength=12000 required placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה</button></form>
-<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
+<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. ברענון ללא רשת, טיוטה שלא נשלחה נשמרת זמנית בלשונית זו וניתנת לשחזור למשך חצי שעה. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
 <dialog><button id=close>סגירה</button><section></section></dialog>
 <script>
 function newId(){
@@ -1868,6 +1870,44 @@ const returning=sessionStorage.hermesReturn
 if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
 delete sessionStorage.hermesReturn
 localStorage.pilotV2='1';localStorage.chat=chat
+// Keep an interrupted, unsent draft in this tab only. Never replay it.
+window.addEventListener('pagehide',()=>{
+ try{
+   if(!navigator.onLine && box.value && !$('#send').disabled && !attempted.has(chat))
+     sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,at:Date.now()})
+   else delete sessionStorage.interruptedDraft
+ }catch{}
+})
+function recoverDraft(){
+ try{
+   const raw=sessionStorage.getItem('interruptedDraft')
+   if(!raw)return
+   sessionStorage.removeItem('interruptedDraft')
+   const saved=JSON.parse(raw),age=Date.now()-saved.at
+   if(saved.chat===chat&&age>=0&&age<1800000&&!box.value&&typeof saved.text==='string'&&saved.text.length<=12000)
+     box.value=saved.text
+ }catch{}
+}
+const watchedJobs=new Set(),originalTitle=document.title
+function announceJobs(ids){
+ const finished=[]
+ for(const [i,row] of rows.entries()){
+   const id=ids[i]
+   if(!id)continue
+   if(['queued','running'].includes(row[3]))watchedJobs.add(id)
+   else if(watchedJobs.delete(id)&&row[3]==='done')finished.push(row[0])
+ }
+ for(const id of watchedJobs)if(!ids.includes(id))watchedJobs.delete(id)
+ if(!finished.length)return
+ const message=finished.length===1?'המשימה הושלמה':finished.length+' משימות הושלמו'
+ const area=$('#completion')
+ document.title=message+' · Hermes'
+ area.replaceChildren(button(message+' · לצפייה',()=>{
+   area.replaceChildren()
+   document.title=originalTitle
+   if(finished.length===1)choose(finished[0]);else tasks()
+ }))
+}
 const paths={
 tasks:'M4 6l2 2 4-5M13 6h8M4 16l2 2 4-5M13 16h8',
 files:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
@@ -2357,6 +2397,8 @@ async function refresh(){
  streamChat(chat)
  let resumable=new Set((r.headers.get('X-Pilot-Resume')||'').split(','))
  let ids=(r.headers.get('X-Pilot-Ids')||'').split(',')
+ recoverDraft()
+ announceJobs(ids)
  if(voiceJob){
     let row=rows[ids.indexOf(voiceJob)]
     if(row&&row[0]===chat&&['done','paused','partial'].includes(row[3])){
@@ -2420,6 +2462,7 @@ if(typeof window.hermesBeforeSend==='function'){
  if(chat!==id)return
 }
 const ack=await submitOnce(id,p)
+watchedJobs.add(ack.id);previous=''
 if(voice&&hands.checked&&id===chat&&!document.hidden){voiceJob=ack.id;previous=''}
 if(clear&&id===chat&&box.value===p)box.value=''
 if(clear&&id!==chat&&drafts.get(id)===p)drafts.delete(id)
