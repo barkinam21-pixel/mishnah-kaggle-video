@@ -42,3 +42,30 @@ echo 'open("started","a").write("1")' > "$p/current-chat.py"
 if VIS=private bash pilot-start.sh --guard; then echo 'FAIL: accepted three failed chat starts'; exit 1; fi
 test "$(cat "$p/started")" = 111
 echo 'mocked private/public, stalled CLI, duplicate lock, intentional stop and bounded restart passed'
+
+# Reject ambiguous CLI evidence before any launch, not merely before readiness.
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$PORT_JSON"' > "$HOME/gh"
+printf '%s\n' 'import sys' 'open("started","a").write("1")' 'sys.exit(143)' > "$p/current-chat.py"
+check_port_evidence() {
+  local name=$1 expected=$2 payload=$3 actual=reject
+  rm -f "$p/started"
+  PORT_JSON="$payload" bash pilot-start.sh --guard >/dev/null 2>&1 || true
+  if [[ -e "$p/started" ]]; then actual=accept; fi
+  if [[ $expected != "$actual" ]]; then
+    printf 'FAIL port evidence %s: wanted %s got %s\n' "$name" "$expected" "$actual"
+    exit 1
+  fi
+}
+check_port_evidence valid accept '[{"sourcePort":8765,"visibility":"private"}]'
+check_port_evidence unrelated-port accept '[{"sourcePort":3000,"visibility":"public"},{"sourcePort":8765,"visibility":"private"}]'
+check_port_evidence public reject '[{"sourcePort":8765,"visibility":"public"}]'
+check_port_evidence org reject '[{"sourcePort":8765,"visibility":"org"}]'
+check_port_evidence duplicate-row reject '[{"sourcePort":8765,"visibility":"private"},{"sourcePort":8765,"visibility":"private"}]'
+check_port_evidence duplicate-visibility reject '[{"sourcePort":8765,"visibility":"public","visibility":"private"}]'
+check_port_evidence duplicate-sourcePort reject '[{"sourcePort":3000,"sourcePort":8765,"visibility":"private"}]'
+check_port_evidence fractional-port reject '[{"sourcePort":8765.0,"visibility":"private"}]'
+check_port_evidence string-port reject '[{"sourcePort":"8765","visibility":"private"}]'
+check_port_evidence malformed-other-row reject '[{"sourcePort":8765,"visibility":"private"},{"sourcePort":true,"visibility":"private"}]'
+check_port_evidence missing-target reject '[{"sourcePort":3000,"visibility":"private"}]'
+check_port_evidence non-array reject '{"sourcePort":8765,"visibility":"private"}'
+echo '12 private-port evidence cases passed'
