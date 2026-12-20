@@ -1848,7 +1848,7 @@ article[data-state=partial]{border-color:#edb66e}
 <button data-start="צור מצגת PDF בעברית עם כותרות קצרות ואיורים בנושא "><b>יצירה</b><small>מצגת להורדה</small></button>
 </div><div id=formats aria-label="תוצרים מהירים"><button data-format="צור מצגת PowerPoint של 5 שקופיות בעברית בנושא ">מצגת</button><button data-format="צור מסמך Word בעברית בנושא ">מסמך</button><button data-format="צור טבלת Excel עם כותרות בעברית בנושא ">טבלה</button><button data-format="צור PDF בעברית בנושא ">PDF</button></div></div></template>
 <form><label id=voicelabel hidden><input type=checkbox id=hands autocomplete=off>דיבור, שליחה אחרי 4 שניות והקראה</label><button id=cancelVoice type=button hidden>ביטול שליחה</button><textarea rows=2 maxlength=12000 required placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה</button></form>
-<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. ברענון ללא רשת, טיוטה שלא נשלחה נשמרת זמנית בלשונית זו וניתנת לשחזור למשך חצי שעה. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
+<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. ברענון בזמן ניתוק, טיוטה שלא נשלחה נשמרת זמנית בלשונית זו וניתנת לשחזור למשך חצי שעה. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
 <dialog><button id=close>סגירה</button><section></section></dialog>
 <script>
 function newId(){
@@ -1873,7 +1873,7 @@ localStorage.pilotV2='1';localStorage.chat=chat
 // Keep an interrupted, unsent draft in this tab only. Never replay it.
 window.addEventListener('pagehide',()=>{
  try{
-   if(!navigator.onLine && box.value && !$('#send').disabled && !attempted.has(chat))
+   if((!navigator.onLine||!csrf) && box.value && !$('#send').disabled && !attempted.has(chat))
      sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,at:Date.now()})
    else delete sessionStorage.interruptedDraft
  }catch{}

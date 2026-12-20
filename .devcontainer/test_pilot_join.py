@@ -77,6 +77,12 @@ def exercise():
                 reopened.wait_for_function('!!document.querySelector("form textarea") && !!csrf')
                 assert reopened.locator('form textarea').input_value()=='טיוטה','unsent draft lost on offline reload'
                 assert reopened.evaluate('sessionStorage.getItem("interruptedDraft")') is None
+                # Chromium may report online again at pagehide despite a lost session.
+                reopened.evaluate("csrf=''")
+                reopened.reload()
+                reopened.wait_for_function("!!csrf")
+                assert reopened.locator('form textarea').input_value()=='טיוטה'
+                assert reopened.evaluate('sessionStorage.getItem("interruptedDraft")') is None
                 with p.db() as c:
                     assert c.execute('select count(*) from jobs').fetchone()==(1,)
                     c.execute("update jobs set state='done',reply='completed fixture'")
