@@ -28,7 +28,7 @@ class Evidence(unittest.TestCase):
         self.lookup.assert_called_once()
         args,kwargs=self.lookup.call_args
         self.assertEqual(args[0][-2:],['github','repo:demo/build'])
-        self.assertEqual(set(kwargs['env']),{'PATH','LANG'})
+        self.assertEqual(set(kwargs['env']),{'PATH','LANG',*p.public_transport()})
         self.agent.run_conversation.assert_called_once()
         self.assertNotIn('private',str(self.agent.run_conversation.call_args))
         self.assertIn('metadata',str(self.agent.run_conversation.call_args))

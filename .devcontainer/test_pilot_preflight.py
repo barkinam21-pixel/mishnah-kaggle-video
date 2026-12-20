@@ -36,7 +36,7 @@ class Preflight(unittest.TestCase):
         calls,rows,timings=self.run_test('{"pilot_status":"rate_limit"}')
         self.assertEqual([r[0] for r in rows],['paused','paused'])
         self.assertEqual(len(calls),1)
-        self.assertEqual(set(calls[0][1]),{'PATH','LANG'})
+        self.assertEqual(set(calls[0][1]),{'PATH','LANG',*p.public_transport()})
         self.assertEqual(timings[0][0],0)
         self.assertIn('GitHub',rows[0][1])
     def test_wrong_repo(self):
@@ -53,3 +53,14 @@ class Preflight(unittest.TestCase):
         self.assertNotIn('sensitive',calls[1][2])
         with patch.object(p,'public_lookup',side_effect=AssertionError):
             self.assertIn('Python language',p.verify_repo('python/cpython',raw)[1])
+
+class PublicTransport(unittest.TestCase):
+    def test_no_credentials_or_ambient_configuration(self):
+        for proxy in ('https://token@proxy.invalid','http://name:key@proxy.invalid',
+                      'http://proxy.invalid/?key=test','http://proxy.invalid/sensitive','file:///tmp/config'):
+            with patch.dict(p.os.environ,{'HTTPS_PROXY':proxy,'GH_TOKEN':'x','OPENCODE_GO_API_KEY':'x'},clear=True):
+                with self.assertRaises(ValueError):p.public_transport()
+        with patch.dict(p.os.environ,{'HTTPS_PROXY':'http://proxy.invalid:8888','GH_TOKEN':'x'},clear=True):
+            self.assertEqual(p.public_transport(),{'HTTPS_PROXY':'http://proxy.invalid:8888'})
+        with patch.dict(p.os.environ,{},clear=True):
+            self.assertEqual(p.public_transport(),{})

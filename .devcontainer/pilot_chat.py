@@ -17,7 +17,11 @@ def private():
     rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],env=env,timeout=12,stderr=subprocess.DEVNULL))
     if [r['visibility'] for r in rows if r['sourcePort']==8765]!=['private']: raise RuntimeError('Private port required')
 def sources():
-    from mcp.server.mcpserver import MCPServer as FastMCP
+    try:
+        from mcp.server.mcpserver import MCPServer as FastMCP
+    except ModuleNotFoundError as exc:
+        if exc.name!='mcp.server.mcpserver':raise
+        from mcp.server.fastmcp import FastMCP
     import urllib.request,urllib.parse
     server=FastMCP('pilot_sources')
     @server.tool()
@@ -65,10 +69,18 @@ def sources():
         return json.dumps(data,ensure_ascii=False)
     import asyncio
     asyncio.run(server.run_stdio_async())
+def public_transport():
+    # Preserve a managed HTTPS proxy, never forward credentials, paths or arbitrary options.
+    proxy=os.environ.get('https_proxy') or os.environ.get('HTTPS_PROXY')
+    if not proxy:return {}
+    if not re.fullmatch(r'https?://(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?/?',proxy,re.I|re.ASCII):
+        raise ValueError('unsupported public source transport')
+    return {'HTTPS_PROXY':proxy}
+
 async def lookup():
     from mcp import ClientSession,StdioServerParameters
     from mcp.client.stdio import stdio_client
-    params=StdioServerParameters(command=sys.executable,args=[str(pathlib.Path(__file__).resolve()),'sources'],env={'PATH':os.environ['PATH']})
+    params=StdioServerParameters(command=sys.executable,args=[str(pathlib.Path(__file__).resolve()),'sources'],env={'PATH':os.environ['PATH'],**public_transport()})
     async with stdio_client(params) as (read,write):
         async with ClientSession(read,write) as session:
             await session.initialize()
@@ -950,7 +962,7 @@ def remedy(why,repeated):
 
 def public_lookup(source,query):
     return subprocess.check_output([sys.executable,str(pathlib.Path(__file__).resolve()),'lookup',source,query],
-        env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},text=True,timeout=35)
+        env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8',**public_transport()},text=True,timeout=35)
 
 def repository_brief(prompt):
     """None for normal rendering, empty for ambiguous, otherwise one explicitly named repo."""
@@ -1577,7 +1589,7 @@ def preflight_repo(i,prompt,root,payload):
     phase(i,'אימות מקור ציבורי לפני הפעלת המודל')
     try:
         result=run_worker(i,[str(py),'-I',str(SOURCE),'lookup','github','repo:'+repo],
-                          '',{'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},root,timeout=35)
+                          '',{'PATH':'/usr/bin:/bin','LANG':'C.UTF-8',**public_transport()},root,timeout=35)
         if result.returncode or len(result.stdout)>8192:raise ValueError()
         data=json.loads(result.stdout)
         if data=={'pilot_status':'rate_limit'}:
@@ -1667,6 +1679,7 @@ def work(i):
         if not active_job(i):return
         phase(i,'תכנון')
         env={k:os.environ[k] for k in ('PATH','HOME')}
+        if prompt.startswith('/research '):env.update(public_transport())
         if not local_art:env['OPENCODE_GO_API_KEY']=os.environ['OPENCODE_GO_API_KEY']
         if os.environ.get('PILOT_CODING_WASI_ROOT'):env['PILOT_CODING_WASI_ROOT']=os.environ['PILOT_CODING_WASI_ROOT']
         env.update(HERMES_HOME=str(P),LANG='C.UTF-8',PYTHONNOUSERSITE='1',UV_OFFLINE='1',PIP_NO_INDEX='1')
