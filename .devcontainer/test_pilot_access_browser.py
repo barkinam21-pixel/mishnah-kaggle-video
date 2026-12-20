@@ -1,5 +1,6 @@
 """Real Chromium DOM fixtures; no GitHub, account, model or Codespace traffic."""
 import argparse
+import shutil
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -60,6 +61,6 @@ def run(source, executable=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', default=str(Path(__file__).parent/'hermes_access/access.js'))
-    parser.add_argument('--executable')
+    parser.add_argument('--executable', default=shutil.which('chromium'))
     args = parser.parse_args()
     raise SystemExit(not run(args.source, args.executable))
