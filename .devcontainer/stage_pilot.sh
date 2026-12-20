@@ -15,10 +15,22 @@ cd "$out"
 unset OPENCODE_GO_API_KEY GH_TOKEN GITHUB_TOKEN CODESPACE_NAME
 export PYTHONDONTWRITEBYTECODE=1
 files=(pilot_chat.py pilot_game.py pilot_quota.py pilot_media.py pilot_video.py coding_syntax.py coding_wasi_host.py coding_wasi_guest.py)
+# Freeze every release/access/owner package input, not only server sources.
+package_inputs=("${files[@]}" pilot_launch.py pilot_switch.py pilot_owner.py
+    HERMES-ACCESS-HE.md HERMES-OWNER.md pack_pilot_access.py
+    hermes_access/access.js hermes_access/launch.js hermes_access/open.js
+    hermes_access/start.html hermes_access/manifest.json)
+package_hashes=$(sha256sum "${package_inputs[@]}")
+readonly package_hashes
 # Verify the guard itself, then reject malformed or duplicated candidate source.
 python3 pilot_source_guard.py --self-test
 python3 pilot_source_guard.py "${files[@]}"
 sha256sum "${files[@]}" > SHA256SUMS
+release_manifest_hash=$(sha256sum SHA256SUMS)
+readonly release_manifest_hash
+verify_stage_inputs() {
+    printf '%s\n' "$package_hashes" "$release_manifest_hash" | sha256sum -c -
+}
 python3 -m unittest pilot_quality.Quality.test_routes
 # Run the offline reasoning regressions before any browser-dependent checks.
 python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_routing test_pilot_semantics test_pilot_adaptive test_pilot_autonomy test_pilot_voice
@@ -31,7 +43,7 @@ python3 test_pilot_init.py bash test_pilot_boot.sh
 python3 pilot_acceptance_offline.py --require-all
 if [[ "$mode" == --offline-only ]]; then
     python3 test_pilot_lab.py
-    sha256sum -c SHA256SUMS
+    verify_stage_inputs
     echo "Offline checks passed only (browser checks NOT run; no release packages): $out"
     exit 0
 fi
@@ -39,7 +51,7 @@ python3 -m unittest test_pilot_owner.OwnerBrowser
 python3 test_pilot_lab.py --browser
 python3 test_pilot_join.py
 python3 test_pilot_controls.py
-sha256sum -c SHA256SUMS
+verify_stage_inputs
 python3 -I pack_pilot_access.py Hermes-Access.zip
 dest="$out/releases/$rev"
 mkdir -p "$dest"
