@@ -23,6 +23,18 @@ MAX_AGE=180
 def utc():
     return dt.datetime.now(dt.timezone.utc)
 
+def strict_json(raw):
+    # Account evidence must not silently choose the last of conflicting keys.
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:raise ValueError('duplicate JSON key')
+            result[key]=value
+        return result
+    def invalid_constant(_):
+        raise ValueError('non-finite JSON constant')
+    return json.loads(raw,object_pairs_hook=unique,parse_constant=invalid_constant)
+
 def get_go(path='/inference/go/v1/usage'):
     key=os.environ['OPENCODE_GO_API_KEY']
     if not key or not key.isascii() or any(c.isspace() for c in key):raise ValueError()
@@ -33,7 +45,7 @@ def get_go(path='/inference/go/v1/usage'):
         if response.status!=200:raise ValueError()
         data=response.read(65537)
         if len(data)>65536:raise ValueError()
-        return json.loads(data)
+        return strict_json(data)
     finally:conn.close()
 
 def workspace():
@@ -57,7 +69,7 @@ def gh_json(path):
     env={k:os.environ[k] for k in ('HOME','PATH','GH_TOKEN','GITHUB_TOKEN','GH_CONFIG_DIR','USERPROFILE','APPDATA','SystemRoot') if k in os.environ}
     env.update(GH_HOST='github.com',GH_PROMPT_DISABLED='1')
     raw=subprocess.check_output(['gh','api',path],env=env,timeout=10,stderr=subprocess.DEVNULL)
-    return json.loads(raw)
+    return strict_json(raw)
 
 def github(now):
     return gh_json(f'users/{OWNER}/settings/billing/usage/summary?year={now.year}&month={now.month}&product=Codespaces')
@@ -96,7 +108,7 @@ def observation(home,now):
     st=path.lstat()
     if path.is_symlink() or st.st_uid!=os.getuid() or st.st_mode&0o077 or not path.is_file() or st.st_size>65536:
         raise ValueError()
-    record=json.loads(path.read_bytes())
+    record=strict_json(path.read_bytes())
     age=now.timestamp()-record['time']
     if not 0<=age<MAX_AGE or record['user']!=OWNER:raise ValueError()
     return record

@@ -50,3 +50,43 @@ class Quota(unittest.TestCase):
             self.assertEqual(q.deadline(),NOW.timestamp()+7)
             fresh['observed']-=181
             self.assertIsNone(q.deadline())
+
+    def test_unambiguous_go_json(self):
+        valid=json.dumps(meters()).encode()
+        with patch.object(q.http.client,'HTTPSConnection') as conn,patch.dict(q.os.environ,OPENCODE_GO_API_KEY='fixture'):
+            response=conn.return_value.getresponse.return_value
+            response.status=200
+            response.read.return_value=valid
+            self.assertTrue(q.windows(q.get_go(),NOW)['weekly']['open'])
+            for raw in (valid.replace(b'"percent": 19',b'"percent": 100, "percent": 19',1),
+                        valid.replace(b'"status": "ok"',b'"status": "rate-limited", "status": "ok"',1),
+                        b'{"workspace":{"id":"wrk_wrong","id":"wrk_abc123"}}',
+                        b'{"unused":NaN}',b'{"unused":Infinity}',b'{"unused":-Infinity}'):
+                with self.subTest(raw=raw),self.assertRaises(ValueError):
+                    response.read.return_value=raw
+                    q.get_go()
+
+    def test_unambiguous_github_json(self):
+        valid=json.dumps(report()).encode()
+        with patch.object(q.subprocess,'check_output',return_value=valid) as command:
+            self.assertEqual(q.remaining(q.github(NOW),NOW)['core_hours'],114)
+            for raw in (valid.replace(b'"netAmount": 0',b'"netAmount": 1, "netAmount": 0',1),
+                        valid.replace(b'"month": 12',b'"month": 11, "month": 12',1),
+                        b'{"unused":NaN}'):
+                with self.subTest(raw=raw),self.assertRaises(ValueError):
+                    command.return_value=raw
+                    q.github(NOW)
+
+    def test_unambiguous_owner_observation(self):
+        with tempfile.TemporaryDirectory() as d:
+            home=Path(d)
+            q.install_observation(home,observation())
+            self.assertEqual(q.observation(home,NOW)['state'],'false')
+            path=home/q.OBS
+            valid=path.read_bytes()
+            for raw in (valid.replace(b'"state": "false"',b'"state": "true", "state": "false"'),
+                        valid.replace(b'"netAmount": 0',b'"netAmount": 1, "netAmount": 0',1),
+                        valid.replace(b'"state": "false"',b'"state": "false", "unused": NaN')):
+                with self.subTest(raw=raw),self.assertRaises(ValueError):
+                    path.write_bytes(raw)
+                    q.observation(home,NOW)
