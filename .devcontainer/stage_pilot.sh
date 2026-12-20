@@ -47,6 +47,7 @@ if [[ "$mode" == --offline-only ]]; then
     echo "Offline checks passed only (browser checks NOT run; no release packages): $out"
     exit 0
 fi
+python3 test_pilot_access_browser.py
 python3 -m unittest test_pilot_owner.OwnerBrowser
 python3 test_pilot_lab.py --browser
 python3 test_pilot_join.py
