@@ -81,6 +81,7 @@ def remaining(data,now):
     items=data['usageItems']
     if not isinstance(items,list) or not items:raise ValueError()
     hours=storage=0
+    seen=set()
     for item in items:
         qty=item['grossQuantity']
         if (item['product'].lower()!='codespaces' or type(qty) not in (int,float)
@@ -89,9 +90,15 @@ def remaining(data,now):
         unit=item['unitType'].lower().replace(' ','-')
         sku=re.sub('[ _-]+',' ',item['sku'].lower())
         match=re.fullmatch(r'codespaces (?:compute )?(2|4|8|16|32) cores?(?: compute)?',sku)
-        if match and unit in ('hours','hour'):hours+=int(match[1])*qty
-        elif sku=='codespaces storage' and unit in ('gb-month','gb-months','gbmonth'):storage+=qty
+        if match and unit in ('hours','hour'):
+            hours+=int(match[1])*qty
+            seen.add('compute')
+        elif sku=='codespaces storage' and unit in ('gb-month','gb-months','gbmonth'):
+            storage+=qty
+            seen.add('storage')
         else:raise ValueError()
+    # Missing rows are unknown, even if one category really had zero usage.
+    if seen!={'compute','storage'}:raise ValueError('Incomplete Codespaces report')
     # Conservative Free allowance. Billing reports can lag consumption.
     return dict(core_hours=math.floor((120-hours)*100)/100,gb_month=math.floor((15-storage)*100)/100)
 

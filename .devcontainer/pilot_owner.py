@@ -10,9 +10,13 @@ ROOT=Path(__file__).resolve().parent
 BASE='https://'+q.SPACE+'-8765.app.github.dev'
 BUDGETS='https://github.com/settings/billing/budgets'
 CONSOLE='https://opencode.ai/console'
+def require_payer(info):
+    require((info.get('billable_owner') or {}).get('login')==q.OWNER,'Unknown payer')
+
 def available():
     info=q.gh_json('user/codespaces/'+q.SPACE)
     require(info.get('state')=='Available','Codespace is not already running. No SSH attempted.')
+    require_payer(info)
     require(info['name']==q.SPACE and info['owner']['login']==q.OWNER and
             info['repository']['full_name']==q.REPO,'Codespace identity')
 
@@ -43,6 +47,19 @@ def screens(gh,go):
         verified.append(label)
     require(verified,'No identifiable Go fallback switch')
     return dict(time=time.time(),user=q.OWNER,budget=line,workspace=m[1],control=verified[0],state='false')
+
+def metered_screens(gh,go):
+    record=screens(gh,go)
+    text=go.get_by_role('region',name='Go usage limits',exact=True).inner_text(timeout=4000)
+    labels=('5-hour window','Weekly','Monthly')
+    values=[]
+    for label in labels:
+        pattern=r'\b'+re.escape(label)+r'\b'
+        matches=re.findall(pattern+r'\s+([0-9]{1,3})% used\b',text)
+        require(len(re.findall(pattern,text))==len(matches)==1,'Go window missing or ambiguous')
+        values.append(int(matches[0]))
+    require(text.count('%')==len(labels) and max(values)<100,'Go window closed or unknown')
+    return record
 
 def validate_entry(page,ref=None,sha=None):
     res=page.goto(BASE+'/entry',timeout=25000)
@@ -139,7 +156,7 @@ def main():
             budget.reload();go.reload()
             go.get_by_role('switch').first.wait_for(timeout=15000)
             budget.get_by_role('row').filter(has_text='Codespaces').first.wait_for(timeout=15000)
-            record=screens(budget,go)
+            record=metered_screens(budget,go)
             current=q.utc()
             report=q.github(current)
             balance=q.remaining(report,current)

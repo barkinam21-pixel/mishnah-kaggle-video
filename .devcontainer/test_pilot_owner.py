@@ -15,11 +15,20 @@ class OwnerBrowser(TestCase):
             go.route('**/*',lambda r:r.fulfill(content_type='text/html',body='<button role="switch" aria-label="Use balance" aria-checked="false">Use balance</button>'))
             gh.goto(o.BUDGETS)
             go.goto('https://opencode.ai/console/wrk_abc123/go')
-            self.assertEqual(o.screens(gh,go)['state'],'false')
+            go.locator('body').evaluate('''body=>body.insertAdjacentHTML("beforeend",
+                '<section aria-label="Go usage limits"><p>Weekly</p><p>18% used</p>'+
+                '<p>Monthly</p><p>99% used</p><p>5-hour window</p><p>0% used</p></section>')''')
+            self.assertEqual(o.metered_screens(gh,go)['state'],'false')
+            go.locator('section p').first.evaluate("el=>el.textContent='Monthly'")
+            with self.assertRaises(RuntimeError):o.metered_screens(gh,go)
+            go.locator('section p').first.evaluate("el=>el.textContent='Weekly'")
+            go.locator('section p').last.evaluate("el=>el.textContent='100% used'")
+            with self.assertRaises(RuntimeError):o.metered_screens(gh,go)
+            go.locator('section p').last.evaluate("el=>el.textContent='0% used'")
             go.locator('button').evaluate("el=>el.setAttribute('aria-checked','true')")
-            with self.assertRaises(RuntimeError):o.screens(gh,go)
+            with self.assertRaises(RuntimeError):o.metered_screens(gh,go)
             go.goto('https://opencode.ai.invalid/console/wrk_abc123/go')
-            with self.assertRaises(RuntimeError):o.screens(gh,go)
+            with self.assertRaises(RuntimeError):o.metered_screens(gh,go)
             browser.close()
 
 class Owner(TestCase):
@@ -45,7 +54,7 @@ class Owner(TestCase):
                     get_by_role=lambda role,name,exact: Locator(states[name]))
                 if expected:self.assertEqual(o.screens(gh,go)['state'],'false')
                 else:
-                    with self.assertRaises(RuntimeError):o.screens(gh,go)
+                    with self.assertRaises(RuntimeError):o.metered_screens(gh,go)
     def test_scope(self):
         for state in ('Shutdown','Starting','Unavailable'):
             with patch.object(q,'gh_json',return_value={'state':state}):

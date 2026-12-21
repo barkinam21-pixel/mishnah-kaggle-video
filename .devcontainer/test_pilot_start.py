@@ -70,3 +70,36 @@ class Lease(unittest.TestCase):
         self.assertTrue(l.renew_due(3600,False,True))
         self.assertTrue(l.renew_due(100,True,False))
         self.assertFalse(l.renew_due(15,True,True))
+
+class OwnerEvidence(unittest.TestCase):
+    def test_incomplete_report_denied(self):
+        for missing in (0,1):
+            partial=report()
+            partial['usageItems'].pop(missing)
+            with self.subTest(missing=missing),self.assertRaises(ValueError):
+                q.remaining(partial,NOW)
+
+    def test_wrong_payer_even_if_available(self):
+        import pilot_launch as l
+        for payer in (None,{},dict(login='other')):
+            info=dict(state('Available'),billable_owner=payer)
+            with self.subTest(payer=payer,step='ssh'),patch.object(q,'gh_json',return_value=info):
+                with self.assertRaises(RuntimeError):o.available()
+            with self.subTest(payer=payer,step='join'):
+                with self.assertRaises(RuntimeError):l.wake(lambda:info,Mock(),Mock())
+        with patch.object(q,'gh_json',return_value=state('Available')):o.available()
+
+    def test_go_dashboard_must_confirm_each_window(self):
+        import pilot_launch as l
+        budget,go=Mock(),Mock()
+        for page in (budget,go):page.reload.return_value.status=200
+        region=go.get_by_role.return_value
+        body='5-hour window\n80% used\nWeekly\n7% used\nMonthly\n99% used'
+        with patch.object(o,'screens',return_value={}),patch.object(l,'report',return_value=report()),patch.object(q,'utc',return_value=NOW):
+            region.inner_text.return_value=body
+            self.assertEqual(l.refresh(budget,go,None)['report'],report())
+            for wrong in [body.replace('Weekly','Monthly'),body.replace('99%','100%'),
+                          body+'\nWeekly\nunknown',body+'\n100% used',body.replace('80%','-1%')]:
+                region.inner_text.return_value=wrong
+                with self.subTest(wrong=wrong),self.assertRaises(RuntimeError):
+                    l.refresh(budget,go,None)

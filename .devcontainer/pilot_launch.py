@@ -12,6 +12,7 @@ USAGE='https://github.com/settings/billing/usage'
 def identity(data):
     require(data.get('name')==q.SPACE and data.get('owner',{}).get('login')==q.OWNER
         and data.get('repository',{}).get('full_name')==q.REPO,'Wrong Codespace')
+    owner.require_payer(data)
     return data.get('state')
 
 def wake(api,check,post,sleep=time.sleep):
@@ -19,7 +20,6 @@ def wake(api,check,post,sleep=time.sleep):
     state=identity(data)
     if state=='Available':return
     if state=='Shutdown':
-        require((data.get('billable_owner') or {}).get('login')==q.OWNER,'Unknown payer')
         cpu=(data.get('machine') or {}).get('cpus')
         idle=data.get('idle_timeout_minutes')
         require(cpu in (2,4) and type(idle)==int and 1<=idle<=30,'Check machine and idle limit')
@@ -83,10 +83,7 @@ def refresh(budget,go,usage):
         require(res and res.status==200,'Owner dashboard unavailable')
     go.get_by_role('switch').first.wait_for(timeout=12000)
     budget.get_by_role('row').filter(has_text='Codespaces').first.wait_for(timeout=12000)
-    observation=owner.screens(budget,go)
-    text=go.get_by_role('region',name='Go usage limits',exact=True).inner_text(timeout=4000)
-    values=re.findall(r'(?:5-hour window|Weekly|Monthly)\s+([0-9]{1,3})% used',text)
-    require(len(values)==3 and all(int(v)<100 for v in values),'Go window closed or unknown')
+    observation=owner.metered_screens(budget,go)
     now=q.utc()
     observation['report']=report(usage,now)
     observation['time']=start_time
