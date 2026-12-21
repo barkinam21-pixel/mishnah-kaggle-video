@@ -63,11 +63,14 @@ class Receipts(unittest.TestCase):
                 super().send(*args,**kwargs)
 
         self.server=app.ThreadingHTTPServer(('127.0.0.1',8765),Gateway)
+        # Join open SSE requests before Windows tries to remove the SQLite file.
+        self.server.daemon_threads=False
         self.addCleanup(self.stop)
         app.host='127.0.0.1:'+str(self.server.server_port)
         threading.Thread(target=self.server.serve_forever,daemon=True).start()
 
     def stop(self):
+        app.port_ok.clear()
         self.server.shutdown()
         self.server.server_close()
         if app.feed.connection:app.feed.connection.close()
