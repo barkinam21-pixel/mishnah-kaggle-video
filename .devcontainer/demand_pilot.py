@@ -92,11 +92,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self,code,body=b'',mime='text/plain'):
         self.send_response(code)
-        self.send_header('Content-Type',mime+'; charset=utf-8')
+        self.send_header('Content-Type',mime if mime=='image/png' else mime+'; charset=utf-8')
         self.send_header('Content-Length',str(len(body)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.send_header('Referrer-Policy','no-referrer')
         if mime=='text/csv':
             self.send_header('Content-Disposition','attachment; filename="Hermes-demo.csv"')
@@ -110,7 +110,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
         if self.command=='GET':
             asset={'/':('demand.html','text/html'),'/client.js':('demand.js','text/javascript'),
-                   '/style.css':('demand.css','text/css')}.get(self.path)
+                   '/style.css':('demand.css','text/css'),
+                   '/demand.webmanifest':('demand.webmanifest','application/manifest+json'),
+                   '/demo192.png':('demo192.png','image/png'),
+                   '/demo512.png':('demo512.png','image/png')}.get(self.path)
             if asset:
                 return self.reply(200,(HERE/asset[0]).read_bytes(),asset[1])
             if self.path not in ('/history','/report.csv'):
