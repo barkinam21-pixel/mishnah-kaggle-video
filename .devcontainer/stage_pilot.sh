@@ -33,7 +33,7 @@ verify_stage_inputs() {
 }
 python3 -m unittest pilot_quality.Quality.test_routes
 # Run the offline reasoning regressions before any browser-dependent checks.
-python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_routing test_pilot_semantics test_pilot_adaptive test_pilot_autonomy test_pilot_voice
+python3 test_pilot_init.py python3 -m unittest test_pilot_streaming test_pilot_intelligence test_pilot_routing test_pilot_semantics test_pilot_recall test_pilot_adaptive test_pilot_autonomy test_pilot_voice
 python3 -m unittest test_pilot_boundary test_pilot_entry test_pilot_reconnect test_pilot_final_eval
 node test_pilot_launch.cjs
 node test_pilot_access.cjs

@@ -227,14 +227,38 @@ def paired_guide(req,formats):
         json.dumps(dict(exact_counts=counts,notes=req['notes'],request=req['prompt']),ensure_ascii=False))
 
 
+# Keep issue numbers distinct from quantities. A Hebrew prefix joined by
+# a hyphen often precedes a Latin filename, e.g. ב-report.xlsx.
+_TOKEN=re.compile(r'#[0-9]{1,12}\b|[\w]+(?:[./-][\w]+)*')
+
+def reference(word):
+    if word.startswith('#'):return word
+    if ('.' in word or '/' in word) and not re.fullmatch(r'[0-9./]+',word):
+        return re.sub(r'^[והלכבמש]-(?=[a-z])','',word)
+    return None
+
+def references(keys):
+    return {ref for key in keys if (ref:=reference(key))}
+
+def passage(text,refs,cap):
+    """Show the evidence rather than an unrelated prefix, preserving the original text."""
+    if len(text)<=cap:return text
+    if not refs:return None
+    for token in _TOKEN.finditer(text):
+        if reference(token[0].casefold()) in refs:
+            start=max(0,token.start()-min(64,cap//3))
+            if not start:return text[:cap]
+            return '… '+text[start:start+cap-2]
+    return None
+
 @functools.lru_cache(maxsize=1024)
 def terms(text):
     """Hebrew prefix variants plus exact identifiers and file names."""
     stop={'של','את','עם','על','זה','אני','הזה','עוד','אתה','תעשה','please','the','and','for','with','from'}
     clean=unicodedata.normalize('NFKC',''.join(ch for ch in text if unicodedata.category(ch)!='Mn')).casefold()
-    raw=set(re.findall(r'[\w]+(?:[./-][\w]+)*',clean))
+    raw=set(_TOKEN.findall(clean))
     words={x for x in raw if x not in stop and len(x)>1}
-    variants=set(words)
+    variants=words|references(words)
     for word in words:
         if len(word)>4 and re.match('[והלכבמש][א-ת]',word):variants.add(word[1:])
         if word.isascii() and not re.search(r'[./]',word):
@@ -243,36 +267,54 @@ def terms(text):
                     variants.add(word[:-len(suffix)]+replacement);break
     return variants
 
+@functools.lru_cache(maxsize=4096)
+def trigrams(word):
+    return frozenset(word[i:i+3] for i in range(len(word)-2))
+
 @functools.lru_cache(maxsize=8192)
 def ngram_similarity(left,right):
     if left==right:return 1.0
     if min(len(left),len(right))<4 or re.search(r'[./]',left) or re.search(r'[./]',right):return 0.0
-    def grams(value):return {value[i:i+3] for i in range(len(value)-2)}
-    a,b=grams(left),grams(right)
+    # Extremely long tokens are still matched exactly. Do not cache their substrings.
+    if max(len(left),len(right))>128:return 0.0
+    a,b=trigrams(left),trigrams(right)
     return 2*len(a&b)/(len(a)+len(b)) if a and b else 0.0
 
 def rank_context(prompt,items):
     from collections import Counter
     keys=terms(prompt)
+    refs=references(keys)
     words=[terms(v) for v in items]
     topics=concepts(keys)
     hits=[keys & w for w in words]
     overlap=[len(topics & concepts(w)) for w in words]
     count=Counter(k for hit in hits for k in hit)
-    fuzzy_keys=sorted((key for key in keys if len(key)>=4 and not any(ch in key for ch in './')),
+    fuzzy_keys=sorted((key for key in keys if 4<=len(key)<=128 and not any(c in key for c in './#')),
                       key=lambda key:(key not in VOCAB,-len(key),key))[:24]
+    # Only compare pairs sharing a trigram. Preserve the original query order,
+    # threshold and early stop, without scanning 24 x 48 unrelated word pairs.
+    by_gram={}
+    for key in fuzzy_keys:
+        for gram in trigrams(key):by_gram.setdefault(gram,set()).add(key)
     fuzzy_scores=[]
     for item_words in words:
         fuzzy=0.0
-        candidates=sorted(item_words,key=lambda word:(-len(word),word))[:48]
+        possible={}
+        if fuzzy_keys:
+            for other in sorted(item_words,key=lambda word:(-len(word),word))[:48]:
+                if not 4<=len(other)<=128 or reference(other):continue
+                for gram in trigrams(other):
+                    for key in by_gram.get(gram,()):
+                        possible.setdefault(key,set()).add(other)
         for key in fuzzy_keys:
-            fuzzy=max(fuzzy,max((ngram_similarity(key,other) for other in candidates),default=0))
-            if fuzzy>=.82:break
+            if key in possible:
+                fuzzy=max(fuzzy,max(ngram_similarity(key,other) for other in possible[key]))
+                if fuzzy>=.82:break
         fuzzy_scores.append(fuzzy if fuzzy>=.72 else 0)
     def score(i):
         exact=sum((3 if '.' in k or '/' in k else 1)*math.log1p(len(items)/count[k]) for k in hits[i])
         return 1.35*overlap[i]+exact+fuzzy_scores[i]*.75
-    return sorted((i for i,hit in enumerate(hits) if hit or overlap[i] or fuzzy_scores[i]),key=lambda i:(-score(i),i))
+    return sorted((i for i,hit in enumerate(hits) if hit or overlap[i] or fuzzy_scores[i]),key=lambda i:(-len(hits[i]&refs),-score(i),i))
 
 def relevant(prompt,items,limit):
     # Always keep the two most recent preferences. Avoid padding with unrelated notes.
@@ -281,17 +323,29 @@ def relevant(prompt,items,limit):
     return list(dict.fromkeys(items[i] for i in order))[:limit]
 
 def remember_context(prompt,pairs):
-    old=[p+' '+a[:440]+' '+a[-260:] for p,a in pairs[3:]]
+    refs=references(terms(prompt))
+    def excerpt(text):
+        return passage(text,refs,700) or text[:437]+' … '+text[-260:]
+    old=[q+' '+excerpt(a) for q,a in pairs[3:]]
     ids=rank_context(prompt,old)[:2]
-    return pairs[:3]+[pairs[i+3] for i in sorted(ids)]
+    chosen=pairs[:3]+[pairs[i+3] for i in sorted(ids)]
+    if not refs:return chosen
+    def focused(text):
+        return passage(text,refs,700) or text
+    return [(focused(q),focused(a)) for q,a in chosen]
 
 def compact_dialogue(hist,budget=7600):
     result=[]
     for i,(q,a) in enumerate(hist):
         if budget<300:break
-        cap=min(budget//2,1600 if i==0 else 900)
+        # Leave space for the evidence retrieved from older turns even when
+        # each of the three most recent requests and replies is very long.
+        reserve=min(400,budget//(len(hist)-i))*(len(hist)-i-1)
+        cap=min((budget-reserve)//2,1600 if i==0 else 900)
         def clip(v):
-            return v if len(v)<=cap else v[:cap*2//3]+' … '+v[-(cap//3-3):]
+            if len(v)<=cap:return v
+            if cap<12:return v[:cap]
+            return v[:cap*2//3]+' … '+v[-(cap//3-3):]
         pair=[dict(role=r,content=clip(v)) for r,v in [('user',q),('assistant',a)]]
         budget-=sum(len(x['content']) for x in pair)
         result=pair+result
@@ -1646,7 +1700,8 @@ def work(i):
         if prompt.startswith('/find '):
             query=prompt[6:].strip()
             documents=[q+' — '+a for q,a in hist]
-            result='\n\n'.join(documents[k][:700] for k in rank_context(query,documents)[:5])
+            refs=references(terms(query))
+            result='\n\n'.join(passage(documents[k],refs,700) or documents[k][:700] for k in rank_context(query,documents)[:5])
             c.execute("update jobs set state='done',reply=? where id=?",(result or 'אין תוצאות בשיחה הנוכחית',i))
             return
         c.execute("update jobs set state='running' where id=?",(i,))
