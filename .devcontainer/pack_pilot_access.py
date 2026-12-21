@@ -8,7 +8,7 @@ def build(out):
     parts['Install.cmd']=(ROOT/'install_hermes.cmd').read_bytes()
     parts['Hermes.cmd']=b'@echo off\r\nsetlocal\r\ncd /d "%~dp0"\r\npy -3 -I pilot_launch.py\r\nif errorlevel 1 pause\r\n'
     for folder in ('Edge','Firefox'):
-        for name in ('access.js','launch.js','open.js','start.html','manifest.json'):
+        for name in ('open.js','manifest.json'):
             data=(ROOT/'hermes_access'/name).read_bytes()
             if folder=='Firefox' and name=='manifest.json':
                 manifest=json.loads(data)

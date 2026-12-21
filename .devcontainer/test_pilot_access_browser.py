@@ -60,7 +60,7 @@ def run(source, executable=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--source', default=str(Path(__file__).parent/'hermes_access/access.js'))
+    parser.add_argument('--source', default=str(Path(__file__).parent/'test_fixtures/legacy_access/access.js'))
     parser.add_argument('--executable', default=shutil.which('chromium'))
     args = parser.parse_args()
     raise SystemExit(not run(args.source, args.executable))

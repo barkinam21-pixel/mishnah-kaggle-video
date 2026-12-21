@@ -1,8 +1,8 @@
 'use strict'
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs')
-const access=require('./hermes_access/access.js')
+const access=require('./test_fixtures/legacy_access/access.js')
 const scope={...access,module:{},Promise}
-vm.runInNewContext(fs.readFileSync(__dirname+'/hermes_access/launch.js','utf8'),scope)
+vm.runInNewContext(fs.readFileSync(__dirname+'/test_fixtures/legacy_access/launch.js','utf8'),scope)
 const connect=scope.module.exports
 const row='Account\nbarkinam21-pixel · Codespaces\n$0.00 / $0.00 spent\n100%\nUsage blocked'
 assert(access.blocked([row]))
@@ -160,7 +160,7 @@ async function clockCases(connect,access){
  for(const [name,ok] of await clockCases(connect,access))assert(ok,name)
  await tabCases(scope.reenterTab)
  for(const s of [{noOwner:true},{online:true},{state:'active'},{},{budget:false},{available:false},{state:null},{fail:true},{changed:true},{chatDuring:true},{expired:true},{unknown:true},{changed:true,budget:false},{openFails:true},{refreshSlow:true},{refreshFails:true}])await scenario(s)
- const polling=await pollingCases(fs.readFileSync(__dirname+'/hermes_access/launch.js','utf8'),access)
+ const polling=await pollingCases(fs.readFileSync(__dirname+'/test_fixtures/legacy_access/launch.js','utf8'),access)
  for(const [name,status,detail] of polling)assert.equal(status,'PASS',name+': '+detail)
  console.log('PASS 16 launcher paths, 12 tab continuation cases, 7 browser polling cases, 8 dual-clock freshness cases plus parser checks')
 })().catch(e=>{console.error(e);process.exitCode=1})

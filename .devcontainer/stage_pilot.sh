@@ -18,8 +18,8 @@ files=(pilot_chat.py pilot_game.py pilot_quota.py pilot_media.py pilot_video.py 
 # Freeze every release/access/owner package input, not only server sources.
 package_inputs=("${files[@]}" pilot_launch.py pilot_switch.py pilot_owner.py
     HERMES-ACCESS-HE.md HERMES-OWNER.md pack_pilot_access.py install_hermes.cmd
-    hermes_access/access.js hermes_access/launch.js hermes_access/open.js
-    hermes_access/start.html hermes_access/manifest.json)
+    hermes_access/open.js
+    hermes_access/manifest.json)
 package_hashes=$(sha256sum "${package_inputs[@]}")
 readonly package_hashes
 # Verify the guard itself, then reject malformed or duplicated candidate source.
@@ -48,6 +48,7 @@ if [[ "$mode" == --offline-only ]]; then
     exit 0
 fi
 python3 test_pilot_access_browser.py
+python3 test_pilot_init.py python3 test_access_extension.py
 python3 -m unittest test_pilot_owner.OwnerBrowser
 python3 test_pilot_lab.py --browser
 python3 test_pilot_join.py
