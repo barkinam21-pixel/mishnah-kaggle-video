@@ -56,7 +56,7 @@ async function test(){
  worker.fetch=()=>new Response('chat',{headers:{'X-Hermes-Page':'1'}})
  assert.equal(await (await hit('/home')).text(),'chat')
  const sent=[]
- const t={csrf:'old',chat:'a',attempted:new Map(),newId:()=>'uuid',refresh:async()=>{t.csrf='fresh'},timedFetch:async(u,o)=>{
+ const t={checkpointDrafts(){},csrf:'old',chat:'a',attempted:new Map(),newId:()=>'uuid',refresh:async()=>{t.csrf='fresh'},timedFetch:async(u,o)=>{
   sent.push(o);return sent.length===1?{status:403}:Response.json({id:'42'})
  }}
  vm.runInNewContext(HTML.slice(HTML.indexOf('async function submitOnce'),HTML.indexOf('async function refresh')),t)

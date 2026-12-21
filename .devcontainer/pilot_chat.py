@@ -1921,14 +1921,28 @@ const button=(t,f)=>{const n=node('button',t);n.onclick=f;return n}
 if(location.search||location.pathname==='/entry'||location.pathname==='/home/')history.replaceState(null,'','/home')
 const lastChat=localStorage.chat
 let chat=location.hash==='#home'||!localStorage.pilotV2||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(lastChat)?newId():lastChat,csrf='',rows=[],generation=0,timer,previous='',promptInstall,reading=0,rec,mode=''
+const validId=v=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v)
+function readDraft(){
+ try{
+   const saved=JSON.parse(sessionStorage.getItem('interruptedDraft'))
+   if(!saved||!validId(saved.chat)||!Number.isSafeInteger(saved.at))return
+   const age=Date.now()-saved.at
+   if(age>=0&&age<1800000)return saved
+ }catch{}
+}
+// A sibling tab can change the shared last chat while this page is suspended.
 const returning=sessionStorage.hermesReturn
-if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
+if(!returning&&location.hash!=='#home'&&!window.opener)chat=readDraft()?.chat||chat
+if(validId(returning))chat=returning
 delete sessionStorage.hermesReturn
 localStorage.pilotV2='1';localStorage.chat=chat
 // Interrupted drafts live in this tab only. A request UUID is an idempotency
 // identifier, never an authentication credential. Do not replay on return.
-let leavingForLogin=false
+let leavingForLogin=false,draftsLoaded=false
 function stashDrafts(){
+ // A second interrupted navigation before the first authenticated response
+ // must leave the previous checkpoint intact.
+ if(!draftsLoaded&&!box.value&&!drafts.size)return
  const other=[...drafts].filter(([id,text])=>text&&id!==chat)
  if(!box.value&&!other.length){delete sessionStorage.interruptedDraft;return}
  const pending=[]
@@ -1938,28 +1952,36 @@ function stashDrafts(){
  }
  sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,other,pending,at:Date.now()})
 }
-window.addEventListener('pagehide',()=>{
+let editDelay
+function checkpointDrafts(){
+ clearTimeout(editDelay)
  if(leavingForLogin)return
- try{
-   if(!navigator.onLine||!csrf||attempted.size)stashDrafts()
-   else delete sessionStorage.interruptedDraft
- }catch{}
+ try{stashDrafts()}catch{
+   statusBox.textContent='הדפדפן לא שמר את הטיוטה. הטקסט עדיין כאן.'
+ }
+}
+window.addEventListener('pagehide',checkpointDrafts)
+document.addEventListener('freeze',checkpointDrafts)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpointDrafts()})
+box.addEventListener('input',()=>{
+ clearTimeout(editDelay)
+ if(!box.value)checkpointDrafts()
+ else editDelay=setTimeout(checkpointDrafts,250)
 })
 function recoverDraft(){
+ if(draftsLoaded)return
+ draftsLoaded=true
  try{
-   const raw=sessionStorage.getItem('interruptedDraft')
-   if(!raw)return
+   const saved=readDraft()
    sessionStorage.removeItem('interruptedDraft')
-   const saved=JSON.parse(raw),age=Date.now()-saved.at
-   if(saved.chat!==chat||!(age>=0&&age<1800000))return
+   if(!saved||window.opener||saved.chat!==chat)return
    const pending=new Map(saved.pending||[])
-   const valid=v=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v)
    for(const [id,text] of [[chat,saved.text],...(saved.other||[])]){
-     if(!valid(id)||typeof text!=='string'||!text||text.length>12000)continue
+     if(!validId(id)||typeof text!=='string'||!text||text.length>12000)continue
      if(id===chat){if(box.value)continue;box.value=text}
      else if(!drafts.has(id))drafts.set(id,text)
      else continue
-     if(valid(pending.get(id)))attempted.set(id,{p:text,request:pending.get(id)})
+     if(validId(pending.get(id)))attempted.set(id,{p:text,request:pending.get(id)})
    }
  }catch{}
 }
@@ -1977,6 +1999,7 @@ async function checkReceipt(id,g){
    attempted.delete(id)
    if(box.value===prior.p)box.value=''
    if(drafts.get(id)===prior.p)drafts.delete(id)
+   checkpointDrafts()
    statusBox.textContent='ההודעה התקבלה ונשמרה בשיחה.'
  }catch{
    if(g===generation&&chat===id&&attempted.get(id)===prior){
@@ -2340,7 +2363,33 @@ $('#mic').onclick=()=>{
 }
 hands.checked=false
 if(R&&window.speechSynthesis)$('#voicelabel').hidden=false
-function choose(id){abortVoice();if(chat)drafts.set(chat,box.value);chat=localStorage.chat=id;box.value=drafts.get(id)||'';dialog.close();previous='';main.replaceChildren();if(!rows.some(row=>row[0]===id))welcome();refresh()}
+function updateChatList(){
+ const names=new Map()
+ for(const [id,p] of rows.slice().reverse())if(!names.has(id))names.set(id,p.slice(0,35))
+ let draftNumber=0
+ for(const [id,text] of drafts){
+   if(id!==chat&&text&&!names.has(id))names.set(id,'טיוטה '+(++draftNumber))
+ }
+ if(!names.has(chat))names.set(chat,box.value?'טיוטה נוכחית':'שיחה חדשה')
+ sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
+}
+function choose(id){
+ abortVoice()
+ if(chat){
+   if(box.value)drafts.set(chat,box.value)
+   else drafts.delete(chat)
+ }
+ chat=localStorage.chat=id
+ box.value=drafts.get(id)||''
+ drafts.delete(id)
+ checkpointDrafts()
+ updateChatList()
+ dialog.close()
+ previous=''
+ main.replaceChildren()
+ if(!rows.some(row=>row[0]===id))welcome()
+ refresh()
+}
 const drafts=new Map(), labels={queued:'בתור',running:'בעבודה',partial:'חלקי',paused:'מושהה',done:'הושלם'}
 sel.onchange=()=>choose(sel.value);$('#new').onclick=()=>choose(newId())
 function tasks(){
@@ -2443,6 +2492,7 @@ async function submitOnce(id,p){
  const prior=attempted.get(id)
  const request=prior?.p===p?prior.request:newId()
  attempted.set(id,{p,request})
+ checkpointDrafts()
  try{
   for(let i=0;i<2;i++){
     if(!csrf||i){
@@ -2515,9 +2565,7 @@ async function refresh(){
  }
  let first=!previous,nearBottom=window.innerHeight+window.scrollY>=document.body.scrollHeight-130
  previous=r.headers.get('ETag')||''
- let names=new Map();for(let [id,p] of rows.slice().reverse())if(!names.has(id))names.set(id,p.slice(0,35))
-if(!names.has(chat))names.set(chat,'שיחה חדשה')
-sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
+ updateChatList()
 let active=rows.filter(j=>['queued','running'].includes(j[3])).length
 statusBox.textContent=active?'משימות פעילות · '+active:''
 if(attempted.has(chat))void checkReceipt(chat,g)
@@ -2572,6 +2620,7 @@ watchedJobs.add(ack.id);previous=''
 if(voice&&hands.checked&&id===chat&&!document.hidden){voiceJob=ack.id;previous=''}
 if(clear&&id===chat&&box.value===p)box.value=''
 if(clear&&id!==chat&&drafts.get(id)===p)drafts.delete(id)
+checkpointDrafts()
 await refresh();if(id===chat)window.scrollTo(0,document.body.scrollHeight)}catch{rejoin();statusBox.textContent='השליחה לא אושרה. בדוק לפני שליחה חוזרת.'}finally{$('#send').disabled=false}}
 $('#research').onclick=()=>{cancelVoice();if(box.value.includes('קובץ מצורף:')){statusBox.textContent='הסר את הקובץ הפרטי לפני מחקר ציבורי';return}if(!box.value.startsWith('/research '))box.value='/research '+box.value;box.focus();statusBox.textContent='מחקר ציבורי בלבד. אין לכלול פרטים אישיים. השיחה והזיכרון לא יצורפו.'}
 async function memoryPanel(){
