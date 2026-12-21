@@ -2959,11 +2959,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
-        self.end_headers()
-        self.wfile.write(b'retry: 1500\n\n');self.wfile.flush()
-        deadline=time.monotonic()+25
-        heartbeat=time.monotonic()+10
         try:
+            # A tab may close before the response headers or first frame arrive.
+            self.end_headers()
+            self.wfile.write(b'retry: 1500\n\n');self.wfile.flush()
+            deadline=time.monotonic()+25
+            heartbeat=time.monotonic()+10
             with db() as c:
                 c.execute('begin')
                 latest=c.execute('''select max(e.seq) from pilot_events e join jobs j on j.id=e.job

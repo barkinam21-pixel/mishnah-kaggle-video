@@ -32,6 +32,16 @@ class Streaming(unittest.TestCase):
             p.init_recovery(c)
         p.port_ok.set()
 
+    def test_disconnect_during_stream_open(self):
+        from unittest.mock import Mock
+        for operation,exc in [('headers',ConnectionResetError),('retry',BrokenPipeError)]:
+            with self.subTest(operation=operation),patch.object(p,'db') as db:
+                handler=Mock()
+                if operation=='headers':handler.end_headers.side_effect=exc
+                else:handler.wfile.write.side_effect=exc
+                p.Handler.stream_events(handler,self.chat,0)
+                db.assert_not_called()
+
     def test_phase_event_is_streamed(self):
         server=p.ThreadingHTTPServer(('127.0.0.1',0),p.Handler)
         p.host='127.0.0.1:'+str(server.server_port)
