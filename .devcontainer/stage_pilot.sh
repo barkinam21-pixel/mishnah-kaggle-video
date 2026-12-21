@@ -52,6 +52,7 @@ python3 -m unittest test_pilot_owner.OwnerBrowser
 python3 test_pilot_lab.py --browser
 python3 test_pilot_join.py
 python3 test_pilot_shortcut.py
+python3 test_pilot_receipt.py
 python3 test_pilot_controls.py
 verify_stage_inputs
 python3 -I pack_pilot_access.py Hermes-Access.zip

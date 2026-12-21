@@ -1925,13 +1925,23 @@ const returning=sessionStorage.hermesReturn
 if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
 delete sessionStorage.hermesReturn
 localStorage.pilotV2='1';localStorage.chat=chat
-// Keep an interrupted, unsent draft in this tab only. Never replay it.
+// Interrupted drafts live in this tab only. A request UUID is an idempotency
+// identifier, never an authentication credential. Do not replay on return.
 let leavingForLogin=false
+function stashDrafts(){
+ const other=[...drafts].filter(([id,text])=>text&&id!==chat)
+ if(!box.value&&!other.length){delete sessionStorage.interruptedDraft;return}
+ const pending=[]
+ for(const [id,text] of [[chat,box.value],...other]){
+   const prior=attempted.get(id)
+   if(text&&prior?.p===text)pending.push([id,prior.request])
+ }
+ sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,other,pending,at:Date.now()})
+}
 window.addEventListener('pagehide',()=>{
  if(leavingForLogin)return
  try{
-   if((!navigator.onLine||!csrf) && box.value && !$('#send').disabled && !attempted.has(chat))
-     sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,at:Date.now()})
+   if(!navigator.onLine||!csrf||attempted.size)stashDrafts()
    else delete sessionStorage.interruptedDraft
  }catch{}
 })
@@ -1941,14 +1951,39 @@ function recoverDraft(){
    if(!raw)return
    sessionStorage.removeItem('interruptedDraft')
    const saved=JSON.parse(raw),age=Date.now()-saved.at
-   if(saved.chat===chat&&age>=0&&age<1800000&&!box.value&&typeof saved.text==='string'&&saved.text.length<=12000)
-     box.value=saved.text
-   if(saved.chat===chat&&age>=0&&age<1800000&&Array.isArray(saved.other)){
-     for(const [id,text] of saved.other){
-       if(/^[a-f0-9-]{36}$/.test(id)&&id!==chat&&typeof text==='string'&&text.length<=12000&&!drafts.has(id))drafts.set(id,text)
-     }
+   if(saved.chat!==chat||!(age>=0&&age<1800000))return
+   const pending=new Map(saved.pending||[])
+   const valid=v=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v)
+   for(const [id,text] of [[chat,saved.text],...(saved.other||[])]){
+     if(!valid(id)||typeof text!=='string'||!text||text.length>12000)continue
+     if(id===chat){if(box.value)continue;box.value=text}
+     else if(!drafts.has(id))drafts.set(id,text)
+     else continue
+     if(valid(pending.get(id)))attempted.set(id,{p:text,request:pending.get(id)})
    }
  }catch{}
+}
+async function checkReceipt(id,g){
+ const prior=attempted.get(id)
+ if(!prior||prior.checked||prior.checking||$('#send').disabled)return
+ prior.checking=true
+ try{
+   const r=await timedFetch('/receipt',{cache:'no-store',headers:{
+     'X-Pilot-CSRF':csrf,'X-Pilot-Chat':id,'X-Pilot-Request':prior.request}},5000)
+   if(!r.ok)throw Error()
+   const receipt=await r.json()
+   if(g!==generation||chat!==id||attempted.get(id)!==prior)return
+   if(!/^[1-9][0-9]*$/.test(receipt.id))throw Error()
+   attempted.delete(id)
+   if(box.value===prior.p)box.value=''
+   if(drafts.get(id)===prior.p)drafts.delete(id)
+   statusBox.textContent='ההודעה התקבלה ונשמרה בשיחה.'
+ }catch{
+   if(g===generation&&chat===id&&attempted.get(id)===prior){
+     prior.checked=true
+     statusBox.textContent='אין אישור קבלה. הטיוטה נשמרה. אפשר לנסות לשלוח שוב.'
+   }
+ }finally{prior.checking=false}
 }
 const watchedJobs=new Set(),originalTitle=document.title
 function announceJobs(ids){
@@ -2375,16 +2410,9 @@ function streamChat(id){
 }
 function enterAccount(automatic=false){
  if(leavingForLogin||dialog.open||rec||$('#send').disabled)return
- // An unresolved submission must never become a fresh draft after login.
- if(attempted.size){
-   statusBox.textContent='השליחה לא אושרה. יש לבדוק את השיחה לפני שליחה חוזרת.'
-   if(automatic||attempted.get(chat)?.p===box.value)return
- }
  try{
    if(automatic&&Date.now()-Number(sessionStorage.hermesAuth||0)<=90000)return
-   const other=[...drafts].filter(([id,text])=>text&&id!==chat&&!attempted.has(id))
-   if(box.value||other.length)
-     sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,other,at:Date.now()})
+   stashDrafts()
    sessionStorage.hermesReturn=chat
    sessionStorage.hermesAuth=Date.now()
  }catch{
@@ -2492,6 +2520,7 @@ if(!names.has(chat))names.set(chat,'שיחה חדשה')
 sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
 let active=rows.filter(j=>['queued','running'].includes(j[3])).length
 statusBox.textContent=active?'משימות פעילות · '+active:''
+if(attempted.has(chat))void checkReceipt(chat,g)
 if(dialog.open&&mode==='משימות')tasks()
 main.replaceChildren()
 let deliveries=[]
@@ -2949,6 +2978,21 @@ class Handler(BaseHTTPRequestHandler):
                     from pilot_timing where worker_ms is not null order by job desc limit 1''').fetchone()
             result['timing']=row
             return self.send(json.dumps(result).encode())
+        if self.path=='/receipt':
+            # An acknowledgement can be lost at the private proxy. This query
+            # never creates work or discloses a prompt or reply.
+            if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin'] or not self.same_origin():
+                return self.deny('site')
+            if not self.valid_csrf():return self.deny('csrf')
+            try:
+                chat,=self.headers.get_all('X-Pilot-Chat',[])
+                request,=self.headers.get_all('X-Pilot-Request',[])
+                if str(uuid.UUID(chat))!=chat or str(uuid.UUID(request))!=request:raise ValueError()
+            except ValueError:return self.send_error(400)
+            with db() as c:
+                row=c.execute('''select j.id from pilot_requests r join jobs j on j.id=r.job
+                    where r.request=? and j.chat=?''',(request,chat)).fetchone()
+            return self.send(json.dumps(dict(id=str(row[0]) if row else None)).encode())
         if self.path=='/memory':
             if self.headers.get('Sec-Fetch-Site')!='same-origin':return self.deny('site')
             if not self.valid_csrf():return self.deny('csrf')
