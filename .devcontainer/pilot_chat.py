@@ -1871,7 +1871,9 @@ if(returning&&/^[a-f0-9-]{36}$/.test(returning))chat=returning
 delete sessionStorage.hermesReturn
 localStorage.pilotV2='1';localStorage.chat=chat
 // Keep an interrupted, unsent draft in this tab only. Never replay it.
+let leavingForLogin=false
 window.addEventListener('pagehide',()=>{
+ if(leavingForLogin)return
  try{
    if((!navigator.onLine||!csrf) && box.value && !$('#send').disabled && !attempted.has(chat))
      sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,at:Date.now()})
@@ -1886,6 +1888,11 @@ function recoverDraft(){
    const saved=JSON.parse(raw),age=Date.now()-saved.at
    if(saved.chat===chat&&age>=0&&age<1800000&&!box.value&&typeof saved.text==='string'&&saved.text.length<=12000)
      box.value=saved.text
+   if(saved.chat===chat&&age>=0&&age<1800000&&Array.isArray(saved.other)){
+     for(const [id,text] of saved.other){
+       if(/^[a-f0-9-]{36}$/.test(id)&&id!==chat&&typeof text==='string'&&text.length<=12000&&!drafts.has(id))drafts.set(id,text)
+     }
+   }
  }catch{}
 }
 const watchedJobs=new Set(),originalTitle=document.title
@@ -2170,7 +2177,7 @@ $('#install').onclick=()=>{
  panel.append(node('p','במצב דיבור ושליחה אפשר לומר ״הרמס הקרא תשובה אחרונה״ או ״הרמס פתח קבצים״, ״הרמס פתח משימות״ ו״הרמס פתח זיכרון״. הפקודות אינן נשלחות למודל. זיהוי הדיבור תלוי בדפדפן.'))
  if(promptInstall)panel.append(button('הוספה למסך הבית',async()=>{const p=promptInstall;if(p){promptInstall=null;dialog.close();await p.prompt()}}))
  const link=node('a','כניסה ישירה לשיחה דרך GitHub')
- link.href='/entry';link.onclick=e=>{if(box.value){e.preventDefault();window.open('/entry','_blank','noopener')}}
+ link.href='/entry';link.onclick=e=>{e.preventDefault();dialog.close();enterAccount()}
  panel.append(link,node('p',matchMedia('(display-mode: standalone)').matches?'האפליקציה כבר פתוחה.':'באנדרואיד, פתח את הקישור ב־Chrome ובחר בתפריט ⋮ הוספה למסך הבית. במחשב אפשר להתקין דרך תפריט Chrome או Edge.'))
  const copy=copyButton(location.origin+'/entry');copy.textContent='העתקת הקישור הקבוע';panel.append(copy)
 }
@@ -2311,12 +2318,29 @@ function streamChat(id){
  }
  stream.onerror=()=>{stream.close();if(eventStream===stream)eventStream=null}
 }
-function reconnect(){
- if(accessNeeded){
-   if(!box.value){sessionStorage.hermesReturn=chat;location.replace('/entry')}
-   else window.open('/entry','_blank','noopener')
+function enterAccount(automatic=false){
+ if(leavingForLogin||dialog.open||rec||$('#send').disabled)return
+ // An unresolved submission must never become a fresh draft after login.
+ if(attempted.size){
+   statusBox.textContent='השליחה לא אושרה. יש לבדוק את השיחה לפני שליחה חוזרת.'
+   if(automatic||attempted.get(chat)?.p===box.value)return
+ }
+ try{
+   if(automatic&&Date.now()-Number(sessionStorage.hermesAuth||0)<=90000)return
+   const other=[...drafts].filter(([id,text])=>text&&id!==chat&&!attempted.has(id))
+   if(box.value||other.length)
+     sessionStorage.interruptedDraft=JSON.stringify({chat,text:box.value,other,at:Date.now()})
+   sessionStorage.hermesReturn=chat
+   sessionStorage.hermesAuth=Date.now()
+ }catch{
+   statusBox.textContent='לא ניתן לשמור את הטיוטה לפני הכניסה. היא נשארת כאן.'
    return
  }
+ leavingForLogin=true
+ location.replace('/entry')
+}
+function reconnect(){
+ if(accessNeeded)return enterAccount()
  // Ordinary reconnect never initiates a billable lifecycle transition.
  failures=0
  refresh()
@@ -2371,7 +2395,7 @@ async function refresh(){
    csrf='';previous='';failures=24
    statusBox.textContent='בקשת החיבור נדחתה ב־Hermes · '+rejection
    connect.hidden=false;connect.textContent='כניסה ישירה'
-   connect.onclick=()=>{if(!box.value)location.replace('/entry');else window.open('/entry','_blank','noopener')}
+   connect.onclick=()=>enterAccount()
    return
  }
  connect.onclick=reconnect
@@ -2447,11 +2471,9 @@ if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document
     connect.hidden=!navigator.onLine||(!accessNeeded&&failures<2)
     connect.textContent=accessNeeded?'חיבור מחדש דרך GitHub':'ניסיון חיבור חוזר'
     statusBox.textContent=!navigator.onLine?'ממתין לרשת. הטיוטה נשארת כאן.':accessNeeded?'נדרש חיבור לחשבון GitHub':failures>=24?'אין חיבור. אפשר לנסות שוב.':'מתחבר מחדש… הטיוטה נשארת כאן.'
-    if(accessNeeded&&!box.value&&!document.hidden&&Date.now()-Number(sessionStorage.hermesAuth||0)>90000){
-      sessionStorage.hermesAuth=Date.now();sessionStorage.hermesReturn=chat;location.replace('/entry')
-    }
+    if(accessNeeded&&!document.hidden)enterAccount(true)
  }}
- finally{if(g===generation&&!document.hidden&&navigator.onLine&&failures<24&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:Math.min(8000,1200*failures))}}
+ finally{if(g===generation&&!accessNeeded&&!document.hidden&&navigator.onLine&&failures<24&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:Math.min(8000,1200*failures))}}
 async function send(p,clear,voice=false){cancelVoice();if(!p.trim()||$('#send').disabled)return
 if(p.trimStart().startsWith('/')&&p.includes('קובץ מצורף:')){statusBox.textContent='לא ניתן לשלב קובץ פרטי ופקודה';return}
 let id=chat;$('#send').disabled=true
@@ -2594,7 +2616,7 @@ function login(){
  }
 }
 async function probe(){
- if(busy||done)return
+ if(busy||done||document.hidden)return
  clearTimeout(timer)
  busy=true
  const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),5500)
@@ -2602,7 +2624,7 @@ async function probe(){
    const r=await fetch('/ready',{cache:'no-store',credentials:'same-origin',redirect:'manual',signal:ctrl.signal})
    if(r.ok&&r.headers.get('X-Hermes-Ready')==='1'&&await r.text()==='true'){
      done=true
-     if(joining||location.search)location.replace('/home')
+     if(joining||location.search||location.pathname==='/entry')location.replace('/home')
      else location.reload()
      return
    }
@@ -2622,6 +2644,7 @@ async function probe(){
    note.textContent='החיבור יתחדש כשהשרת יהיה זמין. הפעלה מכיבוי דורשת אימות מכסות, פרטיות ושחזור.'
    start.hidden=false
  }
+ if(document.hidden)return
  if(++attempt<32)timer=setTimeout(probe,attempt<=6?1500:4000)
  else{
    titleEl.textContent='החיבור מתעכב'
@@ -2635,13 +2658,33 @@ start.onclick=()=>{
  location.replace('/home?joining')
 }
 check.onclick=restart
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!done)restart()})
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(timer);else if(!done&&!auth)restart()})
 window.addEventListener('online',restart)
 window.addEventListener('pageshow',e=>{if(e.persisted)restart()})
 probe()
 </script></html>
 """
-WORKER="self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))\nself.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))\nself.addEventListener('fetch',e=>{\n const u=new URL(e.request.url)\n if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'))return\n const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})\n if(u.pathname==='/home'&&u.searchParams.has('joining')){e.respondWith(wake());return}\n e.respondWith((async()=>{\n   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)\n   try{\n     const r=await fetch(e.request,{signal:ctrl.signal})\n     if(r.type==='opaqueredirect')return r\n     if(r.status===401||r.status===403)return wake()\n     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()\n     return r\n   }catch{return wake()}finally{clearTimeout(timer)}\n })())\n})\n".replace('WAKE_PAGE',json.dumps(WAKE))
+WORKER=r"""self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))
+self.addEventListener('fetch',e=>{
+ const u=new URL(e.request.url)
+ if(e.request.method!=='GET'||e.request.mode!=='navigate'||u.origin!==self.location.origin||(u.pathname!=='/'&&u.pathname!=='/home'&&u.pathname!=='/entry'))return
+ const wake=()=>new Response(WAKE_PAGE,{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})
+ if(u.pathname==='/home'&&u.searchParams.has('joining')){e.respondWith(wake());return}
+ e.respondWith((async()=>{
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),8000)
+   try{
+     const r=await fetch(e.request,{signal:ctrl.signal})
+     if(r.type==='opaqueredirect')return r
+     // Preserve the provider's sign-in response. Only recover an unavailable entry.
+     if(u.pathname==='/entry'&&r.status!==404&&r.status!==408&&r.status<500)return r
+     if(r.status===401||r.status===403)return wake()
+     if(r.status>=500||[404,408].includes(r.status)||(r.ok&&!r.headers.has('X-Hermes-Page')))return wake()
+     return r
+   }catch{return wake()}finally{clearTimeout(timer)}
+ })())
+})
+""".replace('WAKE_PAGE',json.dumps(WAKE))
 import secrets, gzip
 wake_queue=threading.Event()
 port_ok=threading.Event()

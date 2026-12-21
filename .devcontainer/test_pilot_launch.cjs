@@ -43,11 +43,16 @@ async function test(){
    listener({request:{method:'GET',mode,url:origin+path},respondWith:r=>reply=r})
    return reply
  }
- for(let path of ['/jobs','/entry','/sw.js','/memory','/files/x','/ready'])assert.equal(await hit(path),undefined)
+ for(let path of ['/jobs','/sw.js','/memory','/files/x','/ready'])assert.equal(await hit(path),undefined)
  assert.equal(await hit('/home','cors'),undefined)
- for(let path of ['/home','/home?joining','/'])assert.equal(await (await hit(path)).text(),WAKE)
+ for(let path of ['/home','/home?joining','/','/entry'])assert.equal(await (await hit(path)).text(),WAKE)
  worker.fetch=()=>({type:'opaqueredirect'})
  assert.equal((await hit('/home')).type,'opaqueredirect')
+ assert.equal((await hit('/entry')).type,'opaqueredirect')
+ for(let status of [401,403,404,503]){
+  worker.fetch=async()=>new Response('provider',{status})
+  assert.equal(await (await hit('/entry')).text(),[401,403].includes(status)?'provider':WAKE)
+ }
  worker.fetch=()=>new Response('chat',{headers:{'X-Hermes-Page':'1'}})
  assert.equal(await (await hit('/home')).text(),'chat')
  const sent=[]
