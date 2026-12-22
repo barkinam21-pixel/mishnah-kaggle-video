@@ -1923,6 +1923,8 @@ form button{background:var(--tile);font-size:16px}
 details{padding-bottom:24px;font-size:.9em}
 summary{padding:12px;text-align:center;border-radius:14px}
 dialog{background:var(--panel);color:inherit;border:1px solid var(--rule);border-radius:24px;width:min(560px,95vw);padding:20px;max-height:85vh}
+dialog:has(#rpgSlot:not([hidden])){width:min(970px,98vw);max-height:96dvh;padding:8px}
+#rpgSlot iframe{display:block;margin-top:6px;width:100%;height:calc(92vh - 70px);height:calc(92dvh - 70px);border:0}
 dialog::backdrop{background:#02070dc4}
 #close{float:left;background:var(--tile)}
 h2{font-size:22px;margin:6px 0 20px}
@@ -1977,8 +1979,8 @@ article[data-state=partial]{border-color:#edb66e}
 <button data-start="צור מצגת PDF בעברית עם כותרות קצרות ואיורים בנושא "><b>יצירה</b><small>מצגת להורדה</small></button>
 </div><div id=formats aria-label="תוצרים מהירים"><button data-format="צור מצגת PowerPoint של 5 שקופיות בעברית בנושא ">מצגת</button><button data-format="צור מסמך Word בעברית בנושא ">מסמך</button><button data-format="צור טבלת Excel עם כותרות בעברית בנושא ">טבלה</button><button data-format="צור PDF בעברית בנושא ">PDF</button></div></div></template>
 <form><label id=voicelabel hidden><input type=checkbox id=hands autocomplete=off>דיבור, שליחה אחרי 4 שניות והקראה</label><button id=cancelVoice type=button hidden>ביטול שליחה</button><textarea rows=2 maxlength=12000 required placeholder="מה תרצה שאעשה?" aria-label="הודעה"></textarea><button type=button id=mic>הכתבה</button><button type=button id=stop hidden>עצור קול</button><button id=send>שליחה</button></form>
-<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. ברענון בזמן ניתוק, טיוטה שלא נשלחה נשמרת זמנית בלשונית זו וניתנת לשחזור למשך חצי שעה. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
-<dialog><button id=close>סגירה</button><section></section></dialog>
+<details><summary>עזרה והפעלה מחדש</summary>לחיפוש מקומי בשיחה כתוב ‎/find ואחריו ביטוי. שמירה לכל השיחות עם ‎/remember ואחריה טקסט. ביטול אחרון עם ‎/undo. ההכתבה עשויה לעבור לשירות הדפדפן. אין להכתיב סודות. ברענון בזמן ניתוק, טיוטה שלא נשלחה נשמרת זמנית בלשונית זו וניתנת לשחזור למשך חצי שעה. הסרה מהזיכרון הפעיל עם ‎/forget ומספר. מדריך משחקי RPG Maker מקומי עם ‎/rpg ושאלה. חישוב מקומי עם ‎/calc. גרסאות זיכרון ‎/versions ושחזור בעזרת ‎/restore ומספר. ביקורת כפולה על טקסט עם ‎/review צורכת עד שלוש קריאות מודל מתוכננות. Ctrl+Enter לשליחה. <a href="/entry" target=_blank rel=noopener>כניסה מחדש</a></details>
+<dialog><button id=close>סגירה</button><section></section><div id=rpgSlot hidden></div></dialog>
 <script>
 function newId(){
  if(crypto.randomUUID)return crypto.randomUUID()
@@ -2260,6 +2262,42 @@ function readableSize(n){return n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':
 let previews=[]
 function clearMedia(){for(let url of previews)URL.revokeObjectURL(url);previews=[]}
 dialog.addEventListener('close',clearMedia)
+let readerEpoch=0
+async function openRPG(question=''){
+ const title='מדריך משחקים',id=chat,slot=$('#rpgSlot')
+ show(title)
+ const epoch=++readerEpoch
+ const current=()=>epoch===readerEpoch&&dialog.open&&mode===title&&id===chat
+ // Only the fixed, sandboxed srcdoc receives this optional local query.
+ function reveal(frame){
+   if(!current())return false
+   panel.replaceChildren()
+   slot.hidden=false
+   if(question)frame.contentWindow.postMessage({hermesRPG:question},'*')
+   return true
+ }
+ if(slot.firstElementChild?.dataset.chat===chat)return reveal(slot.firstElementChild)
+ panel.append(node('p','פותח את הקורא המקומי…'))
+ try{
+   if(!csrf)throw Error()
+   const resp=await timedFetch('/rpg-reader',{cache:'no-store',headers:{'X-Pilot-CSRF':csrf}},15000)
+   if(!resp.ok)throw Error()
+   const html=await resp.json()
+   if(typeof html!=='string'||!html.startsWith('<!doctype html>'))throw Error()
+   if(!current())return false
+   const frame=document.createElement('iframe')
+   frame.title='מדריך RPG Maker'
+   frame.setAttribute('sandbox','allow-scripts allow-downloads')
+   frame.srcdoc=html
+   return await new Promise(resolve=>{
+     frame.onload=()=>{frame.onload=null;frame.dataset.chat=id;resolve(reveal(frame))}
+     slot.replaceChildren(frame)
+   })
+ }catch{
+   if(current())panel.append(node('p','הקורא לא נטען. ודאו שיש חיבור ל־Hermes ונסו שוב. השאלה לא נשלחה למודל.'))
+   return false
+ }
+}
 async function displayFiles(){
  show('קבצים');let id=chat
  const picker=node('input','');picker.type='file';picker.hidden=true
@@ -2267,7 +2305,7 @@ async function displayFiles(){
  const upload=button('צירוף מסמך, תמונה או קוד',()=>picker.click())
  const note=node('small','טקסט וקוד עד 32KB. ממסמך Word עד 2MB יישמר טקסט בלבד, כולל טבלאות. בשליחה הטקסט עשוי לעבור למודל. תמונות PNG ו־JPEG עד 2MB יישמרו בשיחה לתצוגה בלבד, ללא ניתוח חזותי. אין לצרף סודות.')
  note.setAttribute('role','status')
- panel.append(picker,upload,note)
+ panel.append(button('מדריך משחקים · RPG Maker MV / MZ',()=>openRPG()),node('small','קריאה מקומית בלבד, בלי להעלות את המשחק.'),picker,upload,note)
  picker.onchange=async()=>{
    let f=picker.files[0]
    if(!f||id!==chat)return
@@ -2356,7 +2394,7 @@ async function displayFiles(){
  }catch{panel.append('לא ניתן לטעון קבצים')}
 }
 
-function show(title){dialog.setAttribute('aria-label',title);abortVoice();clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
+function show(title){$('#rpgSlot').hidden=true;dialog.setAttribute('aria-label',title);abortVoice();clearMedia();mode=title;panel.replaceChildren(node('h2',title));if(!dialog.open)dialog.showModal()}
 $('#close').onclick=()=>dialog.close()
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();promptInstall=e})
 $('#install').onclick=()=>{
@@ -2448,6 +2486,7 @@ function updateChatList(){
  sel.replaceChildren(...Array.from(names,([id,n])=>new Option(n,id,false,id===chat)))
 }
 function choose(id){
+ if(id!==chat){readerEpoch++;$('#rpgSlot').replaceChildren()}
  abortVoice()
  if(chat){
    if(box.value)drafts.set(chat,box.value)
@@ -2682,6 +2721,13 @@ if(main.querySelector('article')&&(first||nearBottom))window.scrollTo(0,document
  finally{if(g===generation&&!accessNeeded&&!document.hidden&&navigator.onLine&&failures<24&&(!previous||rows.some(j=>['running','queued'].includes(j[3]))))timer=setTimeout(refresh,previous?1800:Math.min(8000,1200*failures))}}
 async function send(p,clear,voice=false){cancelVoice();if(!p.trim()||$('#send').disabled)return
 if(p.trimStart().startsWith('/')&&p.includes('קובץ מצורף:')){statusBox.textContent='לא ניתן לשלב קובץ פרטי ופקודה';return}
+if(/^\/rpg(?:\s|$)/i.test(p.trim())||/^(?:פתח|קרא) (?:משחק |מדריך )?rpg(?: maker)?(?: mv| mz)?$/i.test(p.trim())){
+ const question=p.trim().startsWith('/')?p.trim().slice(4).trim():''
+ if(question.length>160){statusBox.textContent='אפשר לשאול את מדריך המשחק עד 160 תווים';return}
+ const activeChat=chat
+ if(await openRPG(question)&&chat===activeChat&&clear&&box.value===p){box.value='';checkpointDrafts()}
+ return
+}
 let id=chat;$('#send').disabled=true
 try{
 if(typeof window.hermesBeforeSend==='function'){
@@ -3103,6 +3149,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(dict(name='Hermes Pilot',short_name='Hermes',id='/',scope='/',start_url='/home',display='standalone',lang='he',dir='rtl',theme_color='#101b25',background_color='#101b25',icons=[dict(src=f'/icon{n}.png',sizes=f'{n}x{n}',type='image/png') for n in (192,512)])).encode(),'application/manifest+json')
         if self.path in ('/icon192.png','/icon512.png'):return self.send(icon(int(self.path[5:8])),'image/png')
         if self.path=='/icon.svg':return self.send(b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="110" fill="#101b25"/><path stroke="#86e4cf" stroke-width="58" d="M150 116v280M362 116v280M150 256h212"/></svg>','image/svg+xml')
+        if self.path=='/rpg-reader':
+            if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin']:return self.deny('site')
+            if not self.valid_csrf():return self.deny('csrf')
+            import pilot_game
+            return self.send(json.dumps(pilot_game.RPG_READER,ensure_ascii=False).encode())
         if self.path=='/quota':
             if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin']:return self.deny('site')
             if not self.valid_csrf():return self.deny('csrf')

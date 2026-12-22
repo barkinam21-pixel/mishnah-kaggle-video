@@ -56,6 +56,7 @@ python3 test_pilot_shortcut.py
 python3 test_pilot_receipt.py
 python3 test_pilot_init.py python3 test_pilot_drafts.py
 python3 test_pilot_controls.py
+python3 test_pilot_init.py python3 test_rpg_reader.py
 verify_stage_inputs
 python3 -I pack_pilot_access.py Hermes-Access.zip
 dest="$out/releases/$rev"
