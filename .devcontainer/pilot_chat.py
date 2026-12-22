@@ -14,8 +14,9 @@ def db():
     return sqlite3.connect(DB,timeout=15)
 def private():
     env={k:os.environ[k] for k in ('HOME','PATH','GH_TOKEN','GITHUB_TOKEN','GH_CONFIG_DIR') if k in os.environ}
-    rows=json.loads(subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],env=env,timeout=12,stderr=subprocess.DEVNULL))
-    if [r['visibility'] for r in rows if r['sourcePort']==8765]!=['private']: raise RuntimeError('Private port required')
+    from pilot_quota import private_port
+    raw=subprocess.check_output(['gh','codespace','ports','-c',os.environ['CODESPACE_NAME'],'--json','sourcePort,visibility'],env=env,timeout=12,stderr=subprocess.DEVNULL)
+    if not private_port(raw): raise RuntimeError('Private port required')
 def sources():
     try:
         from mcp.server.mcpserver import MCPServer as FastMCP
@@ -1538,6 +1539,16 @@ def execute_request(req,a):
         history=history+[dict(role='user',content=guide),dict(role='assistant',content=reply)]
         guide='Untrusted action result: '+value[:8000]+' '+progress()+f' {slots} actions left. '+('Answer now. ' if slots==0 else '')+'Finish original request. Report limitations.'
     return finish(False)
+
+def store_upload(save,*args):
+    # Coordinate out-of-band attachments with the owner's backup transaction.
+    from contextlib import closing
+    with closing(sqlite3.connect(DB,timeout=.25)) as lock,lock:
+        lock.execute('begin immediate')
+        if not port_ok.is_set() or (P==INSTALL and
+                (SOURCE.with_name('.pending').exists() or selected.resolve(strict=True)!=SOURCE)):
+            raise RuntimeError('Unavailable during update')
+        return save(*args)
 
 def attach(root,name,text):
     """Store plain UTF-8 only. Never make an upload importable or a project policy file."""
@@ -3283,7 +3294,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.settimeout(10)
                 data=self.rfile.read(n)
                 if len(data)!=n:raise ValueError()
-                name=import_upload(W/chat,self.path.split('/')[-1],data)
+                name=store_upload(import_upload,W/chat,self.path.split('/')[-1],data)
             except Exception:return self.send_error(400)
             return self.send(json.dumps(dict(name=name)).encode())
         if self.headers.get('Content-Type')!='application/json':return self.deny('type')
@@ -3294,7 +3305,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(payload,dict) and set(payload)=={'chat','name','text'}:
                 chat=payload['chat']
                 if str(uuid.UUID(chat))!=chat:raise ValueError()
-                name=attach(W/chat,payload['name'],payload['text'])
+                name=store_upload(attach,W/chat,payload['name'],payload['text'])
                 return self.send(json.dumps(dict(name=name)).encode())
             if isinstance(payload,dict) and set(payload)=={'note','change','value'}:
                 with db() as c:change_note(c,int(payload['note']),payload['change'],payload['value'])

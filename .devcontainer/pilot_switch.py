@@ -1,4 +1,5 @@
 """Owner-only CLI, invoked over an authenticated session. Never imported by chat."""
+import contextlib, math, shutil
 import hashlib, http.client, json, os, re, signal, sqlite3, subprocess, sys, tempfile, time, uuid
 from contextlib import closing
 from pathlib import Path
@@ -38,9 +39,138 @@ def stage(home,ref,data,pin):
     return dst/'pilot_chat.py'
 
 def idle(c):
-    require(not c.execute("select 1 from jobs where state in ('queued','running') limit 1").fetchone(),'active queue')
+    require(not c.execute("select 1 from jobs where state is null or state not in ('done','paused','partial') limit 1").fetchone(),'active queue')
 
-def swap(home,old,new,stop):
+def file_inventory(root,copy_to=None,*,sizes=False):
+    """Enumerate only regular chat files under exact UUID directories, without following links."""
+    import stat
+    flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY
+    result={}
+    if copy_to is not None:copy_to.mkdir(mode=0o700)
+    if not root.exists() and not root.is_symlink():return result
+    require(root.is_dir() and not root.is_symlink(),'invalid workspace')
+    with contextlib.ExitStack() as outer:
+        base=os.open(root,flags)
+        outer.callback(os.close,base)
+        for chat in sorted(os.listdir(base)):
+            require(re.fullmatch('[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',chat)
+                    and stat.S_ISDIR(os.stat(chat,dir_fd=base,follow_symlinks=False).st_mode),'unexpected chat directory')
+            folder=os.open(chat,flags,dir_fd=base)
+            try:
+                if copy_to is not None:(copy_to/chat).mkdir(mode=0o700)
+                for name in sorted(os.listdir(folder)):
+                    require(re.fullmatch(r'[\w-][\w.-]{0,108}',name),'unexpected workspace entry')
+                    info=os.stat(name,dir_fd=folder,follow_symlinks=False)
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and
+                            info.st_uid==os.getuid() and info.st_size<=16000000,'unsafe file')
+                    key=chat+'/'+name
+                    if sizes:
+                        result[key]=info.st_size
+                        continue
+                    with os.fdopen(os.open(name,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=folder),'rb') as source:
+                        before=os.fstat(source.fileno())
+                        require(os.path.samestat(info,before) and before.st_nlink==1,'file replaced')
+                        data=source.read(16000001)
+                        after=os.fstat(source.fileno())
+                    require(len(data)==before.st_size==info.st_size and before.st_ctime_ns==after.st_ctime_ns,'file changed')
+                    result[key]=hashlib.sha256(data).hexdigest()
+                    if copy_to is not None:
+                        target=copy_to/chat/name
+                        with target.open('xb') as f:
+                            os.fchmod(f.fileno(),0o600)
+                            f.write(data)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.utime(target,ns=(info.st_atime_ns,info.st_mtime_ns))
+                if copy_to is not None:sync_folder(copy_to/chat)
+            finally:os.close(folder)
+    if copy_to is not None:sync_folder(copy_to)
+    return result
+
+def sync_folder(folder):
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def check_receipts(c,inventory):
+    if not c.execute("select 1 from sqlite_master where type='table' and name='pilot_outputs'").fetchone():return
+    for chat,name,expected in c.execute('select j.chat,o.name,o.digest from pilot_outputs o left join jobs j on j.id=o.origin'):
+        require(chat and inventory.get(chat+'/'+name)==expected and expected,'output missing or changed')
+
+def pair_digest(snapshot,inventory):
+    h=hashlib.sha256()
+    with snapshot.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+    h.update(json.dumps(inventory,sort_keys=True,separators=(',',':')).encode())
+    return h.hexdigest()
+
+def copy_db(source,target,*,frozen=False):
+    with target.open('xb') as f:os.fchmod(f.fileno(),0o600)
+    # A live source must include committed WAL pages. A sealed snapshot is
+    # self-contained, so an unrelated sidecar cannot supply extra pages.
+    uri=source.as_uri()+'?mode=ro'+('&immutable=1' if frozen else '')
+    with closing(sqlite3.connect(uri,uri=True)) as src,closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+        require(dst.execute('pragma integrity_check').fetchall()==[('ok',)],'backup check')
+
+def restore_snapshot(snapshot,dest):
+    """Restore to a new private data directory. Never overwrite an existing profile."""
+    folder=snapshot.with_suffix('.files')
+    seal=snapshot.with_suffix('.sha256')
+    require(not dest.exists() and not dest.is_symlink(),'restore destination occupied')
+    require(folder.is_dir() and not folder.is_symlink() and all(p.is_file() and not p.is_symlink()
+            for p in (snapshot,seal)) and seal.stat().st_size==64,'incomplete snapshot')
+    expected=seal.read_text()
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        restored=Path(tmp)/'recovered'
+        restored.mkdir(mode=0o700)
+        inventory=file_inventory(folder,restored/'pilot-work')
+        require(pair_digest(snapshot,inventory)==expected,'snapshot mismatch')
+        output=restored/'pilot-chat.sqlite'
+        copy_db(snapshot,output,frozen=True)
+        with closing(sqlite3.connect(output.as_uri()+'?mode=ro',uri=True)) as db:
+            idle(db)
+            check_receipts(db,inventory)
+        require(file_inventory(restored/'pilot-work')==inventory,'restored file mismatch')
+        sync_folder(restored)
+        # Reserve the name exclusively, including against another simultaneous restore.
+        dest.mkdir(mode=0o700)
+        try:restored.replace(dest)
+        except BaseException:
+            dest.rmdir()
+            raise
+        sync_folder(dest.parent)
+
+def snapshot_data(home,c,target,allowance):
+    work=home/'pilot-work'
+    sizes=file_inventory(work,sizes=True)
+    db_size=c.execute('pragma page_size').fetchone()[0]*c.execute('pragma page_count').fetchone()[0]
+    # Include rehearsal, potential rollback, filesystem metadata and headroom.
+    reserve=4*(db_size+sum(sizes.values())+len(sizes)*8192)+32*1024*1024
+    require(shutil.disk_usage(home).free>reserve,'insufficient local backup space')
+    if allowance is not None:
+        report=allowance()
+        balance=report.get('gb_month') if isinstance(report,dict) else None
+        require(type(balance) in (float,int) and math.isfinite(balance) and balance*1e9>reserve,'storage reserve unknown or insufficient')
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        snap=Path(tmp)/target.name
+        copy_db(home/'pilot-chat.sqlite',snap)
+        inventory=file_inventory(work,snap.with_suffix('.files'))
+        require(sizes==file_inventory(snap.with_suffix('.files'),sizes=True),'file inventory changed')
+        check_receipts(c,inventory)
+        with snap.with_suffix('.sha256').open('x') as f:
+            os.fchmod(f.fileno(),0o600)
+            f.write(pair_digest(snap,inventory))
+            f.flush()
+            os.fsync(f.fileno())
+        restore_snapshot(snap,Path(tmp)/'trial')
+        require(file_inventory(work)==inventory,'workspace changed during backup')
+        for ext in ('.files','.sha256','.sqlite'):
+            snap.with_suffix(ext).rename(target.with_suffix(ext))
+        sync_folder(target.parent)
+    return inventory
+
+def swap(home,old,new,stop,*,allowance=None):
     """Caller must hold deployment lock. Back up with a distinct read handle."""
     link=home/'current-chat.py'
     path=home/'pilot-chat.sqlite'
@@ -48,7 +178,7 @@ def swap(home,old,new,stop):
     require(path.is_file() and not path.is_symlink(),'database')
     backups=home/'backups'
     backups.mkdir(mode=0o700,exist_ok=True)
-    require(not backups.is_symlink(),'backup directory')
+    require(not backups.is_symlink() and backups.stat().st_uid==os.getuid() and not backups.stat().st_mode&0o077,'backup directory')
     prefix='pre-'+new.parent.name+'-'+uuid.uuid4().hex
     target=backups/(prefix+'.sqlite')
     restore=home/(prefix+'.py')
@@ -56,13 +186,16 @@ def swap(home,old,new,stop):
     with closing(sqlite3.connect(path,timeout=4)) as lock:
         lock.execute('begin immediate')
         idle(lock)
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as src,closing(sqlite3.connect(target)) as dst:
-            src.backup(dst)
-            require(dst.execute('pragma integrity_check').fetchall()==[('ok',)],'backup check')
+        inventory=snapshot_data(home,lock,target,allowance)
         restore.symlink_to(old)
         tmp.symlink_to(new)
         try:
             require(link.resolve()==old,'changed selection')
+            if allowance is not None:
+                private()
+                require(ready(old) and quota.permitted(),'eligibility expired during backup')
+                require(file_inventory(home/'pilot-work')==inventory,'workspace changed before stop')
+                require(quota.permitted(),'metering expired')
             stop()
             os.replace(tmp,link)
         finally:
@@ -70,10 +203,14 @@ def swap(home,old,new,stop):
     return target
 
 def preserved(home,snapshot):
+    files=file_inventory(snapshot.with_suffix('.files'))
+    require(pair_digest(snapshot,files)==snapshot.with_suffix('.sha256').read_text(),'snapshot mismatch')
+    current=file_inventory(home/'pilot-work')
+    require(current==files,'changed files')
     with closing(sqlite3.connect((home/'pilot-chat.sqlite').as_uri()+'?mode=ro',uri=True)) as c:
-        c.execute('attach database ? as prior',(snapshot.as_uri()+'?mode=ro',))
+        c.execute('attach database ? as prior',(snapshot.as_uri()+'?mode=ro&immutable=1',))
         require(c.execute('pragma main.quick_check').fetchall()==[('ok',)],'db check')
-        for table in ('jobs','notes','pilot_resume','pilot_outputs','pilot_learning'):
+        for table in ('jobs','notes','pilot_requests','pilot_resume','pilot_outputs','pilot_learning'):
             if c.execute("select 1 from prior.sqlite_master where type='table' and name=?",(table,)).fetchone():
                 require(not c.execute(f'select * from prior.{table} except select * from main.{table} limit 1').fetchone(),'changed history')
 
@@ -91,7 +228,7 @@ def private():
     require(os.environ.get('CODESPACE_NAME')==quota.SPACE,'wrong machine')
     raw=subprocess.check_output(['gh','codespace','ports','-c',quota.SPACE,'--json','sourcePort,visibility'],
         stderr=subprocess.DEVNULL,timeout=14,env={k:os.environ[k] for k in ('HOME','PATH','GH_TOKEN','GITHUB_TOKEN') if k in os.environ})
-    require([r['visibility'] for r in json.loads(raw) if r['sourcePort']==8765]==['private'],'port visibility')
+    require(quota.private_port(raw),'port visibility')
 
 def processes(home):
     """Match the exact lock holder, script digest, child and loopback listener."""
@@ -199,13 +336,14 @@ def activate(home,ref,packet):
         stop_verified(home,identity)
     try:
         new.with_name('.pending').touch()
-        backup=swap(home,old,new,stop)
+        backup=swap(home,old,new,stop,allowance=lambda:quota.status().get('github'))
         active=start(home,identity[2],new)
         preserved(home,backup)
         private()
         print('CANDIDATE '+digest(new),flush=True)
         import select
         require(select.select([sys.stdin],[],[],75)[0] and sys.stdin.readline().strip()=='entry '+ref,'external entry')
+        private()
         require(ready(new) and processes(home)==active,'postcheck')
         require(quota.permitted(),'quota expired')
         new.with_name('.pending').unlink()

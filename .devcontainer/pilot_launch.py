@@ -92,11 +92,7 @@ def refresh(budget,go,usage):
 
 def wait_private():
     for seconds in (1,2,3,4,6,8,10,12):
-        rows=json.loads(cli('codespace','ports','-c',q.SPACE,'--json','sourcePort,visibility'))
-        hits=[r['visibility'] for r in rows if r['sourcePort']==8765]
-        if hits:
-            require(hits==['private'],'Port is not private')
-            return
+        if q.private_port(cli('codespace','ports','-c',q.SPACE,'--json','sourcePort,visibility')):return
         time.sleep(seconds)
     raise RuntimeError('Forwarding not ready')
 

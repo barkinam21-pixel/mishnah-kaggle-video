@@ -35,6 +35,21 @@ def strict_json(raw):
         raise ValueError('non-finite JSON constant')
     return json.loads(raw,object_pairs_hook=unique,parse_constant=invalid_constant)
 
+def private_port(raw):
+    """Return False only for a well-formed list that has not registered 8765 yet."""
+    rows=strict_json(raw)
+    if not isinstance(rows,list):raise ValueError('port list')
+    seen=set()
+    for row in rows:
+        if not isinstance(row,dict):raise ValueError('port row')
+        port=row.get('sourcePort')
+        if (type(port)!=int or not 1<=port<=65535 or port in seen
+                or row.get('visibility') not in ('private','org','public')):
+            raise ValueError('ambiguous port evidence')
+        if port==8765 and row['visibility']!='private':raise ValueError('port visibility')
+        seen.add(port)
+    return 8765 in seen
+
 def get_go(path='/inference/go/v1/usage'):
     key=os.environ['OPENCODE_GO_API_KEY']
     if not key or not key.isascii() or any(c.isspace() for c in key):raise ValueError()
