@@ -2414,8 +2414,33 @@ async function displayFiles(){
    finally{picker.value='';upload.disabled=false}
  }
  try{
-  let data=await (await fetch('/artifacts/'+id)).json()
-  if(id!==chat||mode!=='קבצים'||!dialog.open)return
+  let listing=await timedFetch('/artifacts/'+id,{cache:'no-store'})
+  if(!listing.ok)throw Error()
+  let data=await listing.json()
+  const ticket=listing.headers.get('X-Pilot-Bundle'),count=Number(listing.headers.get('X-Pilot-Count'))
+  if(id!==chat||mode!=='קבצים'||!dialog.open||!note.isConnected)return
+  if(ticket&&count>=2){
+   const all=button('הורדת '+count+' תוצרים בקובץ ZIP',async()=>{
+     if(id!==chat||!csrf||!all.isConnected)return
+     all.disabled=true
+     notice.textContent='מכין את הקבצים להורדה…'
+     try{
+       const res=await timedFetch('/bundle/'+id,{cache:'no-store',headers:{'X-Pilot-CSRF':csrf,'X-Pilot-Bundle':ticket}},30000)
+       if(res.status===409){notice.textContent='הרשימה השתנתה. יש לפתוח שוב את הקבצים.';return}
+       if(!res.ok||!res.headers.get('Content-Type')?.startsWith('application/zip'))throw Error()
+       const blob=await res.blob()
+       if(!blob.size||id!==chat||!dialog.open||!all.isConnected)return
+       const url=URL.createObjectURL(blob),a=node('a','')
+       a.download='Hermes-files.zip';a.href=url;a.click()
+       setTimeout(()=>URL.revokeObjectURL(url),30000)
+       notice.textContent='הקובץ הועבר לדפדפן להורדה.'
+     }catch{notice.textContent='ההורדה לא אושרה. אפשר להוריד כל קובץ בנפרד.'}
+     finally{all.disabled=false}
+   })
+   const notice=node('small','תוצרי השיחה בלבד. הקבצים והתמונות שצירפת אינם נכללים.')
+   notice.setAttribute('role','status')
+   panel.append(all,notice)
+  }
   if(!data.length)panel.append(node('p','אין עדיין קבצים בשיחה זו'))
   for(let [name,size] of data){
    let link=node('a','↓ '+name+' · '+readableSize(size));link.download=name
@@ -3064,6 +3089,47 @@ PAGE=HTML.encode()
 PAGE_GZ=gzip.compress(PAGE,compresslevel=5)
 feed=JobFeed()
 csrf=secrets.token_urlsafe(32)
+# One download for the visible output set. No archive or URL is persisted.
+bundle_slot=threading.BoundedSemaphore(1)
+
+def bundle_info(chat,info):
+    import stat
+    names=set()
+    entries=[]
+    for name,meta in sorted(info):
+        if re.match(r'^(?:[a-f0-9]{8}-)?(?:input|photo)-',name,re.I):continue
+        key=unicodedata.normalize('NFKC',name).casefold()
+        if (key in names or not re.fullmatch(r'[\w-][\w.-]{0,108}',key) or key.endswith('.')
+                or re.fullmatch(r'con|prn|aux|nul|com[0-9]|lpt[0-9]',key.split('.')[0])
+                or not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1
+                or not 0<meta.st_size<=16_000_000):return None
+        names.add(key)
+        entries.append((name,meta.st_size,meta.st_dev,meta.st_ino,meta.st_ctime_ns))
+    if not 2<=len(entries)<=100 or sum(v[1] for v in entries)>32_000_000:return None
+    return hashlib.sha256(json.dumps([chat,entries]).encode()).hexdigest(),entries
+
+def bundle_bytes(root,key):
+    flags=os.O_RDONLY|os.O_NOFOLLOW
+    fd=os.open(root,flags|os.O_DIRECTORY)
+    try:
+        def current():
+            return bundle_info(root.name,[(n,os.stat(n,dir_fd=fd,follow_symlinks=False)) for n in files(root)])
+        info=current()
+        if not info or info[0]!=key:raise ValueError()
+        data=io.BytesIO()
+        with zipfile.ZipFile(data,'w',compression=zipfile.ZIP_STORED) as archive:
+            for entry in info[1]:
+                name,size,*_=entry
+                with os.fdopen(os.open(name,flags|os.O_NONBLOCK,dir_fd=fd),'rb') as handle:
+                    meta=os.fstat(handle.fileno())
+                    if entry!=(name,meta.st_size,meta.st_dev,meta.st_ino,meta.st_ctime_ns):raise ValueError()
+                    content=handle.read(size+1)
+                    if len(content)!=size:raise ValueError()
+                    archive.writestr(name,content)
+        if current()!=info:raise ValueError()
+        return data.getvalue()
+    finally:os.close(fd)
+
 def preview_mime(extension,data):
     if extension=='.png' and data.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png'
     if extension=='.gif' and data[:6] in (b'GIF89a',b'GIF87a'):return 'image/gif'
@@ -3100,9 +3166,15 @@ class Handler(BaseHTTPRequestHandler):
     def valid_csrf(self):
         values=self.headers.get_all('X-Pilot-CSRF',[])
         return len(values)==1 and values[0].isascii() and secrets.compare_digest(values[0],csrf)
-    def send(self,data,mime='application/json',etag=None,zipped=False,ids=None):
+    def send(self,data,mime='application/json',etag=None,zipped=False,ids=None,bundle=None):
         if self.blocked():return
         self.send_response(304 if data is None else 200)
+        if bundle:
+            self.send_header('X-Pilot-Bundle',bundle[0])
+            self.send_header('X-Pilot-Count',str(len(bundle[1])))
+        if mime=='application/zip':
+            self.send_header('Content-Disposition','attachment; filename="Hermes-files.zip"')
+            self.send_header('Content-Security-Policy',"default-src 'none'; sandbox")
         if ids:
             self.send_header('X-Pilot-Ids',ids)
             with db() as c:
@@ -3243,6 +3315,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(notes,ensure_ascii=False).encode())
         if self.path=='/ready':return self.send(b'true')
         if self.path=='/sw.js':return self.send(WORKER.encode(),'application/javascript')
+        if self.path.startswith('/bundle/'):
+            if self.headers.get_all('Sec-Fetch-Site',[])!=['same-origin'] or not self.same_origin():return self.deny('site')
+            if not self.valid_csrf():return self.deny('csrf')
+            name=self.path[len('/bundle/'):]
+            try:
+                if str(uuid.UUID(name))!=name:raise ValueError()
+                key,=self.headers.get_all('X-Pilot-Bundle',[])
+                if not re.fullmatch('[a-f0-9]{64}',key):raise ValueError()
+            except ValueError:return self.send_error(400)
+            if not bundle_slot.acquire(blocking=False):return self.send_error(503)
+            try:
+                try:payload=bundle_bytes(W/name,key)
+                except (ValueError,OSError):return self.send_error(409)
+                return self.send(payload,'application/zip')
+            finally:bundle_slot.release()
         if self.path.startswith('/artifacts/'):
             name=self.path.split('/')[-1]
             try:
@@ -3252,7 +3339,7 @@ class Handler(BaseHTTPRequestHandler):
             if root.is_symlink():return self.deny('path')
             info=[(n,(root/n).stat()) for n in files(root)]
             info.sort(key=lambda item:item[1].st_mtime_ns,reverse=True)
-            return self.send(json.dumps([(n,stat.st_size) for n,stat in info]).encode())
+            return self.send(json.dumps([(n,stat.st_size) for n,stat in info]).encode(),bundle=bundle_info(name,info))
         if self.path.startswith(('/files/','/preview/')):
             from urllib.parse import unquote
             parts=unquote(self.path).split('/')

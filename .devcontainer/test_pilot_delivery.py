@@ -32,4 +32,69 @@ class Delivery(unittest.TestCase):
         self.assertIn('tips.pptx',result[1])
     def test_wrong_format(self):
         self.assertEqual(self.run_fake(['{"action":"write","name":"tips.pptx","text":"fake"}']*2)[0],'paused')
+
+
+
+class FileBundle(unittest.TestCase):
+    def test_owner_download(self):
+        import io,uuid,zipfile,threading,http.client,json
+        from unittest.mock import patch
+        import pilot_chat as app
+        from contextlib import closing,ExitStack
+        with ExitStack() as stack:
+            folder=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(patch.object(app,'W',folder))
+            stack.enter_context(patch.object(app,'port_ok',threading.Event()))
+            stack.enter_context(patch.object(app,'host','localhost',create=True))
+            app.port_ok.set()
+            chat=str(uuid.uuid4())
+            root=folder/chat
+            root.mkdir()
+            expected={'summary.txt':b'safe','עבודה.csv':b'3,4'}
+            for n,data in {**expected,'photo-abc.png':b'personal','input-notes.txt':b'private',
+                           'abcd1234-input-test.js.txt':b'private','.pending':b'private'}.items():
+                (root/n).write_bytes(data)
+            other=folder/str(uuid.uuid4())
+            other.mkdir()
+            (other/'other.txt').write_text('separate')
+            server=stack.enter_context(app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler))
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            stack.callback(server.shutdown)
+            def get(path,**extra):
+                with closing(http.client.HTTPConnection(*server.server_address,timeout=4)) as c:
+                    headers={'Host':'localhost','Sec-Fetch-Site':'same-origin','X-Pilot-CSRF':app.csrf}
+                    headers.update(extra)
+                    c.request('GET',path,headers=headers)
+                    r=c.getresponse()
+                    return r.status,r.headers,r.read()
+            status,h,body=get('/artifacts/'+chat)
+            self.assertEqual(status,200)
+            self.assertEqual(h.get('X-Pilot-Count'),'2')
+            key=h['X-Pilot-Bundle']
+            path='/bundle/'+chat
+            def download(**kw):
+                return get(path,**{'X-Pilot-Bundle':key,**kw})
+            for k,v in [('X-Pilot-CSRF','expired'),('Sec-Fetch-Site','none'),('Sec-Fetch-Site','cross-site'),('Origin','https://invalid.example')]:
+                self.assertEqual(download(**{k:v})[0],403)
+            self.assertNotEqual(get(path)[0],200)
+            status,h,body=download()
+            self.assertEqual(status,200)
+            self.assertEqual(h.get_content_type(),'application/zip')
+            self.assertEqual(h['Cache-Control'],'no-store')
+            self.assertIn('attachment',h['Content-Disposition'])
+            with zipfile.ZipFile(io.BytesIO(body)) as z:
+                self.assertEqual({n:z.read(n) for n in z.namelist()},expected)
+            (root/'later.txt').write_text('new')
+            self.assertEqual(download()[0],409)
+            (root/'later.txt').unlink()
+            for bad in ['CON.txt','SUMMARY.TXT','foo.']:
+                (root/bad).write_text('file')
+                self.assertIsNone(get('/artifacts/'+chat)[1].get('X-Pilot-Bundle'))
+                (root/bad).unlink()
+            (root/'out.txt').hardlink_to(other/'other.txt')
+            self.assertIsNone(get('/artifacts/'+chat)[1].get('X-Pilot-Bundle'))
+            (root/'out.txt').unlink()
+            with (root/'big.dat').open('wb') as f:f.truncate(16_000_001)
+            self.assertIsNone(get('/artifacts/'+chat)[1].get('X-Pilot-Bundle'))
+
 if __name__=='__main__':unittest.main()
