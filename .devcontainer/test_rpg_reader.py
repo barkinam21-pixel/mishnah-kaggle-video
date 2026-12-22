@@ -119,6 +119,49 @@ class Reader(unittest.TestCase):
             finally:browser.close()
 
 
+    def test_automatic_entry(self):
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
+            root=Path(tmp)
+            src=root/'reader.html'
+            src.write_text(g.RPG_READER,encoding='utf-8')
+            browser=launch(pw)
+            try:
+                page=browser.new_page()
+                page.set_default_timeout(4000)
+                page.goto(self.address(src))
+                data=sample('MV')
+                intro=event('פתיחה',[({},[cmd(135,[1]),cmd(221),cmd(201,[0,2,3,4,0,0])])])
+                intro['pages'][0]['trigger']=3
+                intro['id']=3
+                data['Map001.json']['events'].append(intro)
+                for plugin in (False,True):
+                    if plugin:
+                        page.locator('#reset').click()
+                        intro['pages'][0]['list'][:0]=[cmd(357,['PLUGIN','command','label',{}]),cmd(117,[1])]
+                        data['CommonEvents.json'][1]['list']=[cmd(126,[1,0,0,1])]*100+[cmd(0)]
+                    write_data(root/'data',data)
+                    page.locator('#folder').set_input_files(str(root/'data'))
+                    page.locator('#workspace').wait_for()
+                    def ask(q):
+                        page.locator('#query').fill(q)
+                        page.locator('#query').press('Enter')
+                        return page.locator('#heading').inner_text()+' '+page.locator('#answer').inner_text()
+                    route=ask('Map002')
+                    self.assertIn('פתיחה',route)
+                    self.assertIn('אוטומטי',route)
+                    if plugin:
+                        self.assertIn('לא הוכרע',route)
+                        self.assertIn('תוסף',route)
+                    else:
+                        self.assertIn('מסלול מוצע',route)
+                        self.assertNotIn('שומר',route)
+                    self.assertIn('לא הוכרע',ask('Map003'))
+                    flow=ask('עלילה')
+                    if plugin:self.assertIn('פקודה 5 · מעבר',flow)
+                    for text in ('Map001','Map002','פתיחה','אוטומטי','סדר'):self.assertIn(text,flow)
+            finally:browser.close()
+
     def test_ambiguity_and_blockers(self):
         from playwright.sync_api import sync_playwright
         with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:

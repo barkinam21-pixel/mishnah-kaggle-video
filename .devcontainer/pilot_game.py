@@ -157,7 +157,7 @@ button,select,summary{cursor:pointer}button{font-weight:650}button:hover{border-
 .primary{background:var(--green);color:var(--button);border-color:transparent}
 :focus-visible{outline:3px solid var(--accent);outline-offset:4px}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0 12px}
-#status{min-height:1.6em}#status.error{color:var(--accent)}
+#status{min-height:1.6em}#status:empty{display:none}#status.error{color:var(--accent)}
 #scene{width:min(100%,360px);margin:15px auto 0;display:block}
 #summary{color:var(--green);font-weight:650}
 #workspace{margin-top:12px}#question{display:flex;gap:9px;margin-top:18px}input[type=search]{flex:1;min-width:0;background:var(--bg)}
@@ -248,7 +248,7 @@ function pageNeeds(c){
  if(c.selfSwitchValid)needs.push('מתג מקומי '+clean(c.selfSwitchCh))
  return needs
 }
-function sourceLabel(m,e,p){return 'מפה '+code(m)+' · '+(clean(e.name)||'אירוע')+' #'+e.id+' · עמוד '+(p+1)+' · \u2066('+e.x+', '+e.y+')\u2069'}
+function sourceLabel(m,e,p){return 'מפה '+code(m)+' · '+(clean(e.name)||'אירוע')+' #'+e.id+' · עמוד '+(p+1)+' · \u2066('+e.x+',\u00a0'+e.y+')\u2069'}
 function indexGame(data){
  const maps=new Map(),sys=data.system||{},info=data.mapinfos||[]
  const common=data.commonevents||[],items=data.items||[]
@@ -362,7 +362,7 @@ function mutate(row,s,m,e,notes){
    notes.push('מעבר אל '+mapName(target))
  }else stop()
 }
-const presentation=new Set([0,101,401,105,405,108,408,230,241,242,245,246,249,250,251])
+const presentation=new Set([0,135,137,221,222,223,224,225,231,232,233,234,235,101,401,105,405,108,408,230,241,242,245,246,249,250,251])
 function execute(m,e,p,initial,stats){
  const copies=[{map:m,flags:new Map(initial.flags),notes:[],stack:[{list:p.list,pc:0,end:p.list.length}]}]
  const outcomes=[]
@@ -436,6 +436,75 @@ function execute(m,e,p,initial,stats){
  return outcomes
 }
 function stateKey(s){return s.map+'|'+JSON.stringify([...s.flags].sort(([a],[b])=>a<b?-1:a>b?1:0))}
+// A blocking autorun must finish before player-initiated pages can run.
+// A concurrent or cyclic game is not resolved by inventing a user action.
+function enabledPages(m,state,stats){
+ const manual=[],auto=[]
+ for(const e of game.maps.get(m).events){
+   stats.tick()
+   let pi=e.pages.length-1
+   try{while(pi>=0&&!active(e.pages[pi].conditions,state,m,e))pi--}
+   catch{stats.skipped++;if(e.pages.some(p=>p.trigger===3))return [];continue}
+   if(pi<0)continue
+   const page=e.pages[pi]
+   if(page.trigger===3)auto.push({e,pi,page})
+   else if([0,1,2].includes(page.trigger))manual.push({e,pi,page})
+   else stats.skipped++
+ }
+ if(auto.length>1){
+   stats.issues.add('קיימים כמה אירועים אוטומטיים פעילים במפה '+code(m)+'. סדר ההפעלה לא הוכרע.')
+   stats.skipped++
+   return []
+ }
+ return auto.length?auto:manual
+}
+// A script index is useful even when a plugin makes state simulation unsound.
+function flow(){
+ const m=game.maps.get(+$('start').value)
+ if(!m)return result('חסרה נקודת התחלה',['בחרו מפה בתכנון המסלול.'])
+ const lines=['סדר הפקודות בקבצים בלבד. תנאים, הסתעפויות ותוספים עשויים לשנות מה מתרחש במשחק.']
+ let left=10000,taken=0,cut=false
+ const calls=new Set()
+ function trace(list,depth){
+   for(let i=0;i<list.length;i++){
+     if(--left<0||taken>=70){cut=true;return}
+     const r=list[i],a=r.parameters[0],b=r.parameters[1]
+     if(![102,111,117,125,126,201,301,355,356,357,402,403,411].includes(r.code))continue
+     let msg=description(r)
+     if(r.code===201&&a===0&&valid(b))msg+=' · '+code(b)
+     if(r.code===402)msg='בבחירה · '+clean(b)
+     if(r.code===403)msg='בביטול'
+     if(r.code===411)msg='אחרת'
+     if(r.code===125)msg='שינוי בכסף'
+     if(r.code===117&&valid(a))msg+=' · #'+a
+     lines.push('  '.repeat(Math.min(5,depth+r.indent))+'פקודה '+(i+1)+' · '+msg)
+     taken++
+     if(r.code===117&&valid(a)&&game.common[a])calls.add(a)
+   }
+ }
+ for(const e of m.events){
+   for(let i=0;i<e.pages.length;i++){
+     if(cut||taken>=70){cut=true;break}
+     const page=e.pages[i]
+     if(page.trigger!==3)continue
+     const tests=pageNeeds(page.conditions)
+     lines.push(sourceLabel(m.id,e,i)+' · אוטומטי'+(tests.length?' · דרוש '+tests.join(' + '):''))
+     taken++
+     trace(page.list,0)
+   }
+   if(cut)break
+ }
+ if(!taken)lines.push('אין אירועי פתיחה אוטומטיים במפה הזאת. אפשר לעיין בכל האירועים דרך תכנון המסלול.')
+ // Show called-event detail only after the direct opening transitions.
+ for(const n of calls){
+   if(cut||taken>=70){cut=true;break}
+   lines.push('אירוע משותף · '+label(game.common,n)+' #'+n)
+   taken++
+   trace(game.common[n].list,1)
+ }
+ if(cut)lines.push('הוצג חלק מהפקודות בלבד.')
+ result('אירועי עלילה · '+m.name,lines)
+}
 function follow(mode){
  if(!guide)return result('אין מסלול פעיל',['בקשו רמז עם שם היעד או בחרו מסלול חדש.'])
  const {goal,steps,full,warning}=guide
@@ -462,21 +531,14 @@ function solve(kind,target,hint=false){
   for(let idx=0;idx<queue.length&&!found;idx++){
    const state=queue[idx],m=state.map
    if(state.path.length>=32){cut=true;continue}
-   for(const e of game.maps.get(m).events){
-    stats.tick()
-    let pi=e.pages.length-1
-    try{while(pi>=0&&!active(e.pages[pi].conditions,state,m,e))pi--}
-    catch{stats.skipped++;continue}
-    if(pi<0)continue
-    const page=e.pages[pi]
-    if(![0,1,2].includes(page.trigger)){stats.skipped++;continue}
+   for(const {e,pi,page} of enabledPages(m,state,stats)){
     for(const out of execute(m,e,page,state,stats)){
       const key=stateKey(out)
       if(seen.has(key))continue
       if(seen.size>=2500)throw stats
       seen.add(key)
       const needs=pageNeeds(page.conditions)
-      const step=sourceLabel(m,e,pi)+(needs.length?'\n   תנאי עמוד · '+needs.join(' + '):'')+
+      const step=sourceLabel(m,e,pi)+(page.trigger===3?' · אוטומטי':'')+(needs.length?'\n   תנאי עמוד · '+needs.join(' + '):'')+
           (out.notes.length?'\n   '+out.notes.join(' ← '):'')
       const next={map:out.map,flags:out.flags,path:state.path.concat(step)}
       if(won(next)){found=next;break}
@@ -506,12 +568,15 @@ function solve(kind,target,hint=false){
        if(r===link||tests.length>5)break
        if(r.code===111)tests.push(description(r))
      }
+     if(p.trigger===3)tests.unshift('אירוע אוטומטי')
+     if(p.list.some(r=>[355,356,357].includes(r.code)))tests.push('סקריפט או תוסף בעמוד')
      leads.push(sourceLabel(m.id,e,i)+(tests.length?' · בדיקות בעמוד · '+tests.join(' / '):''))
    })
+   if(game.automatic)lines.push('אפשר לכתוב ״עלילה״ כדי לבדוק מה קורה באירועי פתיחה.')
    if(leads.length)lines.push('מקומות לבדיקה בקבצים, גם אם אינם נגישים כרגע',...leads)
    lines.push(...[...stats.issues].slice(0,5))
  }
- const warning=stats.skipped||game.automatic?'הניתוח חלקי. יש מסלולים, אירועים אוטומטיים או פקודות שאינם מדומים.':''
+ const warning=stats.skipped||game.automatic?'הניתוח חלקי. תזמון, אירועים מקבילים ופקודות לא נתמכות עשויים להשפיע על המסלול.':''
  if(warning)lines.push(warning)
  if(cut)lines.push('החיפוש הגיע למגבלת המורכבות. אפשר לבחור מפת התחלה קרובה יותר.')
  lines.push('נבדקו '+seen.size+' מצבים לפי נתוני משחק חדש.')
@@ -558,6 +623,7 @@ function ask(raw){
  if(/^(מה הצעד הבא|מה עכשיו|ומה עכשיו|עוד רמז|רמז הבא|הבא|next|next hint|continue)$/.test(q))return follow('next')
  if(/^(למה|מדוע|פרטים|תסביר|why|explain)$/.test(q))return follow('why')
  if(/^(מסלול מלא|כל המסלול|full route|show route)$/.test(q))return follow('full')
+ if(/^(עלילה|סדר אירועים|פתיחה|story|intro|flow)$/.test(q))return flow()
  if(/^(חפש|חיפוש|find|search) /.test(q))return search(q.replace(/^\S+ /,''))
  if(/^(מפות|maps|רשימת מפות)$/.test(q))return result('המפות במשחק',[...game.maps.values()].slice(0,200).map(m=>code(m.id)+' · '+m.name+' · '+m.events.length+' אירועים'))
  const hint=/(^| )(רמז|hint|בלי ספוילרים)( |$)/.test(q)
@@ -608,7 +674,7 @@ function openGame(data){
  const tips=['אפשר לשאול איך מגיעים ל'+next.name+', לכתוב ״מפות״ או לחפש משפט מתוך המשחק.']
  const example=game.items.find(x=>x&&clean(x.name))
  if(example)tips.push('למשל, איפה משיגים את '+clean(example.name)+'?')
- if(game.automatic)tips.push('זוהו אירועים אוטומטיים. המסלולים הם הצעות חלקיות.')
+ if(game.automatic)tips.push('כתבו ״עלילה״ כדי לראות את סדר הפקודות באירועים אוטומטיים במפת ההתחלה.')
  tips.push('לבקשת צעד ראשון בלבד, כתבו ״רמז״ ואת שם היעד.')
  result('מה אפשר לבדוק?',tips)
  if(pending){$('query').value=pending;pending='';$('ask').click();return true}
