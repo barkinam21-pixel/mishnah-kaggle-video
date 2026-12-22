@@ -1917,7 +1917,7 @@ def work(i):
         c.execute('update pilot_latency set total_ms=cast((?-started)*1000 as integer) where job=?',(time.monotonic(),i))
         c.execute('delete from pilot_streams where job=?',(i,))
 HTML=r"""<!doctype html><html dir=rtl lang=he><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><title>Hermes · מרחב אישי</title>
-<link rel=manifest href=/manifest.webmanifest><meta name=theme-color content="#102123">
+<link rel=icon type="image/png" sizes=192x192 href="/icon192.png"><link rel=manifest href=/manifest.webmanifest><meta name=theme-color content="#102123">
 <style>
 :root{color-scheme:dark;--canvas:#0b1018;--panel:#111923;--tile:#172230;--rule:#283644;--ink:#f2f6fa;--muted:#a9bbcc;--mint:#84ebcc;--wash:#163731;--blue:#98bfff;--shadow:#0005}
 :root[data-theme=light]{color-scheme:light;--canvas:#f7f9fc;--panel:#fff;--tile:#edf2f8;--rule:#d7e1eb;--ink:#162535;--muted:#486176;--mint:#076b5b;--wash:#d9f5ed;--blue:#265bb0;--shadow:#2342}
