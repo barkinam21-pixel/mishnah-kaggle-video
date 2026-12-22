@@ -211,10 +211,21 @@ def percent_result(query):
         ctx.prec=48
         return f'{m[1]}% × {m[2]} = {Decimal(value.numerator)/Decimal(value.denominator):f}'
 
+_FOLLOW=re.compile(r'^(כן|תמשיך|תשפר|תקן|אותו|אותה|ומה|תסביר שוב|תפרט|למה|תוסיף|זה|continue|more|fix it|what about)\b',re.I)
+_BRIDGE=re.compile(r'(?:(?:כן|תמשיך|תשפר|תפרט|עוד|אותו|אותה|תסביר שוב|בבקשה|כפרה|continue|yes|more|please|go on|fix it)[\s,.!?]+)+',re.I)
+
 def focus_query(prompt,hist):
-    if hist and len(prompt)<125 and re.search(r'^(כן|תמשיך|תשפר|תקן|אותו|אותה|ומה|תסביר שוב|תפרט|למה|תוסיף|זה|continue|more|fix it|what about)\b',prompt.strip(),re.I):
-        return prompt+' '+hist[0][0][:400]
-    return prompt
+    """Resolve short follow-ups for retrieval only, never to infer an action."""
+    if not hist or len(prompt)>=125 or not _FOLLOW.match(prompt.strip()) or references(terms(prompt)):
+        return prompt
+    pieces=[prompt]
+    for previous,_ in hist[:6]:
+        previous=previous.strip()
+        if previous.startswith('/') or 'קובץ מצורף:' in previous:break
+        if len(previous)<100 and _BRIDGE.fullmatch(previous+' '):continue
+        pieces.append(previous[:400])
+        break
+    return ' '.join(pieces)
 
 def paired_guide(req,formats):
     templates={'docx':'{"pages":[{"title":"heading","text":"body"}]}',
@@ -243,13 +254,29 @@ def references(keys):
 def passage(text,refs,cap):
     """Show the evidence rather than an unrelated prefix, preserving the original text."""
     if len(text)<=cap:return text
-    if not refs:return None
+    if not refs or not any(c in text for c in '#./'):return None
+    if len(refs)<=8:
+        folded=text.casefold()
+        refs={r for r in refs if r in folded}
+        if not refs:return None
+    anchors={}
     for token in _TOKEN.finditer(text):
-        if reference(token[0].casefold()) in refs:
-            start=max(0,token.start()-min(64,cap//3))
-            if not start:return text[:cap]
-            return '… '+text[start:start+cap-2]
-    return None
+        key=reference(token[0].casefold())
+        if key in refs:
+            anchors.setdefault(key,token.start())
+            if len(anchors)>=min(4,len(refs)):break
+    if not anchors:return None
+    first=min(anchors.values())
+    start=max(0,first-min(64,cap//3))
+    if len(anchors)==1 or max(anchors.values())+55<=start+cap:
+        return ('… '+text[start:start+cap-2]) if start else text[:cap]
+    # Preserve distant references from the same turn as separate excerpts.
+    width=(cap-3*(len(anchors)-1))//len(anchors)
+    clips=[]
+    for at in anchors.values():
+        begin=max(0,at-min(56,width//4))
+        clips.append(text[begin:begin+width])
+    return ' … '.join(clips)
 
 @functools.lru_cache(maxsize=1024)
 def terms(text):
@@ -324,17 +351,35 @@ def relevant(prompt,items,limit):
 
 def remember_context(prompt,pairs):
     refs=references(terms(prompt))
+    # Scope the cache to one retrieval. Reuse matches during selection.
+    @functools.lru_cache(maxsize=96)
+    def extract(text):return passage(text,refs,700)
     def excerpt(text):
-        return passage(text,refs,700) or text[:437]+' … '+text[-260:]
+        return extract(text) or text[:437]+' … '+text[-260:]
     old=[q+' '+excerpt(a) for q,a in pairs[3:]]
-    ids=rank_context(prompt,old)[:2]
+    ranked=rank_context(prompt,old)
+    ids=ranked[:2]
+    if len(refs)>1 and len(ranked)>2:
+        # Cover distinct inputs before selecting repeated mentions of one file.
+        # Prefer a reported figure over a title for quantitative comparisons.
+        quantitative=re.search(r'עלות|מחיר|תקציב|כמות|כמה|משך|זמן|מהירות|\b(?:cost|price|budget|time|latency|amount)\b',prompt,re.I)
+        coverage={i:refs & references(terms(old[i])) for i in ranked}
+        def priority(i):
+            number=quantitative and re.search(r'(?<![\w#./-])\d+(?![\w./-])',old[i])
+            return len(coverage[i] & missing),bool(number and coverage[i])
+        missing=refs.copy()
+        ids=[]
+        for _ in range(2):
+            best=max((i for i in ranked if i not in ids),key=priority)
+            ids.append(best)
+            missing-=coverage[best]
     chosen=pairs[:3]+[pairs[i+3] for i in sorted(ids)]
     if not refs:return chosen
     def focused(text):
-        return passage(text,refs,700) or text
+        return extract(text) or text
     return [(focused(q),focused(a)) for q,a in chosen]
 
-def compact_dialogue(hist,budget=7600):
+def compact_dialogue(hist,budget=7600,refs=()):
     result=[]
     for i,(q,a) in enumerate(hist):
         if budget<300:break
@@ -345,6 +390,9 @@ def compact_dialogue(hist,budget=7600):
         def clip(v):
             if len(v)<=cap:return v
             if cap<12:return v[:cap]
+            if refs:
+                excerpt=passage(v,refs,cap)
+                if excerpt:return excerpt
             return v[:cap*2//3]+' … '+v[-(cap//3-3):]
         pair=[dict(role=r,content=clip(v)) for r,v in [('user',q),('assistant',a)]]
         budget-=sum(len(x['content']) for x in pair)
@@ -1797,7 +1845,7 @@ def work(i):
         else:
             notes=relevant(query,notes,6)
             hist=remember_context(query,hist)
-        history=compact_dialogue(hist,3800 if intent(prompt)=='direct' and prompt==query and len(prompt)<100 else 7600)
+        history=compact_dialogue(hist,3800 if intent(prompt)=='direct' and prompt==query and len(prompt)<100 else 7600,references(terms(query)) if hist else ())
         context_ms=elapsed(context_start)
         port_start=time.monotonic()
         if not verify_port():

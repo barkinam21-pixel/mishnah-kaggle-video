@@ -63,4 +63,42 @@ class Recall(unittest.TestCase):
         for query,items in [('#8',['#80','8','18']),('sheet.py',['spreadsheet.py','sheet.pyc'])]:
             self.assertEqual(p.rank_context(query,items),[])
 
+    def test_followup_chain_uses_last_request_until_a_new_topic(self):
+        history=[('כן','ok'),('תמשיך בבקשה','ok'),('תשפר','ok'),
+                 ('תכנן את השינוי בקובץ client.ts עבור #35','ok'),('בדוק ישן old.py','ok')]
+        for q in ('תמשיך כפרה','continue'):
+            query=p.focus_query(q,history)
+            self.assertIn('client.ts',query)
+            self.assertIn('#35',query)
+            self.assertNotIn('old.py',query)
+        for q in ('תשפר את התיקון בקובץ other.py','מה מזג האוויר','/research abc','תמשיך עם #77'):
+            self.assertEqual(p.focus_query(q,history),q)
+        self.assertNotIn('client.ts',p.focus_query('תמשיך',[('תקן את המחשב הנייד שלי','ok')]+history))
+        self.assertNotIn('client.ts',p.focus_query('תמשיך',[('/review sample','ok')]+history))
+        self.assertNotIn('client.ts',p.focus_query('תמשיך',[('תמשיך','ok')]*10+history))
+
+    def test_comparison_covers_both_files_under_pressure(self):
+        recent=[('בקשה '*460,'תשובה '*580)]*3
+        q='השווה את העלות בין first.xlsx לבין second.xlsx'
+        hist=recent+[('עלות','first.xlsx עלות 42'),('עלות','first.xlsx תיאור העלות'),('נתונים','עמוד '*2000+'second.xlsx 65')]
+        for budget in (3800,7600):
+            context=p.compact_dialogue(p.remember_context(q,hist),budget,p.references(p.terms(q)))
+            body=' '.join(m['content'] for m in context)
+            self.assertIn('first.xlsx עלות 42',body)
+            self.assertIn('second.xlsx 65',body)
+            self.assertLessEqual(sum(len(m['content']) for m in context),budget)
+
+    def test_distant_evidence_within_one_turn(self):
+        q='השווה #47 ל #12'
+        body='נתון '*1600+'#47 נפתח '+('ישן '*1700)+'#47 דחוי '+('ישן '*1600)+'#12 נפתר '+('ישן '*800)
+        clipped=p.passage(body,{'#47','#12'},700)
+        self.assertIn('#47 נפתח',clipped)
+        self.assertIn('#12 נפתר',clipped)
+        self.assertLessEqual(len(clipped),700)
+        recent=[('בקשה '*460,'תשובה '*580)]*3
+        ctx=p.compact_dialogue(p.remember_context(q,recent+[('תקלות',body)]),3800,p.references(p.terms(q)))
+        actual=' '.join(m['content'] for m in ctx)
+        self.assertIn('#47 נפתח',actual)
+        self.assertIn('#12 נפתר',actual)
+
 if __name__=='__main__':unittest.main()
