@@ -1,3 +1,35 @@
+# Cold-start 404 fix: bind before private-port verification · 2026-12-25
+
+Existing draft PR 35, branch `hermes-lab-ad71824`, new commit `184dae3b3028a3dc461ec2f807c5fff7bd90ca98` on top of `467c645d9744e96a27e09d3cc7e4a0278000c6e0`. No merge, no billing or permission change.
+
+## Root cause confirmed on the live Codespace
+
+- `gh api user/codespaces/fluffy-disco-xr9x5v466q99h9qw` showed `state: Shutdown` (last used 2026-12-23 20:25 +02:00) and a clean checkout at ref `hermes-lab-ad71824` with 4-core machine. Starting the existing Codespace once via `POST .../start` returned to `Available`, yet `gh codespace ports -c ... --json sourcePort,visibility,browseUrl` returned `[]` and `GET https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/entry` stayed `404` from `tunnels-prod-rel-euw-v3-cluster`.
+- Code deadlock: `pilot_chat.py` awaited `verify_port()` (which asks `gh codespace ports` for private 8765) before binding 127.0.0.1:8765; Codespaces cannot register/forward a port with no listener. `pilot-start.sh` also refused to launch the chat until `gh` reported 8765 private. `devcontainer.json` had `forwardPorts: []` and `otherPortsAttributes.onAutoForward: "ignore"`, suppressing automatic forwarding of 8765.
+- SSH path unavailable: `gh codespace ssh`, `cp` and `logs` all fail with `failed to start SSH server` because the dev container image has no sshd. The Codespace was returned to `Shutdown` after the read-only check to avoid compute usage. Live workspace was not observed pulling the new commit; live deployment remains unverified.
+
+## Changes in `184dae3`
+
+- `pilot_chat.py`: create the HTTP server (bind 127.0.0.1:8765) before port privacy verification; all routes remain HTTP 503 via `blocked()` until `guard()` verifies port 8765 is private; `guard()` checks immediately then every 45 s; prints `http://127.0.0.1:8765` as well as the forwarded HTTPS URL so Codespaces can detect the localhost URL.
+- `pilot-start.sh`: removed the pre-launch `gh codespace ports` gate. The supervisor starts the preselected chat immediately; privacy is enforced by the chat's 503 gate. New guard hash `d63c540ed00c4dcef895a0e5520a5a130bf63eb4806bae86f543ba0ffcb982c3`; `pilot_switch.py` accepts the known guards (`87ea...` live c3ef3fe, `0394...` head before this fix, `d63c...`).
+- `devcontainer.json`: `forwardPorts: [8765]`; `portsAttributes["8765"] = {"label":"Hermes","onAutoForward":"silent"}`; all other ports remain ignored.
+- `pilot_launch.py`: `start()` now performs one official `gh api -X POST user/codespaces/<space>/start` only after `wake()` verified state/payer/machine/balance and the owner browser verified budget, Go windows and remaining allowance; `wait_private` and `join` retry longer for cold start.
+- Tests updated: `test_pilot_start.py`, `test_pilot_boot.sh`, `rehearse_pilot.py`, `test_pilot_reconnect.py` (private-port parser cases).
+
+## Verified locally
+
+- `py_compile` on `pilot_chat.py`, `pilot_switch.py`, `pilot_launch.py`, `rehearse_pilot.py`, `test_pilot_start.py` exited 0; `devcontainer.json` JSON valid.
+- `python -m unittest test_pilot_start -v`: 11/11 OK.
+- `test_pilot_reconnect.Reconnect.test_private_port_evidence`: OK (12 payload cases). Full reconnect test passed its HTTP assertions; temp-dir cleanup raised a pre-existing Windows file-lock error in the test harness. `test_pilot_entry` has a pre-existing Windows cp1255 decode issue in `test_document_text_only`.
+- Remote `raw.githubusercontent.com/.../184dae3.../.devcontainer/pilot_chat.py` contains the new bind-first block and `devcontainer.json` contains `forwardPorts: [8765]`.
+
+## Remaining / next authorized step
+
+- Official GitHub CLI auth was completed for account `barkinam21-pixel` (scopes `repo`, `codespace`, `gist`, `read:org`; token in Windows Credential Manager; portable `gh` at `%TEMP%\opencode\gh\bin\gh.exe`). Billing API requires `user` scope (404 currently), so zero-spend/free allowance was not re-verified in this run.
+- Tool guard refused `gh codespace ports forward` because free capacity was not proven; do not retry remote Codespace actions until budget/allowance is verified by owner browser or `user`-scoped API.
+- To deploy: with verified zero-spend and allowance, start existing Codespace, open its VS Code web terminal (or SSH after enabling sshd), run `cd /workspaces/mishnah-kaggle-video && git pull --ff-only && bash .devcontainer/pilot-start.sh`, then verify `gh codespace ports` lists 8765 as `private` and `GET /entry` returns 200 with `X-Hermes-Page: 1` (including from Android PWA), then stop the Codespace. Do not rebuild the container: the profile at `~/.agent-cloud-pilot-v11/hermes-go-profile` is outside the workspace.
+- After live entry works, verify text turn persistence, restart recovery, and only then proceed to quality/feature work.
+
 # Owner restore rehearsal and one-download handoff · 2026-12-22
 
 Existing draft PR 35, hermes-lab-ad71824. Resumed 27e86f8. New packaged source 6bc31816993138aa4fa5d876ea03f99318c9f106, pilot_chat.py SHA256 ccf10da71d2c9d2dbbde380cbdde1eb524478386fbd8e314184171bc135a4df8. No live deployment. Last recorded live version c3ef3fe. No M3, hourly job, platform, budget or permission change. No Codespace or model start.
