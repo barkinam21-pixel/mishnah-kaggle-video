@@ -54,6 +54,10 @@ def start():
     # 8765 is private, so a cold start can recover without manual terminal work.
     cli('api','-X','POST',ENDPOINT+'/start')
 
+def require_running_state(state):
+    require(state=='Available','Codespace is stopped or not ready. Start it manually, then reopen Hermes. No automatic start was sent.')
+    return state
+
 def verify_owner(budget,go,usage,now=None):
     """Fail closed unless official auth, payer, $0 block and free allowance hold."""
     require(q.gh_json('user')['login']==q.OWNER,'Wrong GitHub CLI account')
@@ -240,11 +244,12 @@ def ui_report(body,now):
         if 'codespaces' not in sku.lower():continue
         require(re.fullmatch('Codespaces (?:compute (?:2|4|8|16|32)-core|storage)',sku) and i+4<len(lines),'Unknown billing row')
         qty,price,gross,net=lines[i+1:i+5]
-        require(re.fullmatch(r'[0-9]+(?:\.[0-9]+)? (?:hr|GB-month)',qty) and net in ('$0','$0.00')
+        require(re.fullmatch(r'[0-9]+(?:\.[0-9]+)? (?:hr|hours|GB-month|gigabyte-months)',qty) and net in ('$0','$0.00')
             and all(re.fullmatch(r'\$[0-9]+(?:\.[0-9]+)?',v) for v in (price,gross)),'Check billed amounts')
         amount,unit=qty.split()
-        require(unit==('GB-month' if sku.endswith('storage') else 'hr'),'Unexpected unit')
-        items.append(dict(product='Codespaces',sku=sku,grossQuantity=float(amount),netAmount=0,unitType='hours' if unit=='hr' else unit))
+        require(unit in (('GB-month','gigabyte-months') if sku.endswith('storage') else ('hr','hours')),'Unexpected unit')
+        items.append(dict(product='Codespaces',sku=sku,grossQuantity=float(amount),netAmount=0,
+                          unitType='GB-month' if sku.endswith('storage') else 'hours'))
     require(len(items)==len({v['sku'] for v in items}) and len(items)>=2 and any(v['sku']=='Codespaces storage' for v in items),'Incomplete billing view')
     return dict(user=q.OWNER,timePeriod=dict(year=now.year,month=now.month),usageItems=items)
 
@@ -574,13 +579,11 @@ def main():
                     b.wait_for_timeout(1500)
             pin=profile/'go-workspace.txt'
             if not pin.is_symlink():pin.write_text(g.url)
-            # Fail closed before any start or chat entry unless official auth,
-            # payer, the $0 usage block and remaining free allowance all hold.
-            verify_owner(b,g,u)
-            def check():
-                rec=refresh(b,g,u)
-                return q.remaining(rec['report'],q.utc())
-            wake(lambda:q.gh_json(ENDPOINT),check,start)
+            # Fail closed before chat entry unless official auth, payer, the $0
+            # usage block and remaining free allowance all hold. Never start a
+            # stopped Codespace automatically: Bar or Dot wakes it manually.
+            state,record,balance=verify_owner(b,g,u)
+            require_running_state(state)
             ref,sha=branch_release()
             page=context.new_page()
             if not wait_ready(page,ref,sha,timeout=15):

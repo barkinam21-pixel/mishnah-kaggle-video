@@ -1,3 +1,32 @@
+# Manual-wake recovery path and official usage-row parser fix · 2026-12-25
+
+Scope updated by Bar: stop automatic Codespace wake/launcher preflight UX. Bar or Dot wakes the Codespace manually, then Hermes must work via its link. No live action, no Codex/Codespace wake, no new login prompt, no cookie/token access, no build change.
+
+## Local logs reviewed (project logs only)
+
+- `hermes-live-launch.log`: `Hermes | GitHub + OpenCode Go` → `Stopped: Check billed amounts`.
+- `hermes-live-retry.log`: `Hermes | GitHub + OpenCode Go` → `Stopped: TimeoutError` after the local parser edit (the Chrome verifier was still running the old in-memory code).
+- `usage-diagnostic.log`: owner OK; official UI rows were `Codespaces compute 2-core / 12.90 hours / $0.18 / $2.32 / $0.00`, `Codespaces compute 4-core / 22.05 hours / $0.36 / $7.94 / $0.00`, `Codespaces storage / 14.21 gigabyte-months / $0.07 / $0.99 / $0.00`.
+- `owner-diagnostic.log`: official owner sign-in verified, Go workspace links=1, Go limits OK; earlier `GITHUB_CHECK=TimeoutError` from a diagnostic script timed read.
+- `test_live_usage_parser.py` local evidence: 6.0 core-hours, 0.78 GB-month, nonzero/wrong-unit rejected.
+
+## Changes in branch
+
+- `pilot_launch.py/ui_report()` now accepts official UI units `hr|hours` for compute and `GB-month|gigabyte-months` for storage with strict SKU regex, net `$0`/`$0.00`, no duplicate SKUs and storage required; `unitType` is normalized to `hours` / `GB-month` for `pilot_quota.remaining()`. Added `test_live_usage_parser.py` (3 unittest methods covering the real rows → 6.0 / 0.78, short-unit compatibility, nonzero net/wrong units/malformed rows rejected).
+- **No automatic wake in main launcher:** `require_running_state()` requires `Available`; `main()` calls it after `verify_owner()` and no longer calls `wake()`/`start()`. If the Codespace is stopped, it stops with `Start it manually` and sends no start request. `verify_owner` retains official owner/payer/$0/Go/allowance checks. `test_pilot_start.py` asserts main source has no wake/start call.
+- `RECOVERY-HE.md` added: clear minimal post-manual-wake path: verify guard conditions → one-time `git pull --ff-only origin hermes-lab-ad71824 && deploy_pilot.py --ref "$(git rev-parse HEAD)" && bash .devcontainer/pilot-start.sh` inside existing Codespace → verify private 8765 + `/ready` exact headers + `/entry` 200 → keep owner launcher running only for terminal-channel renewal (180s expiry, 90s freshness), no wake. Once workspace is pulled, future manual wakes run the fixed `pilot-start.sh` from the workspace.
+- Renewal remains the bounded authenticated terminal channel (or optional SSH via env), no public endpoint and no client-forged quota route.
+
+## Offline tests
+- `test_live_usage_parser.py`: 3/3 passed; combined `test_pilot_renew test_pilot_deploy test_pilot_reconnect test_pilot_start test_live_usage_parser`: 47 tests run, 45 OK, 2 skipped (Windows symlink privilege). `pilot_source_guard` self-test 11/11 and eight release files pass.
+- No Codespace wake, no browser launch, no paid usage.
+
+## Remaining live-unverified
+1. Codespace remains `Shutdown`; no deployment performed. The one-time workspace pull/deploy/start path is tested with mocks/local deploy tests, not live.
+2. After manual wake, actual private 8765 forwarding, `/ready` exact headers, and `/entry` on Windows/Android still need live verification.
+3. Sustained model access requires the owner launcher/renewal process and authenticated terminal DOM channel (or SSH if sshd ever enabled); real terminal-channel renewal is still not live-tested.
+4. Do not declare success until actual entry, a real model answer, persistence, and Android entry are verified.
+
 # Owner sign-in: Chrome/Edge profiles, Go workspace routing and safe diagnostics · 2026-12-25
 
 Follow-up to the running Chrome verifier (`PID 11956`) that had not written `go-workspace.txt`: its copy `pilot_launch_chrome.py` was left byte-for-byte untouched (SHA-256 `087991c4...`). No browser cookies/credentials/storage were accessed, no browser was restarted, and no Codespace wake or paid/live action was performed.

@@ -17,6 +17,17 @@ class Boot(unittest.TestCase):
         with patch.object(l,'cli') as cli:
             l.start()
             cli.assert_called_once_with('api','-X','POST',l.ENDPOINT+'/start')
+    def test_manual_wake_only_in_main_launcher(self):
+        import inspect
+        import pilot_launch as l
+        self.assertEqual(l.require_running_state('Available'),'Available')
+        for state in ('Shutdown','Starting','Provisioning','Awaiting','Deleted'):
+            with self.subTest(state=state),self.assertRaisesRegex(RuntimeError,'Start it manually'):
+                l.require_running_state(state)
+        source=inspect.getsource(l.main)
+        self.assertNotIn('wake(',source)
+        self.assertNotIn('start()',source)
+        self.assertIn('require_running_state',source)
     def test_cold_start(self):
         import pilot_launch as l
         api,check,post=Mock(side_effect=[state(s) for s in ('Shutdown','Starting','Available')]),Mock(return_value=dict(core_hours=5,gb_month=1)),Mock()
