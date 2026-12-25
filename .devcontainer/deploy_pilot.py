@@ -23,12 +23,12 @@ def load_bundle(source):
     for name in switch.FILES:
         path=source/name
         require(path.is_file() and not path.is_symlink(),'missing release file: '+name)
-        data=path.read_text()
+        data=path.read_text(encoding='utf-8')
         compile(data,name,'exec')
         files[name]=data
     manifest=''.join(hashlib.sha256(files[name].encode()).hexdigest()+'  '+name+'\n' for name in switch.FILES)
     sums=source/'SHA256SUMS'
-    require(sums.is_file() and not sums.is_symlink() and sums.read_text()==manifest,'workspace manifest mismatch')
+    require(sums.is_file() and not sums.is_symlink() and sums.read_text(encoding='utf-8')==manifest,'workspace manifest mismatch')
     files['SHA256SUMS']=manifest
     return files,hashlib.sha256(manifest.encode()).hexdigest()
 
