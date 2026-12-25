@@ -1,7 +1,7 @@
 """Owner desktop launcher. No listener, background service, token store or deployment."""
-import os, sys, time, re, shutil, math, subprocess, json, calendar, base64, hashlib
+import os, sys, time, re, shutil, math, subprocess, json, calendar, base64, hashlib, html
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 if __name__=='__main__':sys.path.insert(0,str(Path(__file__).resolve().parent))
 import pilot_owner as owner
 import pilot_quota as q
@@ -10,6 +10,12 @@ from pilot_switch import require
 ENDPOINT='user/codespaces/'+q.SPACE
 USAGE='https://github.com/settings/billing/usage'
 BRANCH='hermes-lab-ad71824'
+BROWSER_PROFILES={'chrome':'.hermes-owner-chrome','edge':'.hermes-owner-browser'}
+BROWSER_CHANNELS={'chrome':'chrome','edge':'msedge'}
+GO_CONSOLE='https://opencode.ai/console'
+GO_FALLBACK='https://opencode.ai/console/go'
+GO_PATH=re.compile(r'^/console/(?:workspace/)?((?:wrk|org)_[A-Za-z0-9_-]{1,60})/go/?$')
+WS_PATH=re.compile(r'^/console/(?:workspace/)?((?:wrk|org)_[A-Za-z0-9_-]{1,60})(?:/.*)?$')
 def identity(data):
     require(data.get('name')==q.SPACE and data.get('owner',{}).get('login')==q.OWNER
         and data.get('repository',{}).get('full_name')==q.REPO,'Wrong Codespace')
@@ -328,34 +334,203 @@ def serve(page,dashboards,context=None,ref=None):
             if requested and page.url==owner.BASE+'/home':page.evaluate("()=>window.hermesRequested?.()")
         page.wait_for_timeout(500)
 
-def remembered_go():
-    pin=Path.home()/'.hermes-owner-browser'/'go-workspace.txt'
+def resolve_browser(browser=None):
+    if browser is None:
+        browser=(os.environ.get('HERMES_OWNER_BROWSER') or '').strip().lower() or None
+    if browser is None:
+        home=Path.home()
+        browser='chrome' if (home/BROWSER_PROFILES['chrome']).is_dir() else 'edge'
+    require(browser in BROWSER_PROFILES,'Unsupported browser: use chrome or edge')
+    return browser
+
+def launch_options(browser=None,profile=None):
+    browser=resolve_browser(browser)
+    p=Path(profile).expanduser() if profile else Path.home()/BROWSER_PROFILES[browser]
+    require(p.name.startswith('.hermes-owner'),'Dedicated .hermes-owner profile required')
+    opts={'channel':BROWSER_CHANNELS[browser]} if sys.platform=='win32' else {'executable_path':shutil.which('chromium')}
+    return browser,p,opts
+
+def remembered_go(profile=None):
+    base=Path(profile) if profile is not None else Path.home()/BROWSER_PROFILES[resolve_browser()]
+    pin=base/'go-workspace.txt'
     if pin.is_file() and not pin.is_symlink():
         value=pin.read_text().strip()
-        if re.fullmatch(r'https://opencode\.ai/console/(?:workspace/)?(?:wrk|org)_[a-zA-Z0-9_-]{1,60}/go/?',value):
+        if go_workspace_valid(value):
             return value
-    return owner.CONSOLE
+    return GO_CONSOLE
 
-def login_mode():
+def go_workspace_id(url):
+    if not isinstance(url,str):return None
+    try:u=urlsplit(url)
+    except Exception:return None
+    if (u.scheme!='https' or u.netloc!='opencode.ai' or u.username or u.password or u.port
+            or u.query or u.fragment):return None
+    m=GO_PATH.fullmatch(u.path)
+    return m.group(1) if m else None
+
+def go_workspace_valid(url):
+    return go_workspace_id(url) is not None
+
+def workspace_candidates(hrefs,current_url=None):
+    base=(current_url if isinstance(current_url,str) and current_url.startswith('https://opencode.ai/')
+          else GO_CONSOLE)
+    found={}
+    for raw in list(hrefs or [])+([current_url] if current_url else []):
+        if not isinstance(raw,str):continue
+        href=raw.strip()
+        if not href or href.startswith(('javascript:','data:','mailto:')):continue
+        try:u=urlsplit(urljoin(base,href))
+        except Exception:continue
+        if (u.scheme!='https' or u.netloc!='opencode.ai' or u.username or u.password or u.port):
+            continue
+        m=GO_PATH.fullmatch(u.path)
+        if m:
+            wid=m.group(1);found[wid]='https://opencode.ai/console/'+wid+'/go';continue
+        m=WS_PATH.fullmatch(u.path)
+        if m:found.setdefault(m.group(1),'https://opencode.ai/console/'+m.group(1)+'/go')
+    return [found[wid] for wid in sorted(found)]
+
+def page_hrefs(page):
+    try:
+        return page.locator('a[href]').evaluate_all(
+            "els => els.map(e => e.getAttribute('href')).filter(Boolean)")
+    except Exception:
+        try:
+            return page.evaluate(
+                "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.getAttribute('href')).filter(Boolean)")
+        except Exception:
+            return []
+
+def chooser_html(urls):
+    valid=[]
+    for url in urls:
+        wid=go_workspace_id(url)
+        if wid:valid.append((url,wid))
+    items=([(url,'סביבת Go — '+wid) for url,wid in valid] if valid
+           else [(GO_FALLBACK,'פתח את OpenCode Go')])
+    links=''.join('<li><a href="'+html.escape(url,quote=True)+'">'+html.escape(label)+'</a></li>'
+                  for url,label in items)
+    return ('<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>Hermes — בחירת סביבת Go</title>'
+            '<style>body{background:#0b1220;color:#eef7ff;font:20px system-ui;display:grid;place-items:center;min-height:100vh;margin:0}'
+            'main{width:min(92%,460px);text-align:center}a{display:block;padding:18px;margin:14px 0;border-radius:16px;'
+            'background:#84ebcc;color:#082820;text-decoration:none;font-weight:700}li{list-style:none}</style>'
+            '<main><h1>Hermes</h1><p>בחרו בלחיצה אחת את סביבת Go המנויה</p><ul>'+links+'</ul></main></html>')
+
+def show_workspace_chooser(page,urls):
+    try:page.set_content(chooser_html(urls))
+    except Exception:pass
+
+def advance_login_route(page,state,sleep=time.sleep):
+    url=str(getattr(page,'url',''))
+    if go_workspace_valid(url):return 'ready'
+    try:parsed=urlsplit(url)
+    except Exception:return 'not-opencode'
+    if parsed.scheme!='https' or parsed.netloc!='opencode.ai':return 'not-opencode'
+    path=parsed.path
+    if '/login' in path or '/signin' in path or '/sign-in' in path:return 'sign-in'
+    cands=workspace_candidates(page_hrefs(page),url)
+    if len(cands)==1:
+        target=cands[0]
+        if target not in state.setdefault('navigated',set()):
+            state['navigated'].add(target)
+            try:page.goto(target,wait_until='domcontentloaded',timeout=30000)
+            except Exception:return 'error'
+            sleep(1)
+        return 'navigated' if go_workspace_valid(getattr(page,'url','')) else 'pending'
+    if len(cands)>1:
+        sig=tuple(cands)
+        if state.get('chooser')!=sig:
+            show_workspace_chooser(page,cands);state['chooser']=sig
+        return 'choose'
+    state['none_count']=state.get('none_count',0)+1
+    if not state.get('official_tried') and path in ('/console','/console/','/console/go','/console/go/'):
+        state['official_tried']=True
+        try:page.goto(GO_FALLBACK,wait_until='domcontentloaded',timeout=30000)
+        except Exception:return 'error'
+        sleep(1)
+        return 'official-go'
+    if state['none_count']>=6 and state.get('chooser')!='fallback':
+        show_workspace_chooser(page,[]);state['chooser']='fallback'
+        return 'choose'
+    return 'none'
+
+def go_control_status(go):
+    try:
+        verified=[]
+        for label in ('Use balance','Extra usage'):
+            item=go.get_by_role('switch',name=label,exact=True)
+            count=item.count()
+            if not count:continue
+            if count!=1 or not item.is_visible():return 'ambiguous'
+            if item.get_attribute('aria-checked')!='false':return 'on'
+            verified.append(label)
+        return 'verified' if verified else 'missing'
+    except Exception:return 'unknown'
+
+def login_diagnostics(budget,go):
+    """Safe fixed-code diagnostics only; never includes URLs, account data or secrets."""
+    diag=dict(github_budget_page='unknown',owner_identity='unknown',
+              go_workspace_route='unknown',go_controls='unknown')
+    try:
+        burl=str(budget.url);parts=urlsplit(burl)
+        if burl.rstrip('/')==owner.BUDGETS.rstrip('/'):diag['github_budget_page']='recognized'
+        elif parts.netloc in ('github.com','www.github.com') and any(x in parts.path for x in ('/login','/sessions','/signup')):
+            diag['github_budget_page']='sign-in'
+        else:diag['github_budget_page']='not-recognized'
+    except Exception:diag['github_budget_page']='unavailable'
+    try:
+        meta=budget.locator('meta[name=user-login]')
+        value=meta.get_attribute('content',timeout=1500) if meta.count() else None
+        if value==q.OWNER:diag['owner_identity']='matched'
+        elif value:diag['owner_identity']='different-account'
+        else:diag['owner_identity']='not-recognized'
+    except Exception:diag['owner_identity']='not-recognized'
+    try:
+        gurl=str(go.url)
+        if go_workspace_valid(gurl):diag['go_workspace_route']='matched'
+        else:
+            parts=urlsplit(gurl)
+            if parts.scheme=='https' and parts.netloc=='opencode.ai':
+                if any(x in parts.path for x in ('/login','/signin','/sign-in')):diag['go_workspace_route']='sign-in'
+                elif parts.path.startswith('/console'):diag['go_workspace_route']='console-not-workspace'
+                else:diag['go_workspace_route']='not-recognized'
+            else:diag['go_workspace_route']='not-recognized'
+    except Exception:diag['go_workspace_route']='unavailable'
+    diag['go_controls']=go_control_status(go)
+    return diag
+
+def diagnostics_line(diag):
+    return 'sign-in status: '+' '.join(k+'='+diag[k] for k in
+        ('github_budget_page','owner_identity','go_workspace_route','go_controls'))
+
+def login_mode(browser=None,profile=None,timeout=1200,sleep=time.sleep):
     """One-click official owner sign-in into the dedicated browser profile only."""
+    require(type(timeout) in (int,float) and 30<=timeout<=3600,'Invalid login timeout')
+    browser,profile,opts=launch_options(browser,profile)
     from playwright.sync_api import sync_playwright
-    profile=Path.home()/'.hermes-owner-browser'
     profile.mkdir(mode=0o700,exist_ok=True)
-    opts={'channel':'msedge'} if sys.platform=='win32' else {'executable_path':shutil.which('chromium')}
     with sync_playwright() as pw:
         context=pw.chromium.launch_persistent_context(str(profile),headless=False,locale='en-US',**opts)
         try:
             b,g=context.new_page(),context.new_page()
             b.goto(owner.BUDGETS)
-            g.goto(remembered_go())
+            g.goto(remembered_go(profile))
             print('Hermes sign-in: use the official GitHub and OpenCode pages in this window.',flush=True)
-            end=time.monotonic()+300
+            end=time.monotonic()+timeout
+            route_state={};last_diag=None
             while True:
+                try:advance_login_route(g,route_state,sleep=sleep)
+                except Exception:pass
                 try:
                     owner.screens(b,g)
                     break
                 except Exception:
                     require(time.monotonic()<end,'Sign in to GitHub and the OpenCode Go workspace in the opened window')
+                    line=diagnostics_line(login_diagnostics(b,g))
+                    if line!=last_diag:
+                        print(line,flush=True);last_diag=line
                     b.wait_for_timeout(1500)
             pin=profile/'go-workspace.txt'
             if not pin.is_symlink():pin.write_text(g.url)
@@ -367,26 +542,35 @@ def main():
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument('--login',action='store_true')
+    parser.add_argument('--browser',choices=('chrome','edge'),default=None)
+    parser.add_argument('--profile',default=None)
+    parser.add_argument('--login-timeout',type=int,default=1200)
     args=parser.parse_args()
     if args.login:
-        login_mode();return
+        login_mode(args.browser,args.profile,args.login_timeout);return
     from playwright.sync_api import sync_playwright
     require(q.gh_json('user')['login']==q.OWNER,'Wrong GitHub CLI account')
-    profile=Path.home()/'.hermes-owner-browser'
+    browser,profile,opts=launch_options(args.browser,args.profile)
     profile.mkdir(mode=0o700,exist_ok=True)
-    opts={'channel':'msedge'} if sys.platform=='win32' else {'executable_path':shutil.which('chromium')}
     with sync_playwright() as pw:
         context=pw.chromium.launch_persistent_context(str(profile),headless=False,locale='en-US',**opts)
         try:
             b,g,u=[context.new_page() for _ in range(3)]
             b.goto(owner.BUDGETS)
-            g.goto(remembered_go())
-            end=time.monotonic()+300
-            print('Hermes | GitHub + OpenCode Go',flush=True)
+            g.goto(remembered_go(profile))
+            require(type(args.login_timeout) in (int,float) and 30<=args.login_timeout<=3600,'Invalid login timeout')
+            end=time.monotonic()+args.login_timeout
+            print('Hermes | GitHub + OpenCode Go ('+browser+')',flush=True)
+            route_state={};last_diag=None
             while True:
+                try:advance_login_route(g,route_state)
+                except Exception:pass
                 try:owner.screens(b,g);break
                 except Exception:
                     require(time.monotonic()<end,'Select the subscribed Go workspace and verify both dashboards')
+                    line=diagnostics_line(login_diagnostics(b,g))
+                    if line!=last_diag:
+                        print(line,flush=True);last_diag=line
                     b.wait_for_timeout(1500)
             pin=profile/'go-workspace.txt'
             if not pin.is_symlink():pin.write_text(g.url)

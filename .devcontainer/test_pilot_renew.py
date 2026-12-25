@@ -1,4 +1,4 @@
-import hashlib, json, os, tempfile, time, unittest
+import hashlib, json, os, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 import pilot_launch as l
@@ -239,5 +239,164 @@ class Login(unittest.TestCase):
         wake.assert_not_called();dep.assert_not_called();ren.assert_not_called()
         context.close.assert_called_once()
         self.assertTrue((tmp/'.hermes-owner-browser'/'go-workspace.txt').is_file())
+
+class FakeLinkLocator:
+    def __init__(self,parent,selector):self.parent=parent;self.selector=selector
+    def evaluate_all(self,script):self.parent.calls.append(('evaluate_all',self.selector));return list(self.parent.hrefs)
+    def count(self):return 0
+
+class RoutePage:
+    def __init__(self,url,hrefs=None):
+        self.url=url;self.hrefs=list(hrefs or []);self.calls=[];self.content=None
+    def locator(self,selector):self.calls.append(('locator',selector));return FakeLinkLocator(self,selector)
+    def goto(self,url,**kw):self.calls.append(('goto',url));self.url=url
+    def set_content(self,content):self.calls.append(('set_content',));self.content=content
+    def evaluate(self,script):return list(self.hrefs)
+
+class LoginFlow(unittest.TestCase):
+    def test_browser_choice_dedicated_profiles_and_validation(self):
+        import tempfile,shutil
+        tmp=Path(tempfile.mkdtemp());self.addCleanup(lambda:shutil.rmtree(tmp,ignore_errors=True))
+        with patch.object(l.Path,'home',return_value=tmp):
+            self.assertEqual(l.resolve_browser('chrome'),'chrome')
+            self.assertEqual(l.resolve_browser('edge'),'edge')
+            with self.assertRaisesRegex(RuntimeError,'Unsupported browser'):l.resolve_browser('firefox')
+            with self.assertRaisesRegex(RuntimeError,'Unsupported browser'):l.resolve_browser('firefox')
+            self.assertEqual(l.resolve_browser(),'edge')
+            (tmp/'.hermes-owner-chrome').mkdir()
+            self.assertEqual(l.resolve_browser(),'chrome')
+            with patch.dict(os.environ,{'HERMES_OWNER_BROWSER':'edge'}):
+                self.assertEqual(l.resolve_browser(),'edge')
+            b,p,opts=l.launch_options('chrome')
+            self.assertEqual((b,p),('chrome',tmp/'.hermes-owner-chrome'))
+            self.assertIn('channel' if sys.platform=='win32' else 'executable_path',opts)
+            b,p,opts=l.launch_options('edge')
+            self.assertEqual((b,p),('edge',tmp/'.hermes-owner-browser'))
+            custom=tmp/'.hermes-owner-custom'
+            self.assertEqual(l.launch_options('chrome',str(custom))[1],custom)
+            for bad in ('Default','User Data','profile'):
+                with self.assertRaisesRegex(RuntimeError,'Dedicated .hermes-owner profile required'):
+                    l.launch_options('chrome',str(tmp/bad))
+    def test_workspace_candidates_only_first_party_official_go_urls(self):
+        hrefs=['/console/wrk_abc/go','https://opencode.ai/console/workspace/wrk_abc/go/',
+               'https://opencode.ai/console/wrk_abc/activity/overview',
+               'https://evil.example/console/wrk_evil/go','//evil.example/console/wrk_evil/go',
+               'javascript:alert(1)','data:text/html,x','https://opencode.ai.evil/console/wrk_evil/go',
+               'https://user:pass@opencode.ai/console/wrk_evil/go','/console/workspaces','/console/login']
+        self.assertEqual(l.workspace_candidates(hrefs,'https://opencode.ai/console'),
+                         ['https://opencode.ai/console/wrk_abc/go'])
+        multi=['/console/wrk_b/go','/console/wrk_a/activity/overview']
+        self.assertEqual(l.workspace_candidates(multi),['https://opencode.ai/console/wrk_a/go',
+                                                         'https://opencode.ai/console/wrk_b/go'])
+        self.assertEqual(l.workspace_candidates([],'https://opencode.ai/console/workspace/org_team/go'),
+                         ['https://opencode.ai/console/org_team/go'])
+        self.assertEqual(l.workspace_candidates([],'https://opencode.ai/console'),[])
+        self.assertTrue(l.go_workspace_valid('https://opencode.ai/console/wrk_abc/go'))
+        self.assertFalse(l.go_workspace_valid('https://opencode.ai/console/wrk_abc/go?x=1'))
+        self.assertFalse(l.go_workspace_valid('https://opencode.ai/console/wrk_abc/activity'))
+    def test_console_auto_navigation_and_single_action_chooser(self):
+        page=RoutePage('https://opencode.ai/console',['/console/wrk_abc/go'])
+        state={}
+        self.assertEqual(l.advance_login_route(page,state,sleep=lambda _:None),'navigated')
+        self.assertIn(('goto','https://opencode.ai/console/wrk_abc/go'),page.calls)
+        self.assertEqual(l.advance_login_route(page,state,sleep=lambda _:None),'ready')
+        self.assertEqual(sum(1 for c in page.calls if c[0]=='goto'),1)
+        multi=RoutePage('https://opencode.ai/console',['/console/wrk_a/go','/console/wrk_b/activity'])
+        state={}
+        self.assertEqual(l.advance_login_route(multi,state,sleep=lambda _:None),'choose')
+        html=multi.content
+        self.assertIn('https://opencode.ai/console/wrk_a/go',html)
+        self.assertIn('https://opencode.ai/console/wrk_b/go',html)
+        self.assertNotIn('evil',html)
+        self.assertEqual(l.advance_login_route(multi,state,sleep=lambda _:None),'choose')
+        self.assertEqual(sum(1 for c in multi.calls if c[0]=='set_content'),1)
+        fallback=RoutePage('https://opencode.ai/console',[])
+        state={}
+        self.assertEqual(l.advance_login_route(fallback,state,sleep=lambda _:None),'official-go')
+        self.assertEqual(fallback.url,l.GO_FALLBACK)
+        fallback.calls.clear();fallback.url='https://opencode.ai/console'
+        results=[l.advance_login_route(fallback,state,sleep=lambda _:None) for _ in range(6)]
+        self.assertIn('choose',results)
+        self.assertIn(l.GO_FALLBACK,fallback.content)
+        login=RoutePage('https://opencode.ai/console/login',['/console/wrk_a/go'])
+        self.assertEqual(l.advance_login_route(login,{},sleep=lambda _:None),'sign-in')
+        self.assertEqual(login.calls,[])
+        other=RoutePage('https://accounts.google.com/signin')
+        self.assertEqual(l.advance_login_route(other,{},sleep=lambda _:None),'not-opencode')
+    def test_chooser_html_single_official_action_and_escaping(self):
+        one=l.chooser_html(['https://opencode.ai/console/wrk_abc/go'])
+        self.assertIn('href="https://opencode.ai/console/wrk_abc/go"',one)
+        self.assertIn('wrk_abc',one)
+        empty=l.chooser_html([])
+        self.assertIn('href="'+l.GO_FALLBACK+'"',empty)
+        self.assertIn('OpenCode Go',empty)
+        self.assertEqual(l.chooser_html(['https://evil.example/console/wrk_evil/go']),empty)
+    def test_safe_diagnostics_fixed_codes_without_personal_data(self):
+        class Meta:
+            def __init__(self,value):self.value=value
+            def count(self):return 0 if self.value is None else 1
+            def get_attribute(self,name,timeout=0):return self.value
+        class Budget:
+            def __init__(self,url,login):self.url=url;self.login=login
+            def locator(self,selector):return Meta(self.login)
+        class Switch:
+            def __init__(self,count=1,visible=True,checked='false'):
+                self._count=count;self.visible=visible;self.checked=checked
+            def count(self):return self._count
+            def is_visible(self):return self.visible
+            def get_attribute(self,name):return self.checked
+        class Go:
+            def __init__(self,url,switches):self.url=url;self.switches=switches
+            def get_by_role(self,role,name,exact=False):return self.switches.get(name,Switch(0))
+        off={'Use balance':Switch(),'Extra usage':Switch()}
+        diag=l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console',off))
+        self.assertEqual(diag,dict(github_budget_page='recognized',owner_identity='matched',
+                                   go_workspace_route='console-not-workspace',go_controls='verified'))
+        line=l.diagnostics_line(diag)
+        for secret in ('wrk_','http','@','barkinam21-pixel','opencode.ai','github.com'):
+            self.assertNotIn(secret,line)
+        self.assertEqual(l.login_diagnostics(Budget('https://github.com/login',None),Go('https://evil.example/x',off))['github_budget_page'],'sign-in')
+        self.assertEqual(l.login_diagnostics(Budget('https://github.com/settings/billing/budgets',None),Go('https://opencode.ai/console',off))['owner_identity'],'not-recognized')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,'other'),Go('https://opencode.ai/console/login',off))['owner_identity'],'different-account')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console/wrk_a/go',off))['go_workspace_route'],'matched')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console',{}))['go_controls'],'missing')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console',{'Use balance':Switch(2)}))['go_controls'],'ambiguous')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console',{'Use balance':Switch(checked='true')}))['go_controls'],'on')
+        self.assertEqual(l.login_diagnostics(Budget(l.owner.BUDGETS,q.OWNER),Go('https://opencode.ai/console',{'Use balance':Switch(visible=False)}))['go_controls'],'ambiguous')
+    def test_login_mode_chooses_browser_waits_for_screens_and_navigates_console(self):
+        import sys,types
+        class FakeGotoPage:
+            def __init__(self,url):self.url=url;self.calls=[];self.hrefs=['/console/wrk_abc/go']
+            def goto(self,url,**kw):self.calls.append(('goto',url));self.url=url
+            def wait_for_timeout(self,ms):pass
+            def locator(self,selector):
+                if selector=='a[href]':
+                    hrefs=list(self.hrefs)
+                    class L:
+                        def evaluate_all(self,script):return hrefs
+                    return L()
+                raise AssertionError(selector)
+        pages=[FakeGotoPage('about:blank'),FakeGotoPage(l.GO_CONSOLE)]
+        context=Mock();context.new_page.side_effect=pages
+        launch=Mock(return_value=context)
+        pw=Mock(chromium=Mock(launch_persistent_context=launch))
+        pw.__enter__=Mock(return_value=pw);pw.__exit__=Mock(return_value=False)
+        mod=types.ModuleType('playwright.sync_api');mod.sync_playwright=Mock(return_value=pw)
+        pkg=types.ModuleType('playwright');pkg.sync_api=mod
+        tmp=Path(tempfile.mkdtemp());self.addCleanup(lambda:__import__('shutil').rmtree(tmp,ignore_errors=True))
+        screens=Mock(side_effect=[RuntimeError('waiting'),{}])
+        diag=dict(github_budget_page='recognized',owner_identity='matched',
+                  go_workspace_route='console-not-workspace',go_controls='missing')
+        with patch.dict(sys.modules,{'playwright':pkg,'playwright.sync_api':mod}), \
+             patch.object(l.Path,'home',return_value=tmp), \
+             patch.object(l.owner,'screens',screens), \
+             patch.object(l,'login_diagnostics',return_value=diag), \
+             patch.object(l,'wake') as wake, patch.object(l,'deploy_in_web_terminal') as dep:
+            l.login_mode(browser='chrome',timeout=120)
+        used=launch.call_args.args[0]
+        self.assertTrue(used.endswith('.hermes-owner-chrome'))
+        self.assertIn(('goto','https://opencode.ai/console/wrk_abc/go'),pages[1].calls)
+        self.assertTrue((tmp/'.hermes-owner-chrome'/'go-workspace.txt').is_file())
+        wake.assert_not_called();dep.assert_not_called();self.assertEqual(screens.call_count,2)
 
 if __name__=='__main__':unittest.main()
