@@ -1,5 +1,5 @@
 """Owner desktop launcher. No listener, background service, token store or deployment."""
-import os, sys, time, re, shutil, math, subprocess, json, calendar
+import os, sys, time, re, shutil, math, subprocess, json, calendar, base64, hashlib
 from pathlib import Path
 from urllib.parse import urlsplit
 if __name__=='__main__':sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -9,6 +9,7 @@ from pilot_switch import require
 
 ENDPOINT='user/codespaces/'+q.SPACE
 USAGE='https://github.com/settings/billing/usage'
+BRANCH='hermes-lab-ad71824'
 def identity(data):
     require(data.get('name')==q.SPACE and data.get('owner',{}).get('login')==q.OWNER
         and data.get('repository',{}).get('full_name')==q.REPO,'Wrong Codespace')
@@ -46,6 +47,85 @@ def start():
     # The server now binds before privacy verification and serves 503 until port
     # 8765 is private, so a cold start can recover without manual terminal work.
     cli('api','-X','POST',ENDPOINT+'/start')
+
+def verify_owner(budget,go,usage,now=None):
+    """Fail closed unless official auth, payer, $0 block and free allowance hold."""
+    require(q.gh_json('user')['login']==q.OWNER,'Wrong GitHub CLI account')
+    data=q.gh_json(ENDPOINT)
+    require(data.get('name')==q.SPACE and data.get('owner',{}).get('login')==q.OWNER
+        and data.get('repository',{}).get('full_name')==q.REPO,'Wrong Codespace')
+    owner.require_payer(data)
+    record=refresh(budget,go,usage)
+    balance=q.remaining(record['report'],now or q.utc())
+    require(all(math.isfinite(x) for x in balance.values()) and min(balance.values())>0,
+        'No included compute or storage left')
+    return data.get('state'),record,balance
+
+def branch_release(gh_json=None):
+    """Return the exact branch commit and expected pilot_chat.py SHA-256."""
+    gh_json=gh_json or q.gh_json
+    ref=gh_json('repos/'+q.REPO+'/git/ref/heads/'+BRANCH)['object']['sha']
+    require(re.fullmatch('[a-f0-9]{40}',ref or ''),'Branch ref unavailable')
+    blob=gh_json('repos/'+q.REPO+'/contents/.devcontainer/pilot_chat.py?ref='+ref)
+    require(blob.get('path')=='.devcontainer/pilot_chat.py' and blob.get('encoding')=='base64','Release file unavailable')
+    data=base64.b64decode(blob['content'])
+    return ref,hashlib.sha256(data).hexdigest()
+
+def deploy_command():
+    return ('cd /workspaces/mishnah-kaggle-video && git pull --ff-only origin '+BRANCH+
+        ' && python3 .devcontainer/deploy_pilot.py --ref "$(git rev-parse HEAD)" && bash .devcontainer/pilot-start.sh')
+
+def wait_ready(page,ref,sha,timeout=90,interval=2,sleep=time.sleep):
+    """Poll /ready until the expected exact release answers 200 true."""
+    end=time.monotonic()+timeout
+    while True:
+        try:
+            res=page.goto(owner.BASE+'/ready',timeout=15000)
+            if (res and res.status==200 and res.headers.get('x-hermes-release')==ref
+                    and res.headers.get('x-hermes-sha256')==sha
+                    and page.locator('body').inner_text(timeout=3000).strip()=='true'):
+                return True
+        except Exception:
+            pass
+        if time.monotonic()>=end:return False
+        sleep(min(interval,max(0,end-time.monotonic())))
+
+def deploy_in_web_terminal(context,check_page,ref,sha,sleep=time.sleep):
+    """Update the stale workspace and start the fixed release via official VS Code web.
+
+    Uses the existing owner-dedicated browser profile only; no cookies or tokens
+    are read, copied or logged. Raises if automatic deployment cannot complete.
+    """
+    editor=context.new_page()
+    try:
+        editor.goto('https://'+q.SPACE+'.github.dev/?folder=/workspaces/mishnah-kaggle-video',
+            wait_until='domcontentloaded',timeout=60000)
+        end=time.monotonic()+60
+        while time.monotonic()<end and not editor.url.startswith('https://'+q.SPACE+'.github.dev'):
+            sleep(1)
+        require(editor.url.startswith('https://'+q.SPACE+'.github.dev'),'Codespace web sign-in required in owner browser')
+        editor.locator('.monaco-workbench').wait_for(timeout=60000)
+        sleep(5)
+        editor.keyboard.press('F1')
+        sleep(1)
+        editor.keyboard.type('Terminal: Create New Terminal')
+        sleep(1)
+        editor.keyboard.press('Enter')
+        sleep(2)
+        editor.locator('.xterm-screen').first.click(timeout=15000)
+        editor.keyboard.type(deploy_command(),delay=1)
+        editor.keyboard.press('Enter')
+        sleep(2)
+        if wait_ready(check_page,ref,sha,timeout=30,sleep=sleep):
+            return
+        # Reload the web client so the updated devcontainer.json forwardPorts applies.
+        editor.reload(wait_until='domcontentloaded',timeout=60000)
+        sleep(8)
+        require(wait_ready(check_page,ref,sha,timeout=60,sleep=sleep),
+            'Automatic workspace deployment did not become ready')
+    finally:
+        try:editor.close()
+        except Exception:pass
 
 def ui_report(body,now):
     lines=[s.strip() for s in body.splitlines() if s.strip()]
@@ -177,13 +257,20 @@ def main():
                     b.wait_for_timeout(1500)
             pin=profile/'go-workspace.txt'
             if not pin.is_symlink():pin.write_text(g.url)
+            # Fail closed before any start or chat entry unless official auth,
+            # payer, the $0 usage block and remaining free allowance all hold.
+            verify_owner(b,g,u)
             def check():
                 rec=refresh(b,g,u)
                 return q.remaining(rec['report'],q.utc())
             wake(lambda:q.gh_json(ENDPOINT),check,start)
-            wait_private()
+            ref,sha=branch_release()
             page=context.new_page()
+            if not wait_ready(page,ref,sha,timeout=15):
+                deploy_in_web_terminal(context,page,ref,sha)
+            wait_private()
             join(page)
+            validate_entry(page,ref,sha)
             page.bring_to_front()
             try:serve(page,(b,g,u))
             except Exception:

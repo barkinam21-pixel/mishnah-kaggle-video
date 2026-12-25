@@ -1,3 +1,27 @@
+# Safe one-click deployment/recovery workflow · 2026-12-25
+
+Follow-up to `184dae3b` / `c65588ba` on `hermes-lab-ad71824`. No Codespace start, port forward, paid usage, browser cookie/token read or live deployment in this pass. Existing Codespace remains `Shutdown`.
+
+## Added workflow
+
+- `deploy_pilot.py` (new): runs inside the pulled Codespace workspace; verifies the eight-file bundle and `SHA256SUMS` without network, stages immutable release `releases/<full-ref>`, preserves the previous target as `before-<ref>.py`, atomically repoints `current-chat.py` under `owner-update.lock`, and never touches SQLite, `pilot-work` or the queue. Requires a full 40-hex ref.
+- `pilot_launch.py`: added `verify_owner()` which always fails closed before wake/entry unless official GitHub CLI auth is the owner, the Codespace identity/payer matches, the browser confirms the $0 Usage-blocked budget and Go fallback switches off, all three Go windows are open, and `q.remaining()` reports positive free compute and storage. Previously an already-Available Codespace could skip the allowance check.
+- `branch_release()` computes the exact branch head commit and expected `pilot_chat.py` SHA-256 from GitHub; `wait_ready()` accepts only HTTP 200 `/ready` with matching `X-Hermes-Release`, `X-Hermes-SHA256` and body `true`. The server still reports 503 until port 8765 is verified private.
+- `deploy_in_web_terminal()` opens the existing Codespace in the dedicated owner browser profile (`~/.hermes-owner-browser`, official sign-in only; no cookie/token inspection), opens VS Code web terminal, runs `git pull --ff-only origin hermes-lab-ad71824 && python3 .devcontainer/deploy_pilot.py --ref "$(git rev-parse HEAD)" && bash .devcontainer/pilot-start.sh`, then reloads the editor once to apply `forwardPorts` and waits for the exact release. Failure closes the page and raises; it never reports success without exact `/ready` evidence.
+- After deployment the launcher still requires `wait_private()` and `validate_entry(..., ref, sha)` before opening the chat. No terminal command is requested from Bar.
+
+## Tests (local/offline, mocked; no live Codespace or paid usage)
+
+- `test_pilot_reconnect.py`: all 4 tests pass on Windows, including raw `gh` payloads for missing/public/org/duplicate/ambiguous ports → `verify_port()` false → HTTP 503 on `/entry`, `/home`, `/jobs`, `/ready`, `/memory` and POST `/jobs`; transition to private → `/ready` 200 true and `/home` 200 with `X-Hermes-Page: 1`; public again → 503. Dispatch test confirms a queued job is not sent to `work()` while `port_ok` is clear and dispatches once after private verification.
+- `test_pilot_deploy.py` + `test_pilot_start.py`: 22 tests run, 21 OK, 1 skipped on Windows only because creating symlinks needs elevation (`test_deploy_stages_release_switches_link_and_preserves_data` runs on Linux CI/stage). Covers bundle tamper/missing rejection, ref validation, launcher branch release parsing, exact deploy command, ready polling retries, mocked web-terminal deployment/reload/fail-closed, and `verify_owner` fail-closed cases (wrong user, missing gh, wrong payer, wrong Codespace, zero/NaN allowance, refresh failures). Linux symlink deployment is not executed in this Windows-only check.
+- `pilot_source_guard.py --self-test`: 11/11; eight release sources pass guard.
+
+## Exact remaining blockers before this can be called working
+
+1. Live workspace is still stale (old release `c3ef3fe`; branch head not pulled). The automatic VS Code web terminal deployment above is implemented and mocked only; it has not been exercised against the real Codespace UI. Doing so requires a verified free allowance/$0 block and an owner-signed-in dedicated browser profile. No Codespace wake or port forward was attempted in this pass.
+2. `pilot_launch.serve()` renewal (`owner.transmit`) still uses `gh codespace ssh/cp`; the container has no sshd. Even if entry works, model work pauses after the 180-second owner-observation lifetime unless a non-SSH observation channel is implemented or sshd is enabled in the devcontainer (rebuild would lose the profile home, so not safe without a data migration decision).
+3. Physical Android entry, cold wake with verified allowance, and restart persistence remain unverified.
+
 # Cold-start 404 fix: bind before private-port verification · 2026-12-25
 
 Existing draft PR 35, branch `hermes-lab-ad71824`, new commit `184dae3b3028a3dc461ec2f807c5fff7bd90ca98` on top of `467c645d9744e96a27e09d3cc7e4a0278000c6e0`. No merge, no billing or permission change.
