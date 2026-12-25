@@ -65,3 +65,39 @@ test('changing playtime does not reopen a door, crossing a quest threshold does'
   assert.equal(progressed(state(8,5),state(9,6),tasks),false)
   assert.equal(progressed(state(4,3),{...state(5,3),items:{8:1}},tasks),true)
 })
+test('preflight follows a two-hop supply route, resists locked gates and trusts live observations',()=>{
+  const {atlas,analyze}=require('./planner.js')
+  const command=(code,...parameters)=>({code,parameters,indent:0})
+  const page=(conditions,...list)=>({conditions,list,trigger:0})
+  const common=[null,{list:[command(117,2)]},{list:[command(126,8,0,0,1)]}]
+  const offline=atlas({
+    3:[{id:1,pages:[page({},command(201,0,4,1,1))]}],
+    4:[{id:1,pages:[page({switch1Valid:true,switch1Id:7},command(117,1))]}],
+    5:[{id:2,pages:[page({},command(121,7,7,0))]}]
+  },common)
+  const state={flags:{},vars:{},items:{},self:{}}
+  const memory={maps:{},visits:{}}
+  const data=[2,3,5].map(n=>({event:event(n,201,n),pages:[page({},command(201,0,n,1,1))],index:0}))
+  data.push({event:event(10,101),pages:[page({},command(101)),
+    page({itemValid:true,itemId:8},command(101))],index:0})
+  const first=()=>{const p=analyze(1,data,state,memory,offline,common)
+    return targets(1,p.events,memory,p.goalMaps)[0].id}
+  assert.equal(first(),5)
+  state.flags[7]=true
+  assert.equal(first(),3)
+  // A blocked exit on the active map invalidates an optimistic preflight guess.
+  data[1].event.destination.active=false
+  assert.notEqual(first(),3)
+})
+test('common events resolve nested doors and conditional items without executing scripts',()=>{
+  const {analyze}=require('./planner.js')
+  const cmd=(code,...parameters)=>({code,parameters,indent:0})
+  const common=[null,{list:[cmd(117,2)]},{list:[cmd(201,0,8,1,1)]},
+    {list:[cmd(117,3)]},{list:[cmd(111,8,7),cmd(355,'throw Error()')]}]
+  const data=[1,3,4].map(id=>({event:event(id,117),pages:[{trigger:0,conditions:{},list:[cmd(117,id)]}],index:0}))
+  const memory={}
+  const p=analyze(1,data,{flags:{},vars:{},self:{},items:{}},memory,[],common)
+  assert.deepEqual(memory.graph[1],[8])
+  assert.ok(!p.events.some(e=>e.id===3))
+  assert.deepEqual(memory.tasks['1/4'].pending,[[['item',7]]])
+})

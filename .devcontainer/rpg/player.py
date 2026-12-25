@@ -54,13 +54,69 @@ def game_root(folder):
     raise ValueError('לא נמצאה תיקיית משחק MV או MZ נתמכת.')
 
 
+# Supply only numeric route metadata to the planner. It must also work with
+# encrypted, missing and very large maps using the live bridge alone.
+def catalog(root):
+    import json
+    remaining=96*1024*1024
+    def read(name):
+        nonlocal remaining
+        file=asset(root,ORIGIN+'/data/'+name+'.json')
+        if not file or file.stat().st_size>min(remaining,8*1024*1024):
+            return None
+        remaining-=file.stat().st_size
+        return json.loads(file.read_text(encoding='utf-8-sig'))
+
+    def page_info(page):
+        conditions={k:v for k,v in page['conditions'].items()
+                    if type(v) in (int,bool) or (k=='selfSwitchCh' and v in ('A','B','C','D'))}
+        commands=[]
+        for c in page['list']:
+            if c['code'] in (117,121,126,201,301,302,355,356,357):
+                commands.append(dict(code=c['code'],indent=int(c['indent']),
+                                     parameters=[v if type(v) is int and abs(v)<2**31 else None
+                                                 for v in c['parameters'][:5]]))
+        return dict(trigger=int(page['trigger']),conditions=conditions,list=commands)
+
+    result={}
+    errors=(OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError)
+    try:
+        maps=read('MapInfos')
+        if not isinstance(maps,list):
+            return {}
+    except errors:
+        return {}
+    budget=2*1024*1024
+    for i,info in enumerate(maps[:1000]):
+        if not i or not info or remaining<=0:
+            continue
+        try:
+            data=read(f'Map{i:03}')
+            if not data:
+                continue
+            events=[]
+            for event in data['events']:
+                if not event or type(event['id']) is not int:
+                    continue
+                pages=[page_info(p) for p in event['pages']]
+                if any(c['code'] in (117,121,126,201) for p in pages for c in p['list']):
+                    events.append(dict(id=event['id'],pages=pages))
+            size=len(json.dumps(events))
+            if size<=budget and events:
+                result[str(i)]=events
+                budget-=size
+        except errors:
+            continue
+    return result
+
+
 def script(plugin):
     bridge = plugin.read_bytes().replace(b'\r\n', b'\n')
     if hashlib.sha256(bridge).hexdigest() != BRIDGE_SHA:
         raise ValueError('נדרשת גרסה מאומתת של גשר המשחק 1.0.1.')
     planner = (HERE/'planner.js').read_text(encoding='utf-8')
     runner = (HERE/'runner.js').read_text(encoding='utf-8')
-    return ('() => {\n' + planner + '\n' + runner +
+    return ('(catalog) => {\n' + planner + '\n' + runner +
             '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
 
 
@@ -69,6 +125,7 @@ def launch(folder, plugin, profiles, headless=False):
     from playwright.sync_api import sync_playwright
     root = game_root(folder)
     source = script(plugin)
+    maps = catalog(root)
     profile = profiles / hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
     if (profile.resolve().is_relative_to(root) or profile.resolve().is_relative_to(folder.resolve())
             or root.is_relative_to(profile.resolve()) or profile.is_symlink()
@@ -107,7 +164,8 @@ def launch(folder, plugin, profiles, headless=False):
             page.goto(ORIGIN+'/index.html', wait_until='domcontentloaded', timeout=90000)
             page.wait_for_function('window.SceneManager && SceneManager._scene && !!window.PluginManager',
                                    timeout=90000)
-            page.evaluate(source)
+            page.evaluate(source,maps)
+            del maps
             yield page
         finally:
             ctx.close()

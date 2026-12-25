@@ -65,14 +65,113 @@ function branches(commands,map,id) {
     return result
 }
 
-function analyze(map, data, state, memory) {
+// Inline only declarative common-event calls. Never run a script to predict a
+// route. A recursive, missing or excessively large call chain is not a target.
+function expand(list, common) {
+    if (!list.some(c=>c.code===117)) return list
+    const path=new Set(), result=[]
+    let budget=4096
+    function walk(commands,depth,offset) {
+        if (!Array.isArray(commands) || depth>12) return false
+        for (const c of commands) {
+            if (--budget<0) return false
+            const indent=(c.indent||0)+offset
+            if (c.code!==117) {
+                result.push(offset ? {...c,indent} : c)
+                continue
+            }
+            const id=c.parameters[0]
+            if (!Number.isInteger(id) || path.has(id)) return false
+            path.add(id)
+            if (!walk(common[id]?.list,depth+1,indent)) return false
+            path.delete(id)
+        }
+        return true
+    }
+    return walk(list,0,0) ? result : []
+}
+
+function directDoor(list) {
+    const doors=list.filter(c=>c.code===201)
+    if (doors.length!==1 || doors[0].indent || doors[0].parameters[0]!==0) return null
+    const id=doors[0].parameters[1]
+    return Number.isInteger(id) && id>0 ? {map_id:id} : null
+}
+
+function effects(list) {
+    const gives=[]
+    for (const c of list) {
+        if (c.indent) continue
+        const [id,a,b,d]=c.parameters
+        if (c.code===126 && a===0 && b===0 && d>0) gives.push('item/'+id)
+        if (c.code===121 && b===0 && Number.isSafeInteger(id) && Number.isSafeInteger(a) && a-id<32)
+            for (let i=id;i<=a;i++) gives.push('flag/'+i)
+    }
+    return gives
+}
+
+function atlas(catalog,common) {
+    const result=[]
+    for (const [key,events] of Object.entries(catalog)) {
+        const map=Number(key)
+        for (const event of events) {
+            const pages=event.pages.map(page=>{
+                const gates=conditions(page,map,event.id)
+                const list=expand(page.list,common)
+                if (![0,1,2].includes(page.trigger) ||
+                    list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
+                return {gates,to:directDoor(list)?.map_id,gives:effects(list)}
+            })
+            if (pages.some(p=>p.to || p.gives?.length)) result.push({map,id:event.id,pages})
+        }
+    }
+    return result
+}
+
+// Work backwards from requirements observed in play. Only predict doors on
+// distant maps. Bridge observations always replace the local predictions.
+function supplies(index,map,state,memory,wanted,events) {
+    const sources=new Map(), predicted={}
+    for (const entry of index) {
+        const active=entry.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        if (entry.map!==map && active?.to && !memory.maps?.[entry.map]) {
+            const edges=predicted[entry.map] ||= []
+            if (!edges.includes(active.to)) edges.push(active.to)
+        }
+        for (const page of entry.pages) {
+            if (page!==active && page.gates.every(g=>passed(g,state))) continue
+            for (const gift of page.gives||[]) {
+                if (!sources.has(gift)) sources.set(gift,[])
+                sources.get(gift).push({entry,page})
+            }
+        }
+    }
+    const queue=[...wanted], seen=new Set(), goals=new Set()
+    for (const key of queue) {
+        if (seen.has(key)) continue
+        if (seen.size>=128) break
+        seen.add(key)
+        for (const {entry,page} of sources.get(key)||[]) {
+            const unmet=page.gates.filter(g=>!passed(g,state))
+            if (!unmet.length) {
+                if (entry.map!==map) goals.add(entry.map)
+            } else for (const [kind,id] of unmet) {
+                if (kind==='flag' || kind==='item') queue.push(kind+'/'+id)
+            }
+        }
+    }
+    for (const e of events) e.needed=e.gives.some(k=>seen.has(k))
+    return {goals,predicted}
+}
+
+function analyze(map, data, state, memory, indexData=[], common=[]) {
     const tasks = memory.tasks ||= {}
     const graph = memory.graph ||= {}
     graph[map] = []
     const groups = new Map()
     const events = []
     for (const {event:e,pages,index} of data) {
-        const list = pages[index]?.list || []
+        const list = expand(pages[index]?.list || [],common)
         const source = map+'/'+e.id
         const gates = branches(list,map,e.id)
         const held = gates.filter(g=>passed(g,state))
@@ -83,11 +182,11 @@ function analyze(map, data, state, memory) {
             const needs=conditions(p,map,e.id)
             if (needs.length && needs.every(g=>g[0]!=='actor')) pending.push(needs)
         }
-        if (gates.length && !held.length) pending.push(gates)
+        if (held.length < gates.length) pending.push(gates)
         if (pending.length) tasks[source]={map,pending}
         else delete tasks[source]
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
-        const destination = e.destination?.active === false ? null : e.destination
+        const destination = e.destination?.active === false ? null : e.destination || directDoor(list)
         const to = destination?.map_id
         if (to && to!==map && !graph[map].includes(to)) graph[map].push(to)
         const active = conditions(pages[index],map,e.id)
@@ -102,18 +201,22 @@ function analyze(map, data, state, memory) {
         }
         events.push({...e,destination,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
             gated:active.length>0,group,
-            grants:list.filter(c=>c.code===126 && c.parameters[1]===0).map(c=>c.parameters[0])})
+            gives:effects(list)})
     }
     const goalMaps = new Set(), missing = new Set()
     for (const task of Object.values(tasks)) {
         for (const gates of task.pending) {
             if (gates.every(g=>passed(g,state))) goalMaps.add(task.map)
-            else for (const g of gates) if (g[0]==='item' && !passed(g,state)) missing.add(g[1])
+            else for (const g of gates)
+                if ((g[0]==='item' || g[0]==='flag' && g[2]) && !passed(g,state)) missing.add(g[0]+'/'+g[1])
         }
     }
+    const {goals,predicted}=supplies(indexData,map,state,memory,missing,events)
+    const routes={...predicted,...graph}
+    if (!goalMaps.size) for (const m of goals) goalMaps.add(m)
     for (const e of events) {
         if (e.group?.length>3) e.cluster = Math.min(...e.group)
-        e.needed=e.grants.some(id=>missing.has(id))
+        e.routes=routes
     }
     return {events,goalMaps}
 }
@@ -132,7 +235,7 @@ function distance(start,goals,graph) {
 }
 
 function targets(map, events, memory, goals=new Set()) {
-    const graph=memory.graph||{}
+    const graph=events[0]?.routes||memory.graph||{}
     const distanceHere=distance(map,goals,graph)
     const result = []
     for (const e of events) {
@@ -170,4 +273,4 @@ function targets(map, events, memory, goals=new Set()) {
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed, atlas}

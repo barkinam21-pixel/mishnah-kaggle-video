@@ -263,6 +263,44 @@ function routeEvents(events) {
         return [{event,pages:ev.event().pages,index:ev._pageIndex}]
     })
 }
+// The bridge avoids encounters. Other touch exits can also intercept a route.
+// In that case constrain one straight leg at a time, then observe the map again.
+function approach(target,events,raw) {
+    const goal=events.find(e=>e.id===target.id)
+    const blocked=new Set()
+    const map=$gameMap, width=map.width()
+    const tile=(x,y)=>x+y*width
+    for (const e of events)
+        if (e.id!==target.id && e.trigger!==0 && e.codes.includes(201))
+            blocked.add(tile(e.x,e.y))
+    if (!blocked.size || goal.moving) return null
+    for (const e of raw) if (e.hazard) {
+        blocked.add(tile(e.x,e.y))
+        for (const d of [2,4,6,8])
+            blocked.add(tile(map.roundXWithDirection(e.x,d),map.roundYWithDirection(e.y,d)))
+    }
+    const adjacent=goal.normal_priority
+    const queue=[{x:$gamePlayer.x,y:$gamePlayer.y,dir:0,n:0,straight:true}]
+    const seen=new Set([tile($gamePlayer.x,$gamePlayer.y)])
+    for (const p of queue) {
+        if (map.distance(p.x,p.y,goal.x,goal.y)===(adjacent?1:0)) {
+            if (!p.n || (p.straight && !adjacent && !map.isLoopHorizontal() && !map.isLoopVertical())) return null
+            return {direction:p.dir,steps:Math.min(p.n,12)}
+        }
+        if (seen.size>8192) break
+        for (const d of [2,4,6,8]) {
+            const x=map.roundXWithDirection(p.x,d), y=map.roundYWithDirection(p.y,d)
+            const key=tile(x,y)
+            if (seen.has(key) || blocked.has(key) || !map.isValid(x,y) || !$gamePlayer.canPass(p.x,p.y,d)) continue
+            seen.add(key)
+            const straight=p.straight && (!p.dir || p.dir===d)
+            queue.push({x,y,dir:p.dir||d,n:p.n+Number(straight),straight})
+        }
+    }
+    return false
+}
+
+let indexData
 async function tick() {
     if (!running || busy || pipe?.readyState !== 1 || !pipe.onmessage) return
     const turn = epoch
@@ -337,7 +375,12 @@ async function tick() {
             if (turn !== epoch || !info?.ok) return
             const currentFacts=facts()
             if (!stable(observe()) || $gameMap.mapId()!==id || progressed(state,currentFacts,memory.tasks)) return
-            const plan=analyze(id,routeEvents(info.effect.events),currentFacts,memory)
+            if (!indexData) {
+                indexData=atlas(catalog,window.$dataCommonEvents||[])
+                catalog=null
+                record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
+            }
+            const plan=analyze(id,routeEvents(info.effect.events),currentFacts,memory,indexData,window.$dataCommonEvents||[])
             target = targets(id,plan.events,memory,plan.goalMaps)[0]
             if (!target) {
                 if (recoveries<1 && memory.transient) {
@@ -354,12 +397,17 @@ async function tick() {
             }
             const current = observe()
             if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
-            action = target.action
-            args = {...target.args, avoid_hazard:1}
+            const leg=approach(target,plan.events,info.effect.events)
+            if (leg===false) {
+                failed(id,target,'unreachable_with_avoidance')
+                return
+            }
+            action = leg ? 'walk' : target.action
+            args = {...(leg || target.args), avoid_hazard:1}
         } else if (['shop','gameover','save','load','menu','name'].includes(s.scene)) {
             return pause('נדרשת פעולה ידנית במשחק')
         } else return
-        const label = {go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
+        const label = {walk:'ניווט',go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
         status.textContent = label + (s.map ? ' · מפה '+s.map.id : '')
         const signature = JSON.stringify([action,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
         stuck = signature === previousCommand ? stuck+1 : 0
@@ -385,7 +433,9 @@ async function tick() {
             const after=observe()
             const changed=after?.map?.id && after.map.id!==s.map.id
             const activated=after?.message || after?.choices || changed
-            if (result.status==='done' || activated) {
+            if (action==='walk' && !changed) {
+                if (!result.ok && !activated) failed(s.map.id,target,result.reason||result.status)
+            } else if (result.status==='done' || activated) {
                 memory.visits[target.key]=(memory.visits[target.key]||0)+1
                 pendingTarget={map:s.map.id,id:target.id}
             } else failed(s.map.id,target,result.reason||result.status)

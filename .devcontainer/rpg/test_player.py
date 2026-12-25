@@ -25,5 +25,29 @@ class Boundaries(unittest.TestCase):
             self.assertIsNone(asset(root, ORIGIN+'/js/duplicate.js'))
 
 
+class Preflight(unittest.TestCase):
+    def test_only_routes_no_dialogue_scripts_or_linked_maps(self):
+        from player import catalog
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            data=root/'data'
+            data.mkdir()
+            (data/'MapInfos.json').write_text('[null, {"id":1}, {"id":2}, {"id":3}]')
+            def cmd(code,args):
+                return dict(code=code,indent=0,parameters=args)
+            door=dict(trigger=1,conditions={},list=[
+                cmd(201,[0,4,6,9]),cmd(401,['secret']),cmd(355,['secret'])])
+            payload=json.dumps(dict(events=[None,dict(id=1,pages=[door])]))
+            (data/'Map001.json').write_text(payload)
+            (data/'Map002.json').write_text('malformed')
+            (root/'other.json').write_text(payload)
+            (data/'Map003.json').symlink_to(root/'other.json')
+            plan=catalog(root)
+            self.assertEqual(list(plan),['1'])
+            self.assertNotIn('secret',json.dumps(plan))
+            self.assertEqual(plan['1'][0]['pages'][0]['list'][0],cmd(201,[0,4,6,9]))
+
+
 if __name__ == '__main__':
     unittest.main()
