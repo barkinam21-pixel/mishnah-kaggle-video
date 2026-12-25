@@ -41,8 +41,11 @@ def cli(*args):
     return subprocess.check_output(['gh',*args],env=env,stderr=subprocess.DEVNULL,timeout=30)
 
 def start():
-    # Dashboard reads alone cannot prove private forwarding and a current rollback.
-    raise RuntimeError('Cannot verify private port and recovery while stopped. No start sent.')
+    # wake() calls this only once, after the owner browser verified the $0 budget,
+    # all Go windows and the current allowance, and GitHub CLI verified identity.
+    # The server now binds before privacy verification and serves 503 until port
+    # 8765 is private, so a cold start can recover without manual terminal work.
+    cli('api','-X','POST',ENDPOINT+'/start')
 
 def ui_report(body,now):
     lines=[s.strip() for s in body.splitlines() if s.strip()]
@@ -91,14 +94,16 @@ def refresh(budget,go,usage):
     return observation
 
 def wait_private():
-    for seconds in (1,2,3,4,6,8,10,12):
+    for seconds in (1,2,3,4,6,8,10,12,15,20,25,30):
         if q.private_port(cli('codespace','ports','-c',q.SPACE,'--json','sourcePort,visibility')):return
         time.sleep(seconds)
     raise RuntimeError('Forwarding not ready')
 
 def join(page):
     # Top-level auth can take several redirects. Do not probe /ready cross-site.
-    for i in range(6):
+    # A cold start may take longer than a warm reconnect to register forwarding
+    # and bind the server; keep retrying 404/502/503/504 for up to ~75 seconds.
+    for i in range(12):
         res=page.goto(owner.BASE+'/entry',timeout=45000)
         if res and res.status==200 and res.headers.get('x-hermes-page')=='1':
             page.wait_for_url(owner.BASE+'/home',timeout=15000)
@@ -110,7 +115,7 @@ def join(page):
             page.wait_for_function("typeof csrf==='string' && !!csrf",timeout=16000)
             return
         require(res and res.status in (404,502,503,504) and page.url==owner.BASE+'/entry','Private access failed')
-        page.wait_for_timeout((i+1)*1200)
+        page.wait_for_timeout(min((i+1)*1200,6000))
     raise RuntimeError('Private server not ready')
 
 def renew_due(age,busy,requested):

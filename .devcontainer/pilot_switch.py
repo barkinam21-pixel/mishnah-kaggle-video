@@ -10,7 +10,11 @@ import pilot_quota as quota
 FILES=('pilot_chat.py','pilot_game.py','pilot_quota.py','pilot_media.py','pilot_video.py',
        'coding_syntax.py','coding_wasi_host.py','coding_wasi_guest.py')
 OLD='99db11f3096ac52d6d2becd79b6a91f7fb4b9c7a524e7101bd687c930cc11e6a'
-GUARD='87ea2db940bcb173f0928f0a1977eeb0bc09c25b445a1e77dc96ca77698e86f5'
+# Accepted supervisor scripts: the live c3ef3fe guard and the fixed port-bootstrap guard.
+GUARDS={'87ea2db940bcb173f0928f0a1977eeb0bc09c25b445a1e77dc96ca77698e86f5',
+        '0394371ad6b10906fd4945f1a587e5c8bb877c07b8eca9567acdb141eaaa727d',
+        'd63c540ed00c4dcef895a0e5520a5a130bf63eb4806bae86f543ba0ffcb982c3'}
+GUARD='d63c540ed00c4dcef895a0e5520a5a130bf63eb4806bae86f543ba0ffcb982c3'
 
 def require(ok,reason):
     if not ok:raise RuntimeError(reason)
@@ -243,7 +247,7 @@ def processes(home):
             args=(folder/'cmdline').read_bytes().decode().rstrip('\0').split('\0')
             if len(args)!=3 or Path(args[0]).name!='bash' or args[2]!='--guard':continue
             guard=Path(args[1])
-            if guard.name!='pilot-start.sh' or not guard.is_absolute() or digest(guard)!=GUARD:continue
+            if guard.name!='pilot-start.sh' or not guard.is_absolute() or digest(guard) not in GUARDS:continue
             for proc in Path('/proc').glob('[0-9]*'):
                 child=proc.name
                 try:
@@ -271,7 +275,7 @@ def stop_verified(home,identity):
     raise RuntimeError('guard stop timeout')
 
 def start(home,script,source):
-    require(digest(script)==GUARD,'supervisor digest')
+    require(digest(script) in GUARDS,'supervisor digest')
     subprocess.run(['bash',str(script)],cwd=home,check=True,timeout=10)
     for _ in range(60):
         if ready(source):return processes(home)

@@ -3,6 +3,21 @@ from unittest.mock import patch
 import pilot_chat as p
 
 class Reconnect(unittest.TestCase):
+    def test_private_port_evidence(self):
+        from pilot_quota import private_port
+        self.assertTrue(private_port('[{"sourcePort":8765,"visibility":"private"}]'))
+        self.assertTrue(private_port('[{"sourcePort":3000,"visibility":"public"},{"sourcePort":8765,"visibility":"private"}]'))
+        self.assertFalse(private_port('[{"sourcePort":3000,"visibility":"private"}]'))
+        for bad in ('[{"sourcePort":8765,"visibility":"public"}]',
+                    '[{"sourcePort":8765,"visibility":"org"}]',
+                    '[{"sourcePort":8765,"visibility":"private"},{"sourcePort":8765,"visibility":"private"}]',
+                    '[{"sourcePort":8765,"visibility":"public","visibility":"private"}]',
+                    '[{"sourcePort":3000,"sourcePort":8765,"visibility":"private"}]',
+                    '[{"sourcePort":8765.0,"visibility":"private"}]',
+                    '[{"sourcePort":"8765","visibility":"private"}]',
+                    '[{"sourcePort":8765,"visibility":"private"},{"sourcePort":true,"visibility":"private"}]',
+                    '{"sourcePort":8765,"visibility":"private"}'):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):private_port(bad)
     def test_recovery(self):
         with tempfile.TemporaryDirectory() as d, patch.object(p,'DB',pathlib.Path(d)/'t.db'), patch.object(p,'feed',p.JobFeed()), patch.object(p,'host','localhost:8765',create=True), patch.object(p,'port_ok',threading.Event()):
             with p.db() as c:

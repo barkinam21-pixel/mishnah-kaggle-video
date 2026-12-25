@@ -23,8 +23,6 @@ if [[ ${1:-} != --guard ]]; then
 fi
 exec 9>chat.lock
 flock -n 9 || exit 0
-port_timeout=${PILOT_PORT_CHECK_TIMEOUT:-14}
-[[ $port_timeout =~ ^[1-9][0-9]?$ ]] && (( port_timeout <= 60 )) || exit 1
 child=
 stop_group() {
   local pid=$1
@@ -47,31 +45,12 @@ stop_guard() {
   exit 0
 }
 trap stop_guard HUP INT TERM
-private() {
-  for delay in 0 4 12 30; do
-    sleep "$delay"
-    if timeout --signal=TERM --kill-after=2 "$port_timeout" gh codespace ports -c "$CODESPACE_NAME" --json sourcePort,visibility | python3 -I -c 'import sys,json
-def unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
-rows = json.load(sys.stdin, object_pairs_hook=unique)
-valid = isinstance(rows, list) and all(isinstance(row, dict) and type(row.get("sourcePort")) is int and 1 <= row["sourcePort"] <= 65535 and row.get("visibility") in ("private", "public", "org") for row in rows)
-sys.exit(not valid or [row["visibility"] for row in rows if row["sourcePort"] == 8765] != ["private"])' 2>/dev/null; then
-      return 0
-    fi
-  done
-  return 1
-}
+# The chat process binds 127.0.0.1:8765 before checking GitHub port privacy,
+# so Codespaces can detect and forward a cold-started port. It serves HTTP 503
+# to every route until the port is verified private; never wait for the port
+# list here, because a stopped Codespace has no listener to forward.
 failures=0
 while (( failures < 3 )); do
-  if ! private; then
-    echo 'Private port unavailable. No server started.' >&2
-    exit 1
-  fi
   started=$SECONDS
   setsid python3 -I "$p/current-chat.py" &
   child=$!

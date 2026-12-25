@@ -3,7 +3,13 @@
   "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
   "postCreateCommand": "bash .devcontainer/bootstrap.sh",
   "postStartCommand": "if [ \"$CODESPACE_NAME\" = fluffy-disco-xr9x5v466q99h9qw ]; then bash .devcontainer/pilot-start.sh; else setsid bash .devcontainer/start-hermes-supervisor.sh >/dev/null 2>&1 < /dev/null &\nfi",
-  "forwardPorts": [],
+  "forwardPorts": [8765],
+  "portsAttributes": {
+    "8765": {
+      "label": "Hermes",
+      "onAutoForward": "silent"
+    }
+  },
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
   },

@@ -3433,8 +3433,12 @@ class Handler(BaseHTTPRequestHandler):
 def guard():
     delay=2
     while True:
-        time.sleep(45 if port_ok.is_set() else delay)
-        delay=2 if verify_port() else min(30,delay*2)
+        if verify_port():
+            delay=2
+            time.sleep(45)
+        else:
+            time.sleep(delay)
+            delay=min(30,delay*2)
 def dispatch():
     pool=concurrent.futures.ThreadPoolExecutor(2)
     busy={}
@@ -3469,18 +3473,16 @@ if __name__=='__main__':
     if sys.argv[1:]==['critique']:critique();sys.exit()
     if sys.argv[1:] in (['worker'],['worker','local-art']):agent();sys.exit()
     if P==INSTALL:check_bundle(SOURCE.parent)
-    # Wait before binding or changing tasks, even if port registration is slow.
-    delay=2
-    while not verify_port():
-        time.sleep(delay)
-        delay=min(30,delay*2)
-
     missing=[name for name in ('pilot_game.py','coding_wasi_host.py','coding_wasi_guest.py','coding_syntax.py','pilot_media.py','pilot_video.py')
              if not SOURCE.with_name(name).is_file()]
     if missing:raise RuntimeError('Incomplete release: '+','.join(missing))
     host=os.environ['CODESPACE_NAME']+'-8765.'+os.environ['GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN']
     py=next(INSTALL.glob('installs/*/environments/*/venv/bin/python'))
     W.mkdir(parents=True,exist_ok=True)
+    # Bind before checking private forwarding. Codespaces only registers a forwarded
+    # port after a listener exists; waiting first deadlocked every cold start and
+    # left the public entry URL at HTTP 404. The guard still serves 503 to every
+    # request until GitHub reports port 8765 as private.
     server=ThreadingHTTPServer(('127.0.0.1',8765),Handler)
     with db() as c:
         c.execute('create table if not exists pilot_phase(job integer primary key,label text)')
@@ -3495,7 +3497,9 @@ if __name__=='__main__':
     for number in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM):
         signal.signal(number,stop_all_workers)
     threading.Thread(target=dispatch,daemon=True).start()
-    threading.Thread(target=guard,daemon=True).start()
+    # Print the loopback URL too: Codespaces auto-detects localhost URLs in output.
+    print('http://127.0.0.1:8765',flush=True)
     print('https://'+host,flush=True)
+    threading.Thread(target=guard,daemon=True).start()
     server.serve_forever()
 

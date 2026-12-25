@@ -88,7 +88,7 @@ echo '[{"sourcePort":8765,"visibility":"private"}]'
     # unrelated working-tree copy. Never relax the digest for the rehearsal.
     script=tmp/'pilot-start.sh'
     script.write_bytes(git_file(BASE,'pilot-start.sh'))
-    assert s.digest(script)==s.GUARD
+    assert s.digest(script) in s.GUARDS
     env=dict(PATH=str(tmp)+':'+os.environ['PATH'],HOME=str(tmp),CODESPACE_NAME=q.SPACE,
         GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN='app.github.dev',OPENCODE_GO_API_KEY='fixture-only',LANG='C.UTF-8')
     ref=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
