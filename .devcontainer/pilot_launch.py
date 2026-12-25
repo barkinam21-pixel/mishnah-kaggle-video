@@ -127,6 +127,106 @@ def deploy_in_web_terminal(context,check_page,ref,sha,sleep=time.sleep):
         try:editor.close()
         except Exception:pass
 
+def renew_command(record,ref,nonce):
+    require(re.fullmatch('[a-f0-9]{40}',ref or ''),'Release ref unavailable')
+    require(re.fullmatch('[0-9a-f]{16,64}',nonce or ''),'Renewal nonce invalid')
+    require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9._-]+',q.REPO),'Repository identity')
+    raw=json.dumps(record,separators=(',',':'),ensure_ascii=True).encode('utf-8')
+    require(0<len(raw)<=32768,'Observation payload too large')
+    b64=base64.b64encode(raw).decode('ascii')
+    return ("cd /workspaces/mishnah-kaggle-video/.devcontainer && printf '%s' '"+b64+
+        "' | base64 -d | timeout 25s python3 -I -B pilot_renew.py --workspace /workspaces/mishnah-kaggle-video"
+        " --home \"${HOME}/.agent-cloud-pilot-v11/hermes-go-profile\" --ref "+ref+
+        " --owner "+q.OWNER+" --repo "+q.REPO+" --nonce "+nonce)
+
+def open_renew_terminal(context,sleep=time.sleep):
+    editor=context.new_page()
+    editor.goto('https://'+q.SPACE+'.github.dev/?folder=/workspaces/mishnah-kaggle-video',
+        wait_until='domcontentloaded',timeout=60000)
+    end=time.monotonic()+60
+    while time.monotonic()<end and not editor.url.startswith('https://'+q.SPACE+'.github.dev'):
+        sleep(1)
+    require(editor.url.startswith('https://'+q.SPACE+'.github.dev'),'Codespace web sign-in required in owner browser')
+    editor.locator('.monaco-workbench').wait_for(timeout=60000)
+    sleep(5)
+    editor.keyboard.press('F1');sleep(1)
+    editor.keyboard.insertText('Terminal: Create New Terminal');sleep(1)
+    editor.keyboard.press('Enter');sleep(2)
+    # Best effort: expose terminal text in the DOM for bounded output parsing.
+    editor.keyboard.press('F1');sleep(1)
+    editor.keyboard.insertText('Toggle Screen Reader Accessibility Mode');sleep(1)
+    editor.keyboard.press('Enter');sleep(1)
+    editor.locator('.xterm-screen').first.click(timeout=15000)
+    return editor
+
+def terminal_text(editor):
+    for selector in ('.xterm-accessibility-tree','.xterm-rows','.xterm'):
+        try:
+            value=editor.locator(selector).first.inner_text(timeout=2500)
+            if value and value.strip():return value
+        except Exception:
+            pass
+    return ''
+
+def parse_renew_output(text,nonce,record_time):
+    text=text or ''
+    begin_token='HERMES_BEGIN '+nonce;end_token='HERMES_END '+nonce
+    begins=re.findall(re.escape(begin_token)+r'\b',text)
+    ends=re.findall(re.escape(end_token)+r'\b',text)
+    if len(begins)>1 or len(ends)>1:raise RuntimeError('Ambiguous renewal markers')
+    if len(begins)==0 or len(ends)==0:return None
+    start=text.find(begin_token);stop=text.find(end_token)
+    if stop<start:return None
+    segment=text[start+len(begin_token):stop]
+    meters_count=len(re.findall(r'METERS ',segment))
+    if meters_count==0:raise RuntimeError('Missing renewal METERS output')
+    if meters_count>1:raise RuntimeError('Ambiguous renewal METERS output')
+    compact=''.join(segment.splitlines()).strip()
+    if not compact.startswith('METERS '):raise RuntimeError('Missing renewal METERS output')
+    try:data=q.strict_json(compact[len('METERS '):])
+    except Exception:raise RuntimeError('Invalid renewal METERS JSON')
+    require(isinstance(data,dict) and data.get('eligible') is True and data.get('blocked') is True
+            and data.get('extra')=='off' and data.get('observed')==record_time,'Renewal not eligible')
+    go=data.get('go')
+    require(isinstance(go,dict) and bool(go) and all(isinstance(v,dict) and v.get('open') is True for v in go.values()),
+        'Go window closed')
+    balance=data.get('github')
+    require(isinstance(balance,dict) and all(type(balance.get(k)) in (int,float) and math.isfinite(balance[k])
+            and balance[k]>0 for k in ('core_hours','gb_month')),'Free allowance empty')
+    return data
+
+def renew_via_terminal(context,page,session,record,ref,*,sleep=time.sleep,timeout=35,read_output=terminal_text):
+    require(type(record.get('time')) in (int,float) and math.isfinite(record['time'])
+            and 0<=time.time()-record['time']<90,'Stale renewal observation')
+    nonce=os.urandom(8).hex()
+    command=renew_command(record,ref,nonce)
+    editor=session.get('renew_editor')
+    try:
+        if editor is None or editor.is_closed():
+            editor=open_renew_terminal(context,sleep);session['renew_editor']=editor
+    except Exception:
+        raise
+    try:
+        editor.bring_to_front()
+        editor.locator('.xterm-screen').first.click(timeout=15000)
+        editor.keyboard.insertText(command)
+        editor.keyboard.press('Enter')
+        end=time.monotonic()+timeout
+        while True:
+            data=parse_renew_output(read_output(editor),nonce,record['time'])
+            if data is not None:return data
+            if time.monotonic()>=end:raise RuntimeError('Renewal response missing')
+            sleep(min(.5,max(0,end-time.monotonic())))
+    finally:
+        try:page.bring_to_front()
+        except Exception:pass
+
+def transmit_renewal(context,page,session,record,ref):
+    if os.environ.get('HERMES_RENEW_CHANNEL')=='ssh':
+        owner.transmit(record,{},None,page,session.setdefault('ssh',{}))
+    else:
+        renew_via_terminal(context,page,session,record,ref)
+
 def ui_report(body,now):
     lines=[s.strip() for s in body.splitlines() if s.strip()]
     items=[]
@@ -201,7 +301,7 @@ def join(page):
 def renew_due(age,busy,requested):
     return age>=95 and (busy or requested)
 
-def serve(page,dashboards):
+def serve(page,dashboards,context=None,ref=None):
     session={}
     last=None
     # The launcher only observes two demand bits. It never receives the prompt.
@@ -218,7 +318,7 @@ def serve(page,dashboards):
             if last is None or renew_due(time.time()-last,busy,requested):
                 try:
                     record=refresh(*dashboards)
-                    owner.transmit(record,{},None,page,session)
+                    transmit_renewal(context,page,session,record,ref)
                     last=record['time']
                     page.bring_to_front()
                 except Exception:
@@ -236,7 +336,40 @@ def remembered_go():
             return value
     return owner.CONSOLE
 
+def login_mode():
+    """One-click official owner sign-in into the dedicated browser profile only."""
+    from playwright.sync_api import sync_playwright
+    profile=Path.home()/'.hermes-owner-browser'
+    profile.mkdir(mode=0o700,exist_ok=True)
+    opts={'channel':'msedge'} if sys.platform=='win32' else {'executable_path':shutil.which('chromium')}
+    with sync_playwright() as pw:
+        context=pw.chromium.launch_persistent_context(str(profile),headless=False,locale='en-US',**opts)
+        try:
+            b,g=context.new_page(),context.new_page()
+            b.goto(owner.BUDGETS)
+            g.goto(remembered_go())
+            print('Hermes sign-in: use the official GitHub and OpenCode pages in this window.',flush=True)
+            end=time.monotonic()+300
+            while True:
+                try:
+                    owner.screens(b,g)
+                    break
+                except Exception:
+                    require(time.monotonic()<end,'Sign in to GitHub and the OpenCode Go workspace in the opened window')
+                    b.wait_for_timeout(1500)
+            pin=profile/'go-workspace.txt'
+            if not pin.is_symlink():pin.write_text(g.url)
+            print('Official owner sign-in verified. This window will close.',flush=True)
+            b.wait_for_timeout(2000)
+        finally:context.close()
+
 def main():
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--login',action='store_true')
+    args=parser.parse_args()
+    if args.login:
+        login_mode();return
     from playwright.sync_api import sync_playwright
     require(q.gh_json('user')['login']==q.OWNER,'Wrong GitHub CLI account')
     profile=Path.home()/'.hermes-owner-browser'
@@ -272,7 +405,7 @@ def main():
             join(page)
             validate_entry(page,ref,sha)
             page.bring_to_front()
-            try:serve(page,(b,g,u))
+            try:serve(page,(b,g,u),context,ref)
             except Exception:
                 print('Owner renewal unavailable. The current chat remains open. No automatic retry.',flush=True)
                 while not page.is_closed():page.wait_for_timeout(2000)

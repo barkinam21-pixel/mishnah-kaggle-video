@@ -374,6 +374,12 @@ def rollback(home,script,old,new):
     require(ready(old),'rollback readiness')
     print('RESTORED '+old.parent.name,flush=True)
 
+def record_meters(home,observation):
+    """Install one owner observation and return the recomputed meter status."""
+    require(home.is_dir() and not home.is_symlink(),'profile')
+    quota.install_observation(home,observation)
+    return quota.status()
+
 def main():
     import fcntl
     os.umask(0o077)
@@ -383,8 +389,7 @@ def main():
     with (home/'owner-update.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         packet=json.loads(sys.stdin.readline(2000000))
-        quota.install_observation(home,packet['observation'])
-        info=quota.status()
+        info=record_meters(home,packet['observation'])
         print('METERS '+json.dumps(info),flush=True)
         if len(sys.argv)==3 and sys.argv[1]=='--activate':
             activate(home,sys.argv[2],packet)

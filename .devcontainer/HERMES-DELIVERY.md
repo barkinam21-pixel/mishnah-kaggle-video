@@ -1,3 +1,33 @@
+# Owner-terminal quota renewal and one-click official login · 2026-12-25
+
+Follow-up on the 180-second renewal blocker. No Codespace wake, SSH daemon/rebuild, paid usage, browser cookie/token read or public endpoint. Live Codespace was not touched in this pass.
+
+## Renewal through the existing owner-authenticated VS Code web terminal
+
+- New `pilot_renew.py` runs inside the workspace after the fixed release is deployed. It accepts only one non-secret observation JSON object on stdin (max 65,536 bytes), explicitly UTF-8, strict JSON with unique keys, exact key set `{time,user,budget,workspace,control,state,report}`, owner `barkinam21-pixel`, freshness `0 <= now - time < 90`, `Codespaces $0.00 Usage blocked`, Go fallback switch `state:false` (`Use balance`/`Extra usage`), valid workspace ID, and positive reported free compute/storage. It never accepts commands, activation flags, arbitrary files or tokens.
+- Before installing evidence it verifies the exact codespace (`CODESPACE_NAME == fluffy-disco...`), workspace path `.devcontainer`, git remote is `barkinam21-pixel/mishnah-kaggle-video`, branch `hermes-lab-ad71824`, `HEAD == ref` supplied by the launcher, helper files have no git modifications, `current-chat.py` points to `releases/<ref>/pilot_chat.py`, and all eight release files plus `SHA256SUMS` match the workspace bytes. It then calls the verified workspace `pilot_switch.record_meters()` (`pilot_quota.install_observation` + `pilot_quota.status`), preserving 180-second expiry and all Go/zero-budget checks.
+- `pilot_switch.record_meters()` shares the exact existing install+status path used by `pilot_switch.main`; the SSH path remains available via `HERMES_RENEW_CHANNEL=ssh` but is not the default and no longer blocks renewal.
+- `pilot_launch.py` sends the observation only by typing a bounded command into the existing official owner-authenticated VS Code web terminal (`~/.hermes-owner-browser`, same profile as budget checks; no cookie/token inspection). Command uses `printf '%s' <base64> | base64 -d | timeout 25s python3 -I -B pilot_renew.py --workspace ... --home ... --ref ... --owner ... --repo ... --nonce ...` (base64 alphabet only; all other arguments validated). Output must contain exactly one `HERMES_BEGIN <nonce>` / `HERMES_END <nonce>` pair and exactly one `METERS` JSON line inside it, with exact `observed == record.time`, `eligible:true`, `blocked:true`, `extra:'off'`, all Go windows open and positive free compute/storage. Missing, duplicate, malformed, stale or ineligible output fails closed. Polling is bounded (35 s launcher, 25 s terminal command); terminal editor is reused across renewals. No HTTP route accepts observations; no public endpoint was added.
+- Launcher still maintains 90-second freshness before send and the 180-second expiry from `pilot_quota.worker_window`; renewal is only demand-driven (`renew_due`) and never queues or runs a model task itself. Existing 503 privacy gate and dispatch gating are unchanged.
+
+## One-click official login option for Bar
+
+- `pilot_launch.py --login`: opens the dedicated owner Edge profile at the official GitHub billing page and OpenCode Go console, waits up to 300 seconds for the existing `owner.screens()` checks (owner meta login, single `$0.00 Usage blocked` Codespaces row, visible Go fallback switches off), saves the Go workspace pin, and exits without waking a Codespace, deploying or opening a terminal.
+- `Hermes-Login.cmd` was added in the Hermes project folder and a one-click copy `Hermes Login.cmd` was placed on Bar's Desktop. It uses the existing Playwright-enabled Python (`%LOCALAPPDATA%\Hermes\Verify-ec30ed2\verify-env\Scripts\python.exe`) with `--login`; no shell commands are requested from Bar.
+
+## Offline/mock tests run (Windows)
+
+- `test_pilot_renew.py` (new): 11 tests, 10 OK, 1 skipped only on Windows symlink creation privilege. Covers valid/stale/future observation, wrong owner/keys/budget/state/control/workspace/report/empty allowance, duplicate JSON keys, oversized input, identity/nonce mismatches, no activation call, exact workspace/ref/branch/remote/dirty/release mismatch checks (symlink case skipped on Windows), unique/wrapped METERS success, missing/ambiguous markers, duplicate METERS, invalid JSON, ineligible/observed mismatch/closed Go/zero allowance, command payload exactness (no `--activate`, no `curl`, no `ssh`), stale rejection before terminal, partial-output recovery, terminal reuse, timeout/ambiguity fail-closed, SSH channel preservation, and mocked one-click login mode verifying screens without wake/deploy/terminal.
+- Combined run `test_pilot_renew test_pilot_deploy test_pilot_reconnect test_pilot_start`: 37 tests run, 35 OK, 2 skipped (both Windows symlink privilege; run on Linux stage). `pilot_source_guard.py --self-test` 11/11 and eight release files passed.
+
+## Remaining live-unverified (exact)
+
+1. VS Code web terminal automation (`open_renew_terminal`, command-palette terminal creation, best-effort screen-reader DOM toggle, reading `.xterm-accessibility-tree`/`.xterm-rows`) is mocked only; real DOM/wrapping/height and panel selectors have not been exercised.
+2. Live deployment remains stale (workspace/old release `c3ef3fe`); automatic web-terminal deployment and renewal both require verified free allowance/$0 budget and Bar's authorization before touching the Codespace. No Codespace was started or port-forwarded here.
+3. One-click login mode has not been clicked live with Bar's account; dedicated owner browser profile does not yet exist on this PC.
+4. Actual 95-second demand renewal against the running server, 180-second expiry preservation, browser focus switching, and multi-renewal stability are unverified live.
+5. Physical Android entry and physical-device cold resume remain unverified; no change to Oracle/other hosts.
+
 # Safe one-click deployment/recovery workflow · 2026-12-25
 
 Follow-up to `184dae3b` / `c65588ba` on `hermes-lab-ad71824`. No Codespace start, port forward, paid usage, browser cookie/token read or live deployment in this pass. Existing Codespace remains `Shutdown`.
