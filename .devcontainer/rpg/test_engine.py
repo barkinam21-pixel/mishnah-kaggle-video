@@ -135,10 +135,68 @@ def damaged_snapshot(source,plugin):
             page.wait_for_function("hermesRPG.report().facts?.flags[2]===true",timeout=90000)
             print('recovered from invalid latest snapshot and completed handoff',flush=True)
 
+def door_counter(source,plugin):
+    # Every transfer increments a variable. Only the third crossing opens
+    # a quest page. Subsequent crossings alone must never reset loop limits.
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        game=root/'neutral'
+        scenario(source,game)
+        for n,door_id in [(1,2),(3,3)]:
+            path=game/'data'/('Map%03d.json'%n)
+            data=json.loads(path.read_text(encoding='utf-8'))
+            door=data['events'][door_id]
+            door['id']=1
+            door['pages']=door['pages'][:1]
+            door['pages'][0]['list'].insert(0,command(122,1,1,1,0,1))
+            if n==1:
+                door['pages'][0].update(trigger=0,priorityType=1)
+            npc=data['events'][2]
+            data['events']=[None,door]
+            if n==3:
+                npc['pages'][1]['conditions'].update(switch1Valid=False,variableValid=True,
+                                                   variableId=1,variableValue=3)
+                data['events'].append(npc)
+            if (game/'js'/'rmmz_core.js').is_file():
+                # A parallel clock keeps ticking while the door is being planned.
+                clock=copy.deepcopy(door)
+                clock.update(id=len(data['events']),x=1,y=1)
+                clock['pages'][0].update(priorityType=0,trigger=4,
+                    list=[command(122,2,2,1,0,1),command(230,2),command(0)])
+                data['events'].append(clock)
+            write(path,data)
+        with launch(game,plugin,root/'profiles',True) as page:
+            page.on('pageerror',lambda e:print('engine error',e.name,e.message[:120],flush=True))
+            for _ in range(45):
+                page.wait_for_timeout(3000)
+                status=page.evaluate('''() => {
+                    const r=hermesRPG.report()
+                    return [r.running,r.log.slice(-2),window.$gameVariables?.value(1),
+                            window.$gameVariables?.value(2),__MV_AI_BRIDGE__.job()]
+                }''')
+                print(status,flush=True)
+                if not status[0] or (status[2] or 0)>8:break
+            r=page.evaluate('hermesRPG.report()')
+            print('counter',r['facts'],r['maps'],r['log'][-1],flush=True)
+            assert not r['running'] and r['log'][-1]['message'].startswith('אין יעד חדש')
+            assert r['facts']['flags']['3'] and 3<=r['facts']['vars']['1']<=8
+            if (game/'js'/'rmmz_core.js').is_file():
+                assert r['facts']['vars']['2']>8
+            assert not any(row['event']=='error' for row in r['log'])
+
+        if (game/'js'/'rmmz_core.js').is_file():
+            with launch(game,plugin,root/'profiles',True) as page:
+                page.wait_for_function("hermesRPG.report().log.some(e=>e.event==='load')",timeout=45000)
+                restored=page.evaluate('hermesRPG.report()')
+                assert not any(e['event']=='recover' for e in restored['log'])
+                assert restored['facts']['flags']['3']
+                print('latest save restored while parallel event was active',flush=True)
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('game',type=Path)
     parser.add_argument('plugin',type=Path)
     parser.add_argument('--damaged',action='store_true')
+    parser.add_argument('--counter',action='store_true')
     args=parser.parse_args()
-    (damaged_snapshot if args.damaged else exercise)(args.game,args.plugin)
+    (door_counter if args.counter else damaged_snapshot if args.damaged else exercise)(args.game,args.plugin)

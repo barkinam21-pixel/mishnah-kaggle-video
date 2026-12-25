@@ -32,6 +32,15 @@ function passed(condition, state) {
     return false
 }
 
+// Clocks and step counters can change on every frame. Reopen previously
+// exhausted routes only when a variable crosses an observed quest threshold.
+function progressed(before, after, tasks = {}) {
+    if (!before) return true
+    if (['items','flags','self'].some(key=>JSON.stringify(before[key])!==JSON.stringify(after[key]))) return true
+    return Object.values(tasks).some(task=>task.pending.some(gates=>gates.some(g=>
+        g[0]==='var' && passed(g,before)!==passed(g,after))))
+}
+
 function conditions(page, map, id) {
     const p = page.conditions, out = []
     for (const k of ['switch1','switch2'])
@@ -161,4 +170,4 @@ function targets(map, events, memory, goals=new Set()) {
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed}

@@ -56,3 +56,12 @@ test('skip locked exits and return after acquisition, with no event id assumptio
   assert.ok(passed(['var',4,1,2],state))
   assert.equal(choose(['Comprar'],{prefer:['Comprar']}),null)
 })
+test('changing playtime does not reopen a door, crossing a quest threshold does',()=>{
+  const {progressed}=require('./planner.js')
+  const tasks={'4/1':{map:4,pending:[[['var',3,1,5]]]}}
+  const state=(timer,count)=>({items:{},flags:{},self:{},vars:{2:timer,3:count}})
+  assert.equal(progressed(state(3,3),state(8,4),tasks),false)
+  assert.equal(progressed(state(8,4),state(9,5),tasks),true)
+  assert.equal(progressed(state(8,5),state(9,6),tasks),false)
+  assert.equal(progressed(state(4,3),{...state(5,3),items:{8:1}},tasks),true)
+})

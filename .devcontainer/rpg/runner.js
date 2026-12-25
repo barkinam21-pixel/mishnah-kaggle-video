@@ -59,7 +59,7 @@ function facts() {
 function observeProgress(map) {
     const state=facts()
     const token=JSON.stringify(state)
-    if (lastProgressToken && token!==lastProgressToken) {
+    if (lastProgressToken && token!==lastProgressToken && progressed(lastFacts,state,memory.tasks)) {
         const changes={}
         for (const key of ['flags','items','vars','self']) {
             const old=lastFacts[key], now=state[key]
@@ -217,18 +217,18 @@ async function checkpoint(s) {
     if (!$gameSystem.isSaveEnabled() || !stable(observe())) return
     const slot = memory.slot === 1 ? 2 : 1
     $gameSystem.onBeforeSave()
+    // MZ serializes immediately but finishes the write asynchronously.
+    // A parallel map event can change the state before that promise resolves.
+    const snapshot = {slot, items:inventory(), facts:facts(), version:$dataSystem.versionId,
+        position:[$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y]}
     const result = await DataManager.saveGame(slot)
     if (result === false) throw Error('save')
     const previous=localStorage.getItem(marker)
     if (previous) localStorage.setItem(marker+'-previous',previous)
-    memory.slot = slot
-    memory.items = inventory()
-    memory.version = $dataSystem.versionId
-    memory.position = [s.map.id,s.player.x,s.player.y]
-    memory.facts = facts()
+    Object.assign(memory,snapshot)
     localStorage.setItem(marker, JSON.stringify(memory))
     lastSave = Date.now()
-    record('save',{slot, map:s.map.id, steps:memory.steps, items:inventory()})
+    record('save',{slot, map:s.map.id, steps:memory.steps, items:snapshot.items})
 }
 
 async function restore(saved) {
@@ -331,12 +331,13 @@ async function tick() {
                 memory.map = id
                 memory.maps[id] = (memory.maps[id] || 0) + 1
             }
-            if (newMap || JSON.stringify(memory.facts)!==lastProgressToken || Date.now()-lastSave > 30000) await checkpoint(s)
+            if (newMap || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30000) await checkpoint(s)
             if (turn !== epoch || !stable(observe())) return
             const info = await call('list_events')
             if (turn !== epoch || !info?.ok) return
-            if (!stable(observe()) || $gameMap.mapId()!==id || JSON.stringify(facts())!==lastProgressToken) return
-            const plan=analyze(id,routeEvents(info.effect.events),state,memory)
+            const currentFacts=facts()
+            if (!stable(observe()) || $gameMap.mapId()!==id || progressed(state,currentFacts,memory.tasks)) return
+            const plan=analyze(id,routeEvents(info.effect.events),currentFacts,memory)
             target = targets(id,plan.events,memory,plan.goalMaps)[0]
             if (!target) {
                 if (recoveries<1 && memory.transient) {
