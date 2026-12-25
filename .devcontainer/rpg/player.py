@@ -1,0 +1,151 @@
+"""Run a locally installed MV/MZ web build with isolated save slots and no game server."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import mimetypes
+import tempfile
+import os
+from pathlib import Path
+import shutil
+import stat
+from urllib.parse import urlsplit, unquote
+
+HERE = Path(__file__).resolve().parent
+ORIGIN = "https://hermes-rpg.invalid"
+BRIDGE_SHA = "d348094f486abe4cd3940560566484509bb31b4c4c42b47334fa4aa15a06b8b2"
+ROOTS = {"js", "css", "data", "fonts", "icon", "img", "audio", "movies", "effects"}
+SUFFIXES = set((".js .css .json .woff .woff2 .eot .ttf .otf .png .jpg .jpeg .webp .ogg .m4a "
+                ".webm .mp4 .rpgmvp .rpgmvo .rpgmvm .png_ .ogg_ .m4a_ .wasm .efkefc").split())
+CSP = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-eval' 'unsafe-inline'; "
+       "style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; "
+       "object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'")
+
+
+def asset(root, url):
+    if not url.startswith(ORIGIN + '/'):
+        return None
+    name = unquote(urlsplit(url).path[1:])
+    parts = name.split('/')
+    if name != 'index.html' and not (parts[0] in ROOTS and Path(name).suffix.lower() in SUFFIXES):
+        return None
+    path = root
+    try:
+        for part in parts:
+            if not part or part.startswith('.') or part.rstrip(' .') != part or any(c in part for c in '\\:\0'):
+                return None
+            path = path / part
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 1024:
+                return None
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve().is_relative_to(root):
+            return path
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def game_root(folder):
+    for root in (folder.resolve(), folder.resolve()/'www'):
+        if root.is_symlink() or root.resolve()!=root:
+            continue
+        if (asset(root, ORIGIN+'/index.html') and asset(root, ORIGIN+'/data/System.json')
+                and any(asset(root, ORIGIN+'/js/'+core) for core in ('rpg_core.js','rmmz_core.js'))):
+            return root
+    raise ValueError('לא נמצאה תיקיית משחק MV או MZ נתמכת.')
+
+
+def script(plugin):
+    bridge = plugin.read_bytes().replace(b'\r\n', b'\n')
+    if hashlib.sha256(bridge).hexdigest() != BRIDGE_SHA:
+        raise ValueError('נדרשת גרסה מאומתת של גשר המשחק 1.0.1.')
+    planner = (HERE/'planner.js').read_text(encoding='utf-8')
+    runner = (HERE/'runner.js').read_text(encoding='utf-8')
+    return ('() => {\n' + planner + '\n' + runner +
+            '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
+
+
+@contextmanager
+def launch(folder, plugin, profiles, headless=False):
+    from playwright.sync_api import sync_playwright
+    root = game_root(folder)
+    source = script(plugin)
+    profile = profiles / hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
+    if (profile.resolve().is_relative_to(root) or profile.resolve().is_relative_to(folder.resolve())
+            or root.is_relative_to(profile.resolve()) or profile.is_symlink()
+            or profile.resolve()!=profile.absolute()):
+        raise ValueError('יש לשמור את הפרופיל מחוץ לתיקיית המשחק.')
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def serve(route):
+        req = route.request
+        # Use only the pinned bridge inside the isolated browser. Avoid registering
+        # a second networked instance in a game with a pre-installed plugin.
+        if req.method=='GET' and req.url.startswith(ORIGIN+'/') and unquote(urlsplit(req.url).path).lower()=='/js/plugins/mv_ai_bridge.js':
+            return route.fulfill(body='/* Provided in memory */',content_type='application/javascript')
+        path = asset(root, req.url)
+        if req.method != 'GET' or not path:
+            return route.abort('blockedbyclient')
+        mime = {'.js':'application/javascript', '.wasm':'application/wasm'}.get(path.suffix)
+        route.fulfill(path=path, content_type=mime or mimetypes.guess_type(path)[0] or 'application/octet-stream',
+                      headers={'Content-Security-Policy':CSP, 'Cache-Control':'no-store'})
+
+    with sync_playwright() as p:
+        browser = {'channel':'chrome'} if os.name == 'nt' else {'executable_path':shutil.which('chromium')}
+        ctx = p.chromium.launch_persistent_context(
+            profile, **browser, headless=headless, chromium_sandbox=True,
+            service_workers='block', accept_downloads=False, offline=True,
+            args=['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
+                  '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                  '--mute-audio'] if headless else ['--disable-background-timer-throttling',
+                  '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
+        try:
+            ctx.route('**/*', serve)
+            ctx.route_web_socket('**/*', lambda ws: ws.close())
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            ctx.on('page', lambda other: other.close() if other != page else None)
+            page.on('filechooser', lambda fc: fc.set_files([]))
+            page.goto(ORIGIN+'/index.html', wait_until='domcontentloaded', timeout=90000)
+            page.wait_for_function('window.SceneManager && SceneManager._scene && !!window.PluginManager',
+                                   timeout=90000)
+            page.evaluate(source)
+            yield page
+        finally:
+            ctx.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('game', type=Path, nargs='?')
+    parser.add_argument('--resume', action='store_true',help='Reopen the last selected game')
+    parser.add_argument('--plugin', type=Path, default=HERE/'MV_AI_Bridge.js')
+    args = parser.parse_args()
+    profiles = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'profiles'
+    last = profiles.parent/'last-game.txt'
+    if args.resume and last.is_file() and not last.is_symlink():
+        saved = Path(last.read_text(encoding='utf-8'))
+        if saved.is_absolute() and saved.is_dir():
+            args.game = saved
+    if not args.game:
+        from tkinter import filedialog
+        selected = filedialog.askdirectory(title='בחירת תיקיית משחק RPG Maker מותקן')
+        if not selected:
+            return
+        args.game = Path(selected)
+    try:
+        with launch(args.game, args.plugin, profiles) as page:
+            with tempfile.NamedTemporaryFile(dir=profiles.parent, mode='w', encoding='utf-8',delete=False) as temp:
+                temp.write(str(args.game.resolve()))
+            os.replace(temp.name,last)
+            # Use the regular browser close event. No global hotkeys or desktop input.
+            try:
+                page.wait_for_event('close', timeout=0)
+            except Exception:
+                if not page.is_closed():raise
+    except Exception:
+        from tkinter import messagebox
+        messagebox.showerror('Hermes RPG', 'המשחק לא נטען. ודאו שהחלון הקודם סגור ושהמשחק תומך בדפדפן.')
+        raise
+
+
+if __name__ == '__main__':
+    main()

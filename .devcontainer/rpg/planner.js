@@ -1,0 +1,164 @@
+// Pure policy shared by both engines. No dialogue or save ever leaves this browser.
+'use strict'
+
+function choose(labels, preferences) {
+    const normalize = s => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase()
+    const blocked = /\b(?:buy|sell|pay|erase|quit|overwrite|delete|discard|purchase|comprar|vender|pagar|apagar|excluir)\b|מחוק|מחיקה|קני[יה]|לקנות|מכור|תשלום|לשלם|צא מהמשחק/iu
+    const avoid = (preferences.avoid || []).map(normalize)
+    const names = labels.map(normalize)
+    for (const name of (preferences.prefer || []).map(normalize)) {
+        if (!name || avoid.includes(name) || blocked.test(name)) continue
+        // Some games render a changing numerical value after the option name.
+        const base = n => n.replace(/\s*->\s*\d+$/, '')
+        const hits = names.flatMap((n,i) => name === n || name === base(n) ? [i] : [])
+        if (hits.length === 1) {
+            const n = names[hits[0]]
+            if (!blocked.test(n) && !avoid.includes(n) && !avoid.includes(base(n))) return hits[0]
+        }
+    }
+    return null
+}
+
+// Inspect only live engine data. Never evaluate game scripts or change event flags.
+function passed(condition, state) {
+    const [kind,id,op,value] = condition
+    if (kind === 'item') return (state.items[id] || 0) >= (op || 1)
+    if (kind === 'flag') return !!state.flags[id] === op
+    if (kind === 'self') return !!state.self[id] === op
+    if (kind === 'var') {
+        const x = state.vars[id] ?? 0
+        return [x===value,x>=value,x<=value,x>value,x<value,x!==value][op] === true
+    }
+    return false
+}
+
+function conditions(page, map, id) {
+    const p = page.conditions, out = []
+    for (const k of ['switch1','switch2'])
+        if (p[k+'Valid']) out.push(['flag',p[k+'Id'],true])
+    if (p.itemValid) out.push(['item',p.itemId])
+    if (p.variableValid) out.push(['var',p.variableId,1,p.variableValue])
+    if (p.selfSwitchValid) out.push(['self',[map,id,p.selfSwitchCh].join(','),true])
+    if (p.actorValid) out.push(['actor',p.actorId])
+    return out
+}
+
+function branches(commands,map,id) {
+    const result = []
+    for (const command of commands) {
+        if (command.code !== 111) continue
+        const [kind,key,a,b,op] = command.parameters
+        if (kind === 8) result.push(['item',key])
+        if (kind === 0) result.push(['flag',key,a===0])
+        if (kind === 1 && a === 0) result.push(['var',key,op,b])
+        if (kind === 2) result.push(['self',[map,id,key].join(','),a===0])
+    }
+    return result
+}
+
+function analyze(map, data, state, memory) {
+    const tasks = memory.tasks ||= {}
+    const graph = memory.graph ||= {}
+    graph[map] = []
+    const groups = new Map()
+    const events = []
+    for (const {event:e,pages,index} of data) {
+        const list = pages[index]?.list || []
+        const source = map+'/'+e.id
+        const gates = branches(list,map,e.id)
+        const held = gates.filter(g=>passed(g,state))
+        const pending = []
+        for (let i=index+1; i<pages.length; i++) {
+            const p=pages[i]
+            if (![0,1,2].includes(p.trigger) || !p.list.some(c=>c.code>0)) continue
+            const needs=conditions(p,map,e.id)
+            if (needs.length && needs.every(g=>g[0]!=='actor')) pending.push(needs)
+        }
+        if (gates.length && !held.length) pending.push(gates)
+        if (pending.length) tasks[source]={map,pending}
+        else delete tasks[source]
+        if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
+        const destination = e.destination?.active === false ? null : e.destination
+        const to = destination?.map_id
+        if (to && to!==map && !graph[map].includes(to)) graph[map].push(to)
+        const active = conditions(pages[index],map,e.id)
+        const codes = list.map(c=>c.code)
+        const groupable = !to && !codes.some(n=>[123,214,355,356,357].includes(n))
+        let group
+        if (groupable) {
+            const fingerprint=JSON.stringify([index,e.trigger,list])
+            if (!groups.has(fingerprint)) groups.set(fingerprint,[])
+            group=groups.get(fingerprint)
+            group.push(e.id)
+        }
+        events.push({...e,destination,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
+            gated:active.length>0,group,
+            grants:list.filter(c=>c.code===126 && c.parameters[1]===0).map(c=>c.parameters[0])})
+    }
+    const goalMaps = new Set(), missing = new Set()
+    for (const task of Object.values(tasks)) {
+        for (const gates of task.pending) {
+            if (gates.every(g=>passed(g,state))) goalMaps.add(task.map)
+            else for (const g of gates) if (g[0]==='item' && !passed(g,state)) missing.add(g[1])
+        }
+    }
+    for (const e of events) {
+        if (e.group?.length>3) e.cluster = Math.min(...e.group)
+        e.needed=e.grants.some(id=>missing.has(id))
+    }
+    return {events,goalMaps}
+}
+
+function distance(start,goals,graph) {
+    if (!goals.size) return Infinity
+    const queue=[[start,0]],seen=new Set([start])
+    for (const [map,d] of queue) {
+        if (goals.has(map)) return d
+        for (const n of graph[map] || []) if (!seen.has(n)) {
+            seen.add(n)
+            queue.push([n,d+1])
+        }
+    }
+    return Infinity
+}
+
+function targets(map, events, memory, goals=new Set()) {
+    const graph=memory.graph||{}
+    const distanceHere=distance(map,goals,graph)
+    const result = []
+    for (const e of events) {
+        if (e.hazard || !e.commands || e.codes.includes(302)) continue
+        const touch = e.trigger === 1 || e.trigger === 2
+        if (e.trigger !== 0 && !touch) continue
+        const to = e.destination?.map_id
+        const via = to && to!==map && !goals.has(map) ? distance(to,goals,graph) : Infinity
+        const returnPath = Number.isFinite(via) && via < distanceHere
+        const key = [map, e.cluster || e.id, e.pageIndex, ...(e.held || [])].join('/')+(to?'/door':'')
+        const edge = to && map+'/'+to
+        if ((memory.failed?.[map+'/'+e.id+'/'+key] || 0) >= 2) continue
+        const crossed = memory.edges?.[edge] || 0
+        if (crossed >= (returnPath ? 4 : 2)) continue
+        const tries = memory.visits[key] || 0
+        if (tries >= (returnPath ? 4 : to ? 2 : 1)) continue
+        // Prefer current quest conditions and rewards over generic conversations.
+        // A page with conditional transfers can be a dialogue, not a door.
+        const score = (e.balloon ? 70 : 0)
+            + (returnPath ? 240 : 0) + (e.needed ? 200 : 0) + (e.gated ? 95 : 0)
+            - (e.cluster && !e.held.length && e.requirements.length ? 190 : 0)
+            - (memory.failed?.[map+'/'+e.id+'/'+key] || 0)*50
+            - crossed*45
+            + (e.codes.some(c => [126,127,128].includes(c)) ? 60 : 0)
+            + (e.codes.some(c => [121,122,123,129].includes(c)) ? 25 : 0)
+            + (e.requirements?.length ? (e.held.length === e.requirements.length ? 90 : 28) : 0)
+            + (e.codes.includes(101) ? 15 : 0)
+            + (to && !memory.maps[to] ? 12 : 0)
+            - (to && memory.from === to ? 25 : 0)
+            - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
+            - tries * 80 - Math.min(e.distance,1000) / 100
+        result.push({key, id:e.id, score, to, action:touch?'go_to':'talk_to',
+            args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
+    }
+    return result.sort((a,b) => b.score - a.score || a.id - b.id)
+}
+
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed}

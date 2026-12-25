@@ -1,0 +1,409 @@
+// The verified game plugin runs unchanged. Its WebSocket constructor is scoped
+// to this closure, so observations and commands never open a network socket.
+// MV exposes this guard on SceneManager, MZ 1.7 exposes it on the scene.
+// The bridge checks it before freezing. During a load the new scene does
+// not yet have its message window and calling Scene_Map.isBusy would crash.
+if (Utils.RPGMAKER_NAME==='MZ' && typeof SceneManager.isCurrentSceneStarted!=='function') {
+    SceneManager.isCurrentSceneStarted=()=>SceneManager._scene?.isStarted?.()===true
+}
+let pipe, seq = 0, pending = null, epoch = 0, running = false, busy = false
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+class LocalPipe {
+    constructor() {
+        pipe = this
+        this.readyState = 1
+        setTimeout(() => this.onopen?.(), 0)
+    }
+    send(text) {
+        const packet = JSON.parse(text)
+        if (packet.t === 'reply' && pending && pending.id === packet.id)
+            pending.done(packet.result)
+    }
+    close() {
+        this.readyState = 3
+        pending?.done(null)
+        this.onclose?.()
+    }
+}
+
+function call(action, args = {}) {
+    if (!running || pipe?.readyState !== 1 || pending) return Promise.resolve(null)
+    return new Promise(resolve => {
+        const id = ++seq
+        const timer = setTimeout(() => {
+            record('replan',{reason:'bridge_timeout'})
+            pipe.close()
+        }, 18000)
+        pending = {id, done(result) {
+            clearTimeout(timer)
+            pending = null
+            resolve(result)
+        }}
+        pipe.onmessage({data:JSON.stringify({t:'cmd', id, action, args:{timeout_ms:14000, ...args}})})
+    })
+}
+
+const marker = 'hermes-rpg-save-v1'
+const prefKey = 'hermes-rpg-preferences-v1'
+const preferences = JSON.parse(localStorage.getItem(prefKey) || '{}')
+let memory = {maps:{}, visits:{}, map:null, from:null, slot:0, steps:0}
+let lastSave = 0, loaded = false, lastScene, lastMap, lastFacts, lastProgressToken
+let recoveries = 0, pendingTarget
+function facts() {
+    return {
+        flags:Object.fromEntries($gameSwitches._data.flatMap((v,i)=>v ? [[i,true]] : [])),
+        vars:Object.fromEntries($gameVariables._data.flatMap((v,i)=>Number.isFinite(v) && v ? [[i,v]] : [])),
+        items:{...$gameParty._items},self:{...$gameSelfSwitches._data}
+    }
+}
+function observeProgress(map) {
+    const state=facts()
+    const token=JSON.stringify(state)
+    if (lastProgressToken && token!==lastProgressToken) {
+        const changes={}
+        for (const key of ['flags','items','vars','self']) {
+            const old=lastFacts[key], now=state[key]
+            const ids=[...new Set([...Object.keys(old),...Object.keys(now)])]
+            changes[key]=ids.filter(id=>old[id]!==now[id]).slice(0,40)
+        }
+        record('progress',{map,...changes})
+        memory.failed={}
+        memory.transient=false
+        memory.edges={}
+        for (const key of Object.keys(memory.visits)) if (key.endsWith('/door')) delete memory.visits[key]
+        recoveries=0
+    }
+    lastFacts=state
+    lastProgressToken=token
+    return state
+}
+const log = []
+function record(event, fields = {}) {
+    log.push({event,...fields})
+    if (log.length > 200) log.shift()
+}
+const panel = document.createElement('section')
+panel.dir = 'rtl'
+panel.lang = 'he'
+panel.style.cssText = 'position:fixed;inset:4px 4px auto auto;z-index:2147483647;color:white;background:#102135ef;border-radius:14px;padding:7px;font:16px Arial;max-width:calc(100vw - 22px)'
+panel.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><button id="toggle"></button><span role="status"></span><button id="prefs" aria-expanded="false">בחירות</button></div>' +
+    '<div id="suggestions" hidden></div>' +
+    '<div id="settings" hidden><p>רשמו אפשרויות מדויקות לפי סדר העדיפות, מופרדות בסימן |.</p>' +
+    '<label>להעדיף <input id="prefer" dir="auto" maxlength="300"></label> ' +
+    '<label>להימנע <input id="avoid" dir="auto" maxlength="300"></label>' +
+    '<p>אפשרות לא מוכרת תשהה את הסוכן לבחירה ידנית.</p><div id="details"></div></div>'
+for (const control of panel.querySelectorAll('button,input')) {
+    control.style.cssText = 'font:bold 17px Arial;padding:8px 14px;min-height:44px;border-radius:10px;border:2px solid #8df;color:#123;background:#dcf4ff;cursor:pointer'
+}
+const find = selector => panel.querySelector(selector)
+const button = find('#toggle')
+const status = find('[role=status]')
+document.body.append(panel)
+for (const event of ['pointerdown','mousedown','touchstart','keydown','keyup','click'])
+    panel.addEventListener(event, e => e.stopPropagation())
+for (const key of ['prefer','avoid']) {
+    const input = find('#'+key)
+    input.value = (preferences[key] || []).join(' | ')
+    input.oninput = () => {
+        preferences[key] = input.value.split('|').map(s=>s.trim()).filter(Boolean)
+        localStorage.setItem(prefKey,JSON.stringify(preferences))
+    }
+}
+find('#prefs').onclick = () => {
+    const box = find('#settings')
+    box.hidden = !box.hidden
+    find('#prefs').setAttribute('aria-expanded',String(!box.hidden))
+    if (!box.hidden && running) pause('עריכת העדפות')
+    if (!box.hidden && window.$gameMap && window.$gameParty && window.$gameSwitches) {
+        const items = $gameParty.allItems().map(it=>it.name+' × '+$gameParty.numItems(it))
+        const flags = $dataSystem.switches.filter((label,id) => label && $gameSwitches.value(id))
+        const pos = [$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y].join(' / ')
+        find('#details').textContent = 'מפה ומיקום '+pos+' · חפצים '+(items.join(', ') || '—')+
+            ' · יעדים מותנים במפות '+([...new Set(Object.values(memory.tasks||{}).map(t=>t.map))].join(', ')||'—')+
+            ' · תנאים פעילים '+(flags.slice(-10).join(', ') || '—')+' · צעדים '+memory.steps
+    }
+}
+button.onclick = () => {
+    if (running) pause('נעצר')
+    else {
+        find('#suggestions').hidden=true
+        running = true
+        epoch++
+        find('#settings').hidden = true
+        find('#prefs').setAttribute('aria-expanded','false')
+        status.textContent = 'מתחבר למשחק'
+        button.textContent = 'השהיה'
+        stuck = 0
+        lastProgress = Date.now()
+        record('resume')
+    }
+}
+function pause(message) {
+    epoch++
+    singleChoice=null
+    running = false
+    status.textContent = message
+    button.textContent = 'המשך'
+    if (pipe?.readyState === 1) pipe.close()
+    record('pause', {message})
+}
+
+function observe() {
+    if (Utils.RPGMAKER_NAME==='MZ' && !SceneManager.isCurrentSceneStarted()) return null
+    return window.__MV_AI_BRIDGE__?.state()
+}
+function stable(s) {
+    return s?.scene === 'map' && s.settled && s.map && s.player && !s.message && !s.choices
+}
+function activeChoice(s) {
+    return s?.message?.waiting_for === 'choice' ? s.message.choices : s?.choices?.items
+}
+// A one-time decision expires with its exact in-game prompt. Never add a
+// blanket 'yes' preference when someone picks one quest's response.
+let singleChoice=null
+function offer(choices) {
+    pause('בחירה חד־פעמית והמשך')
+    const box=find('#suggestions')
+    const callback=$gameMessage._choiceCallback
+    box.replaceChildren()
+    box.hidden=false
+    for (const [index,option] of choices.entries()) {
+        if (choose(choices,{prefer:[option],avoid:preferences.avoid})!==index) continue
+        const item=document.createElement('button')
+        item.textContent=option
+        item.style.cssText='min-height:46px;padding:10px;font:bold 17px Arial;border-radius:12px;margin:4px'
+        item.onclick=()=>{
+            if (!callback || callback!==$gameMessage._choiceCallback || !decisionWindow() ||
+                JSON.stringify(activeChoice(observe()))!==JSON.stringify(choices)) {
+                box.hidden=true
+                status.textContent='הבחירה השתנתה. לחצו המשך לבדיקה חוזרת.'
+                return
+            }
+            singleChoice={callback,index,labels:JSON.stringify(choices)}
+            button.click()
+        }
+        box.append(item)
+    }
+    if (!box.childElementCount) status.textContent='נדרשת בחירה במשחק ואז המשך'
+}
+function choiceIndex(choices) {
+    if (singleChoice && singleChoice.callback===$gameMessage._choiceCallback &&
+        singleChoice.labels===JSON.stringify(choices))
+        return choose(choices,{prefer:[choices[singleChoice.index]],avoid:preferences.avoid})
+    return choose(choices,preferences)
+}
+function decisionWindow() {
+    const scene=SceneManager._scene
+    const win=scene?._choiceListWindow || scene?._messageWindow?._choiceWindow
+    return win?.active && win.isOpen() && win.visible && !SceneManager.isSceneChanging() ? win : null
+}
+// The bridge's virtual OK tap can expire between two frames on a slow PC.
+// Retry only on the very same live prompt and use the engine's own OK handler.
+function confirmChoice(win,callback,choices,index) {
+    if (!win || !callback || callback!==$gameMessage._choiceCallback || win!==decisionWindow() ||
+        JSON.stringify(activeChoice(observe()))!==JSON.stringify(choices) ||
+        index!==choiceIndex(choices) || win.maxItems()!==choices.length ||
+        !win.isCommandEnabled(index)) return false
+    win.select(index)
+    if (win.index()!==index || !win.isCurrentItemEnabled()) return false
+    win.processOk()
+    return true
+}
+function inventory() {
+    return $gameParty.allItems().map(item => [item.id, $gameParty.numItems(item)])
+}
+
+async function checkpoint(s) {
+    if (!$gameSystem.isSaveEnabled() || !stable(observe())) return
+    const slot = memory.slot === 1 ? 2 : 1
+    $gameSystem.onBeforeSave()
+    const result = await DataManager.saveGame(slot)
+    if (result === false) throw Error('save')
+    const previous=localStorage.getItem(marker)
+    if (previous) localStorage.setItem(marker+'-previous',previous)
+    memory.slot = slot
+    memory.items = inventory()
+    memory.version = $dataSystem.versionId
+    memory.position = [s.map.id,s.player.x,s.player.y]
+    memory.facts = facts()
+    localStorage.setItem(marker, JSON.stringify(memory))
+    lastSave = Date.now()
+    record('save',{slot, map:s.map.id, steps:memory.steps, items:inventory()})
+}
+
+async function restore(saved) {
+    if (![1,2].includes(saved.slot) || saved.version !== $dataSystem.versionId) throw Error('version')
+    const ok = await DataManager.loadGame(saved.slot)
+    if (ok === false) throw Error('load')
+    if (saved.position && JSON.stringify(saved.position)!==JSON.stringify([$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y])) throw Error('position')
+    if (JSON.stringify(saved.items)!==JSON.stringify(inventory())) throw Error('inventory')
+    if (saved.facts && JSON.stringify(saved.facts)!==JSON.stringify(facts())) throw Error('snapshot')
+    memory = saved
+    lastFacts=facts()
+    lastProgressToken=JSON.stringify(lastFacts)
+    lastSave = Date.now()
+    SceneManager.goto(Scene_Map)
+    $gameSystem.onAfterLoad()
+    record('load',{slot:saved.slot, map:$gameMap.mapId(), steps:saved.steps, items:inventory()})
+}
+
+let stuck = 0, lastProgress = Date.now(), previousCommand
+function failed(map,target,reason) {
+    const key=map+'/'+target.id+'/'+target.key
+    const failures=memory.failed ||= {}
+    const permanent=reason==='unreachable' || reason==='unreachable_with_avoidance'
+    failures[key]=permanent ? 2 : (failures[key]||0)+1
+    if (!permanent) memory.transient=true
+    record('replan',{map,id:target.id,reason})
+}
+function routeEvents(events) {
+    return events.flatMap(event=>{
+        const ev=$gameMap.event(event.id)
+        if (!ev || ev._erased || !ev.event()) return []
+        return [{event,pages:ev.event().pages,index:ev._pageIndex}]
+    })
+}
+async function tick() {
+    if (!running || busy || pipe?.readyState !== 1 || !pipe.onmessage) return
+    const turn = epoch
+    const s = observe()
+    if (!s) return
+    busy = true
+    try {
+        if (s.scene !== lastScene || s.map?.id !== lastMap) {
+            lastScene = s.scene
+            lastMap = s.map?.id
+            record('scene',{scene:s.scene,map:lastMap})
+        }
+        if (Date.now() - lastProgress > 90000) return pause('אין התקדמות. אפשר לשחק ידנית ולהמשיך.')
+        let action, args = {}, target
+        const choices = activeChoice(s)
+        if (s.scene === 'title') {
+            if (loaded) return
+            const win = SceneManager._scene?._commandWindow
+            if (!win?.active || !win.isOpen()) return
+            const saved = JSON.parse(localStorage.getItem(marker) || 'null')
+            if (saved) {
+                status.textContent = 'משחזר שמירה'
+                try {
+                    await restore(saved)
+                } catch (error) {
+                    const backup=JSON.parse(localStorage.getItem(marker+'-previous') || 'null')
+                    if (!backup || backup.slot===saved.slot || saved.version!==$dataSystem.versionId) throw error
+                    await restore(backup)
+                    localStorage.setItem(marker,JSON.stringify(backup))
+                    record('recover',{reason:'previous_save',slot:backup.slot})
+                }
+                loaded = true
+                return
+            }
+            if (!win._list?.some(x => x.symbol === 'newGame' && x.enabled)) return pause('נדרשת פתיחה ידנית')
+            action = 'title'
+            args = {action:'new'}
+        } else if (choices?.length) {
+            if (!decisionWindow()) return
+            const index = choiceIndex(choices)
+            if (index === null) return offer(choices)
+            if (JSON.stringify(activeChoice(observe())) !== JSON.stringify(choices)) return
+            action = 'select'
+            args = {index}
+        } else if (s.message) {
+            if (s.message.waiting_for !== 'ok') return pause('נדרשת בחירה במשחק')
+            action = 'advance'
+            args = {max_pages:6, page_delay_ms:500}
+        } else if (s.scene === 'battle') {
+            if (!s.battle?.inputting) return
+            action = 'battle'
+            args = {action:'auto',policy:'attack',timeout_ms:6000}
+        } else if (stable(s)) {
+            const id = s.map.id
+            const newMap = memory.map !== id
+            const state=observeProgress(id)
+            if (pendingTarget && pendingTarget.map!==id) {
+                const edge=pendingTarget.map+'/'+id
+                const edges=memory.edges ||= {}
+                edges[edge]=(edges[edge]||0)+1
+                record('transfer',{from:pendingTarget.map,to:id})
+            }
+            pendingTarget=null
+            if (newMap) {
+                memory.from = memory.map
+                memory.map = id
+                memory.maps[id] = (memory.maps[id] || 0) + 1
+            }
+            if (newMap || JSON.stringify(memory.facts)!==lastProgressToken || Date.now()-lastSave > 30000) await checkpoint(s)
+            if (turn !== epoch || !stable(observe())) return
+            const info = await call('list_events')
+            if (turn !== epoch || !info?.ok) return
+            if (!stable(observe()) || $gameMap.mapId()!==id || JSON.stringify(facts())!==lastProgressToken) return
+            const plan=analyze(id,routeEvents(info.effect.events),state,memory)
+            target = targets(id,plan.events,memory,plan.goalMaps)[0]
+            if (!target) {
+                if (recoveries<1 && memory.transient) {
+                    recoveries++
+                    memory.failed={}
+                    memory.transient=false
+                    record('recover',{map:id})
+                    await sleep(650)
+                    return
+                }
+                await checkpoint(s)
+                if (turn === epoch) pause('אין יעד חדש במפה. אפשר לעבור ידנית ולהמשיך.')
+                return
+            }
+            const current = observe()
+            if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
+            action = target.action
+            args = {...target.args, avoid_hazard:1}
+        } else if (['shop','gameover','save','load','menu','name'].includes(s.scene)) {
+            return pause('נדרשת פעולה ידנית במשחק')
+        } else return
+        const label = {go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
+        status.textContent = label + (s.map ? ' · מפה '+s.map.id : '')
+        const signature = JSON.stringify([action,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
+        stuck = signature === previousCommand ? stuck+1 : 0
+        previousCommand = signature
+        if (stuck > 3) return pause('זוהתה חזרה על אותה פעולה')
+        const win = action==='select' && decisionWindow()
+        const callback = win && $gameMessage._choiceCallback
+        const result = await call(action, args)
+        if (turn !== epoch || !result) return
+        if (win && callback && callback===$gameMessage._choiceCallback) {
+            await sleep(320)
+            if (turn!==epoch) return
+            if (confirmChoice(win,callback,choices,args.index)) {
+                record('recover',{map:s.map?.id,reason:'missed_confirmation'})
+                await sleep(300)
+                if (turn!==epoch) return
+            }
+            if (callback===$gameMessage._choiceCallback && win===decisionWindow())
+                return pause('המשחק לא אישר את הבחירה.')
+        }
+        if (win) singleChoice=null
+        if (target) {
+            const after=observe()
+            const changed=after?.map?.id && after.map.id!==s.map.id
+            const activated=after?.message || after?.choices || changed
+            if (result.status==='done' || activated) {
+                memory.visits[target.key]=(memory.visits[target.key]||0)+1
+                pendingTarget={map:s.map.id,id:target.id}
+            } else failed(s.map.id,target,result.reason||result.status)
+        }
+        memory.steps++
+        record('action',{action,id:target?.id,status:result.status,reason:result.reason,
+            map:result.state?.map?.id,x:result.state?.player?.x,y:result.state?.player?.y})
+        if (result.ok && !stuck) lastProgress = Date.now()
+        if (!result.ok && !target && !win && !(action==='advance' && result.status==='partial')) return pause('פעולה לא הושלמה. נדרשת בדיקה במשחק.')
+        await sleep(170)
+    } catch (error) {
+        record('error',{kind:error.name,line:error.stack?.match(/<anonymous>:(\d+)/)?.[1]})
+        if (turn === epoch) pause('הפעולה נכשלה. השמירה הקודמת נשמרה.')
+    } finally {
+        busy = false
+    }
+}
+
+window.hermesRPG = {report:() => ({running,busy,log:log.slice(),steps:memory.steps,
+    maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
+button.click()
+setInterval(tick, 140)
