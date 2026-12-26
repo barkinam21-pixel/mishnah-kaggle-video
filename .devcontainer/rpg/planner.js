@@ -1,0 +1,296 @@
+// Pure policy shared by both engines. No dialogue or save ever leaves this browser.
+'use strict'
+
+function choose(labels, preferences) {
+    const normalize = s => s.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase()
+    const blocked = /\b(?:buy|sell|pay|erase|quit|overwrite|delete|discard|purchase|comprar|vender|pagar|apagar|excluir)\b|מחוק|מחיקה|קני[יה]|לקנות|מכור|תשלום|לשלם|צא מהמשחק/iu
+    const avoid = (preferences.avoid || []).map(normalize)
+    const names = labels.map(normalize)
+    for (const name of (preferences.prefer || []).map(normalize)) {
+        if (!name || avoid.includes(name) || blocked.test(name)) continue
+        // Some games render a changing numerical value after the option name.
+        const base = n => n.replace(/\s*->\s*\d+$/, '')
+        const hits = names.flatMap((n,i) => name === n || name === base(n) ? [i] : [])
+        if (hits.length === 1) {
+            const n = names[hits[0]]
+            if (!blocked.test(n) && !avoid.includes(n) && !avoid.includes(base(n))) return hits[0]
+        }
+    }
+    return null
+}
+
+// Inspect only live engine data. Never evaluate game scripts or change event flags.
+function passed(condition, state) {
+    const [kind,id,op,value] = condition
+    if (kind === 'actor') return !!state.actors?.includes(id)
+    if (kind === 'item') return (state.items[id] || 0) >= (op || 1)
+    if (kind === 'flag') return !!state.flags[id] === op
+    if (kind === 'self') return !!state.self[id] === op
+    if (kind === 'var') {
+        const x = state.vars[id] ?? 0
+        const threshold=condition[4] ? state.vars[value] ?? 0 : value
+        return [x===threshold,x>=threshold,x<=threshold,x>threshold,x<threshold,x!==threshold][op] === true
+    }
+    return false
+}
+
+// Clocks and step counters can change on every frame. Reopen previously
+// exhausted routes only when a variable crosses an observed quest threshold.
+function progressed(before, after, tasks = {}) {
+    if (!before) return true
+    if (['items','flags','self','actors'].some(key=>JSON.stringify(before[key])!==JSON.stringify(after[key]))) return true
+    return Object.values(tasks).some(task=>task.pending.some(gates=>gates.some(g=>
+        g[0]==='var' && passed(g,before)!==passed(g,after))))
+}
+
+function conditions(page, map, id) {
+    const p = page.conditions, out = []
+    for (const k of ['switch1','switch2'])
+        if (p[k+'Valid']) out.push(['flag',p[k+'Id'],true])
+    if (p.itemValid) out.push(['item',p.itemId])
+    if (p.variableValid) out.push(['var',p.variableId,1,p.variableValue])
+    if (p.selfSwitchValid) out.push(['self',[map,id,p.selfSwitchCh].join(','),true])
+    if (p.actorValid) out.push(['actor',p.actorId])
+    return out
+}
+
+function branches(commands,map,id) {
+    const result = []
+    for (const command of commands) {
+        if (command.code !== 111) continue
+        const [kind,key,a,b,op] = command.parameters
+        if (kind === 4 && a===0) result.push(['actor',key])
+        if (kind === 1 && a===1) result.push(['var',key,op,b,true])
+        if (kind === 8) result.push(['item',key])
+        if (kind === 0) result.push(['flag',key,a===0])
+        if (kind === 1 && a === 0) result.push(['var',key,op,b])
+        if (kind === 2) result.push(['self',[map,id,key].join(','),a===0])
+    }
+    return result
+}
+
+// Inline only declarative common-event calls. Never run a script to predict a
+// route. A recursive, missing or excessively large call chain is not a target.
+function expand(list, common) {
+    if (!list.some(c=>c.code===117)) return list
+    const path=new Set(), result=[]
+    let budget=4096
+    function walk(commands,depth,offset) {
+        if (!Array.isArray(commands) || depth>12) return false
+        for (const c of commands) {
+            if (--budget<0) return false
+            const indent=(c.indent||0)+offset
+            if (c.code!==117) {
+                result.push(offset ? {...c,indent} : c)
+                continue
+            }
+            const id=c.parameters[0]
+            if (!Number.isInteger(id) || path.has(id)) return false
+            path.add(id)
+            if (!walk(common[id]?.list,depth+1,indent)) return false
+            path.delete(id)
+        }
+        return true
+    }
+    return walk(list,0,0) ? result : []
+}
+
+function directDoor(list,state) {
+    const doors=list.filter(c=>c.code===201)
+    if (doors.length!==1 || doors[0].indent) return null
+    const [kind,key]=doors[0].parameters
+    if (kind===1 && !state) return {variable:key}
+    const id=kind===1 ? state.vars[key] : kind===0 ? key : null
+    return Number.isInteger(id) && id>0 ? {map_id:id} : null
+}
+
+function effects(list) {
+    const gives=[]
+    for (const c of list) {
+        if (c.indent) continue
+        const [id,a,b,d]=c.parameters||[]
+        if (c.code===129 && a===0) gives.push('actor/'+id)
+        if (c.code===122 && d===0 && [0,1,2].includes(b) && Number.isSafeInteger(id) && Number.isSafeInteger(a) && a-id<32)
+            for (let i=id;i<=a;i++) gives.push('var/'+i)
+        if (c.code===126 && a===0 && b===0 && d>0) gives.push('item/'+id)
+        if (c.code===121 && b===0 && Number.isSafeInteger(id) && Number.isSafeInteger(a) && a-id<32)
+            for (let i=id;i<=a;i++) gives.push('flag/'+i)
+    }
+    return gives
+}
+
+function atlas(catalog,common) {
+    const result=[]
+    for (const [key,events] of Object.entries(catalog)) {
+        const map=Number(key)
+        for (const event of events) {
+            const pages=event.pages.map(page=>{
+                const gates=conditions(page,map,event.id)
+                const list=expand(page.list,common)
+                if (![0,1,2].includes(page.trigger) ||
+                    list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
+                const door=directDoor(list)
+                return {gates,to:door?.map_id,variable:door?.variable,gives:effects(list)}
+            })
+            if (pages.some(p=>p.to || p.variable || p.gives?.length)) result.push({map,id:event.id,pages})
+        }
+    }
+    return result
+}
+
+// Work backwards from requirements observed in play. Only predict doors on
+// distant maps. Bridge observations always replace the local predictions.
+function supplies(index,map,state,memory,wanted,events) {
+    const sources=new Map(), predicted={}
+    for (const entry of index) {
+        const active=entry.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        const to=active?.variable ? state.vars[active.variable] : active?.to
+        if (entry.map!==map && Number.isInteger(to) && to>0 && !memory.maps?.[entry.map]) {
+            const edges=predicted[entry.map] ||= []
+            if (!edges.includes(to)) edges.push(to)
+        }
+        for (const page of entry.pages) {
+            if (page!==active && page.gates.every(g=>passed(g,state))) continue
+            for (const gift of page.gives||[]) {
+                if (!sources.has(gift)) sources.set(gift,[])
+                sources.get(gift).push({entry,page})
+            }
+        }
+    }
+    const queue=[...wanted], seen=new Set(), goals=new Set()
+    for (const key of queue) {
+        if (seen.has(key)) continue
+        if (seen.size>=128) break
+        seen.add(key)
+        for (const {entry,page} of sources.get(key)||[]) {
+            const unmet=page.gates.filter(g=>!passed(g,state))
+            if (!unmet.length) {
+                if (entry.map!==map) goals.add(entry.map)
+            } else for (const [kind,id] of unmet) {
+                if (['flag','item','actor','var'].includes(kind)) queue.push(kind+'/'+id)
+            }
+        }
+    }
+    for (const e of events) e.needed=e.gives.some(k=>seen.has(k))
+    return {goals,predicted}
+}
+
+function eventKey(map,e) {
+    return [map,e.cluster || e.id,e.pageIndex,...(e.held || [])].join('/')+
+        (e.destination?.map_id ? '/door' : '')
+}
+
+function analyze(map, data, state, memory, indexData=[], common=[]) {
+    const tasks = memory.tasks ||= {}
+    const graph = memory.graph ||= {}
+    graph[map] = []
+    const groups = new Map()
+    const events = []
+    for (const {event:e,pages,index} of data) {
+        const list = expand(pages[index]?.list || [],common)
+        const source = map+'/'+e.id
+        const gates = branches(list,map,e.id)
+        const held = gates.filter(g=>passed(g,state))
+        const pending = []
+        for (let i=index+1; i<pages.length; i++) {
+            const p=pages[i]
+            if (![0,1,2].includes(p.trigger) || !p.list.some(c=>c.code>0)) continue
+            const needs=conditions(p,map,e.id)
+            if (needs.length) pending.push(needs)
+        }
+        if (held.length < gates.length) pending.push(gates)
+        if (pending.length) tasks[source]={map,pending}
+        else delete tasks[source]
+        if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
+        const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
+        const to = destination?.map_id
+        const active = conditions(pages[index],map,e.id)
+        const codes = list.map(c=>c.code)
+        const groupable = !to && !codes.some(n=>[123,214,355,356,357].includes(n))
+        let group
+        if (groupable) {
+            const fingerprint=JSON.stringify([index,e.trigger,list])
+            if (!groups.has(fingerprint)) groups.set(fingerprint,[])
+            group=groups.get(fingerprint)
+            group.push(e.id)
+        }
+        events.push({...e,destination,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
+            gated:active.length>0,group,
+            gives:effects(list)})
+    }
+    const goalMaps = new Set(), missing = new Set()
+    for (const task of Object.values(tasks)) {
+        for (const gates of task.pending) {
+            if (gates.every(g=>passed(g,state))) goalMaps.add(task.map)
+            else for (const g of gates)
+                if ((['item','actor','var'].includes(g[0]) || g[0]==='flag' && g[2]) && !passed(g,state)) missing.add(g[0]+'/'+g[1])
+        }
+    }
+    const {goals,predicted}=supplies(indexData,map,state,memory,missing,events)
+    const routes={...predicted,...graph}
+    if (!goalMaps.size) for (const m of goals) goalMaps.add(m)
+    for (const e of events) {
+        if (e.group?.length>3) e.cluster = Math.min(...e.group)
+        // A map may contain disconnected rooms. Withdraw an optimistic
+        // link only when every local portal to that map has failed.
+        const to=e.destination?.map_id
+        if (to && to!==map && !graph[map].includes(to) &&
+            !(memory.failed?.[map+'/'+e.id+'/'+eventKey(map,e)]>=2)) graph[map].push(to)
+        e.routes=routes
+    }
+    return {events,goalMaps,missing}
+}
+
+function distance(start,goals,graph) {
+    if (!goals.size) return Infinity
+    const queue=[[start,0]],seen=new Set([start])
+    for (const [map,d] of queue) {
+        if (goals.has(map)) return d
+        for (const n of graph[map] || []) if (!seen.has(n)) {
+            seen.add(n)
+            queue.push([n,d+1])
+        }
+    }
+    return Infinity
+}
+
+function targets(map, events, memory, goals=new Set()) {
+    const graph=events[0]?.routes||memory.graph||{}
+    const distanceHere=distance(map,goals,graph)
+    const result = []
+    for (const e of events) {
+        if (e.hazard || !e.commands || e.codes.includes(302)) continue
+        const touch = e.trigger === 1 || e.trigger === 2
+        if (e.trigger !== 0 && !touch) continue
+        const to = e.destination?.map_id
+        const via = to && to!==map && !goals.has(map) ? distance(to,goals,graph) : Infinity
+        const returnPath = Number.isFinite(via) && via < distanceHere
+        const key = eventKey(map,e)
+        const edge = to && map+'/'+to
+        if ((memory.failed?.[map+'/'+e.id+'/'+key] || 0) >= 2) continue
+        const crossed = memory.edges?.[edge] || 0
+        if (crossed >= (returnPath ? 4 : 2)) continue
+        const tries = memory.visits[key] || 0
+        if (tries >= (returnPath ? 4 : to ? 2 : 1)) continue
+        // Prefer current quest conditions and rewards over generic conversations.
+        // A page with conditional transfers can be a dialogue, not a door.
+        const score = (e.balloon ? 70 : 0)
+            + (returnPath ? 240 : 0) + (e.needed ? 200 : 0) + (e.gated ? 95 : 0)
+            - (e.cluster && !e.held.length && e.requirements.length ? 190 : 0)
+            - (memory.failed?.[map+'/'+e.id+'/'+key] || 0)*50
+            - crossed*45
+            + (e.codes.some(c => [126,127,128].includes(c)) ? 60 : 0)
+            + (e.codes.some(c => [121,122,123,129].includes(c)) ? 25 : 0)
+            + (e.requirements?.length ? (e.held.length === e.requirements.length ? 90 : 28) : 0)
+            + (e.codes.includes(101) ? 15 : 0)
+            + (to && !memory.maps[to] ? 12 : 0)
+            - (to && memory.from === to ? 25 : 0)
+            - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
+            - tries * 80 - Math.min(e.distance,1000) / 100
+        result.push({key, id:e.id, score, to, action:touch?'go_to':'talk_to',
+            args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
+    }
+    return result.sort((a,b) => b.score - a.score || a.id - b.id)
+}
+
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed, atlas}

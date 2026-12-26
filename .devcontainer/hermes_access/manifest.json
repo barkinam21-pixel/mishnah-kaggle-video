@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Hermes · כניסה פרטית",
+  "description": "פתיחת הצ׳אט הפרטי או חזרה לשיחה שכבר פתוחה בחלון הזה. נדרש שרת זמין.",
+  "version": "0.2.0",
+  "action": {"default_title":"פתיחת Hermes"},
+  "background": {"service_worker":"open.js"},
+  "host_permissions": ["https://fluffy-disco-xr9x5v466q99h9qw-8765.app.github.dev/*"]
+}
