@@ -38,13 +38,31 @@ function puritySensitive(commands) {
 }
 
 const choiceContexts=new WeakMap()
+// Interpreter lists distinguish separate questions with identical wording.
+// Do not store dialogue text or retain finished game events in save data.
+const topics=new WeakMap()
+const setupEvent=Game_Interpreter.prototype.setup
+Game_Interpreter.prototype.setup=function() {
+    topics.delete(this)
+    return setupEvent.apply(this,arguments)
+}
+function attemptsFor(interpreter) {
+    if (!topics.has(interpreter)) topics.set(interpreter,new Map())
+    const recent=topics.get(interpreter)
+    const key=[interpreter._mapId,interpreter._eventId,interpreter._index].join('/')
+    if (!recent.has(key)) {
+        if (recent.size>=40) recent.delete(recent.keys().next().value)
+        recent.set(key,[])
+    }
+    return recent.get(key)
+}
 const setup=Game_Interpreter.prototype.setupChoices
 Game_Interpreter.prototype.setupChoices=function(params) {
     const result=setup.apply(this,arguments)
     const callback=$gameMessage._choiceCallback
     if (typeof callback==='function') {
         choiceContexts.set(callback,{
-            choices:params[0].slice(),
+            choices:params[0].slice(),attempts:attemptsFor(this),
             effects:choiceEffects(this._list,this._index,window.$dataCommonEvents||[])
         })
     }
@@ -57,7 +75,7 @@ function decision(labels) {
     if (preferences.purity!==false && branches?.some(puritySensitive))
         return {index:null,reason:'בחירה שמשפיעה על Purity'}
     const enabled=branches?.map((branch,i)=>decisionWindow()?.isCommandEnabled(i)?branch:null)
-    return decide(labels,preferences,observe()?.message?.text||'',enabled,routeGoals,routeNeeds)
+    return decide(labels,preferences,observe()?.message?.text||'',enabled,routeGoals,routeNeeds,data?.attempts)
 }
 const pageOffsets=new WeakMap()
 const choicePages=new WeakMap()

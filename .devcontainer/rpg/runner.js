@@ -63,6 +63,7 @@ function loadPreferences() {
 }
 const preferences=loadPreferences()
 let memory = {maps:{}, visits:{}, map:null, from:null, slot:0, steps:0}
+let saving=false, settling=0
 let lastSave = 0, loaded = false, lastScene, lastMap, lastFacts, lastProgressToken
 let recoveries = 0, pendingTarget
 function remember(entry) {
@@ -166,7 +167,10 @@ find('#prefs').onclick = () => {
     }
 }
 button.onclick = () => {
-    if (running) pause('נעצר')
+    if (running) {
+        pause('נעצר')
+        if (memory.position) savePausedPosition(epoch)
+    }
     else {
         discardPreference()
         find('#suggestions').hidden=true
@@ -197,8 +201,54 @@ function observe() {
     if (Utils.RPGMAKER_NAME==='MZ' && !SceneManager.isCurrentSceneStarted()) return null
     return window.__MV_AI_BRIDGE__?.state()
 }
+// Plugin command windows do not expose event branches. Relay a deliberate
+// choice to the live native window without interpreting third-party scripts.
+const ambiguousMenu=Symbol('ambiguous')
+function mapCommand() {
+    const scene=SceneManager._scene
+    if (!(scene instanceof Scene_Map) || SceneManager.isSceneChanging()) return null
+    const children=new Set([...(scene._windowLayer?.children||[]),...(scene.children||[])])
+    const candidates=[...children].filter(w=>w instanceof Window_Command &&
+        w!==scene._choiceListWindow && w!==scene._messageWindow?._choiceWindow &&
+        w.active && w.visible && w.isOpen() && w._list?.length && w.isOkEnabled())
+    return candidates.length>1 ? ambiguousMenu : candidates[0] || null
+}
+function offerMenu(win) {
+    pause('תפריט של תוסף · בחירה חד־פעמית')
+    const turn=epoch
+    const box=find('#suggestions')
+    box.replaceChildren()
+    box.hidden=false
+    let used=false
+    for (const [index,entry] of win._list.slice(0,60).entries()) {
+        if (!entry?.name || !win.isCommandEnabled(index)) continue
+        const {name,symbol,ext}=entry
+        const handler=win._handlers?.[symbol]||win._handlers?.ok
+        if (typeof handler!=='function') continue
+        const valid=()=>mapCommand()===win && win._list[index]===entry && entry.name===name &&
+            entry.symbol===symbol && entry.ext===ext && win.isCommandEnabled(index) &&
+            (win._handlers?.[symbol]||win._handlers?.ok)===handler
+        const item=document.createElement('button')
+        item.textContent=name
+        item.onclick=()=>{
+            if (running || epoch!==turn || used) return
+            used=true
+            box.hidden=true
+            status.textContent='התפריט השתנה. לחצו המשך לבדיקה חוזרת.'
+            if (!valid()) return
+            win.select(index)
+            if (!valid() || win.index()!==index || !win.isCurrentItemEnabled()) return
+            win.processOk()
+            record('menu',{index})
+            if (mapCommand()!==win && !running && epoch===turn) button.click()
+            else status.textContent='הבחירה נשלחה. לחצו המשך לבדיקה חוזרת.'
+        }
+        box.append(item)
+    }
+    if (!box.childElementCount) status.textContent='בחרו בתפריט המשחק ולחצו המשך'
+}
 function stable(s) {
-    return s?.scene === 'map' && s.settled && s.map && s.player && !s.message && !s.choices
+    return s?.scene === 'map' && s.settled && s.map && s.player && !s.message && !s.choices && !mapCommand()
 }
 function activeChoice(s) {
     return s?.message?.waiting_for === 'choice' ? s.message.choices : s?.choices?.items
@@ -261,8 +311,47 @@ function inventory() {
     return $gameParty.allItems().map(item => [item.id, $gameParty.numItems(item)])
 }
 
+// A pause may land between the most recent checkpoint and a completed
+// walking leg. Record that position before permitting another agent command.
+async function savePausedPosition(turn) {
+    settling=turn
+    try {
+        const deadline=Date.now()+4500
+        // Disconnect immediately, let the current physical step or reward
+        // animation finish, and never issue an input while waiting.
+        while (turn===epoch && !running && Date.now()<deadline) {
+            const s=observe()
+            if (!s || s.scene!=='map' || s.map?.id!==memory.map || s.message || s.choices || mapCommand()) return
+            if (!saving && !pending && !window.__MV_AI_BRIDGE__?.job() && stable(s) && $gamePlayer.canMove()) {
+                if (!$gameSystem.isSaveEnabled() ||
+                    (s.player.x===memory.position[1] && s.player.y===memory.position[2] &&
+                     !progressed(memory.facts,facts(),memory.tasks))) {
+                    status.textContent='נעצר'
+                    return
+                }
+                status.textContent='נעצר · שומר מיקום'
+                await checkpoint(s)
+                if (turn===epoch) status.textContent='נעצר · המיקום נשמר'
+                return
+            }
+            status.textContent='נעצר · ממתין לנקודת שמירה'
+            await sleep(150)
+        }
+        if (turn===epoch) status.textContent='נעצר · השמירה האחרונה נשמרה'
+    } catch {
+        record('error',{kind:'pause_save'})
+        if (turn===epoch) status.textContent='נעצר · לא ניתן לשמור את המיקום החדש'
+    } finally {
+        if (settling===turn) settling=0
+    }
+}
 async function checkpoint(s) {
-    if (!$gameSystem.isSaveEnabled() || !stable(observe())) return
+    if (saving || !$gameSystem.isSaveEnabled() || !stable(observe())) return
+    saving=true
+    try { await writeCheckpoint(s) }
+    finally { saving=false }
+}
+async function writeCheckpoint(s) {
     const slot = memory.slot === 1 ? 2 : 1
     $gameSystem.onBeforeSave()
     // MZ serializes immediately but finishes the write asynchronously.
@@ -325,7 +414,7 @@ function approach(target,events,raw,turn,id) {
 
 let indexData
 async function tick() {
-    if (!running || busy || pipe?.readyState !== 1 || !pipe.onmessage) return
+    if (!running || busy || saving || pipe?.readyState !== 1 || !pipe.onmessage) return
     const turn = epoch
     const s = observe()
     if (!s) {
@@ -342,6 +431,11 @@ async function tick() {
         if (Date.now() - lastProgress > 90000) return pause('אין התקדמות. אפשר לשחק ידנית ולהמשיך.')
         let action, args = {}, target
         const choices = activeChoice(s)
+        if (s.scene==='map' && !s.message && !choices?.length) {
+            const win=mapCommand()
+            if (win===ambiguousMenu) return pause('כמה תפריטים פתוחים. בחרו במשחק ולחצו המשך.')
+            if (win) return offerMenu(win)
+        }
         if (s.scene === 'title') {
             if (loaded) return
             const win = SceneManager._scene?._commandWindow
@@ -464,7 +558,7 @@ async function tick() {
         } else return
         const label = {walk:'ניווט',go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
         status.textContent = label + (s.map ? ' · מפה '+s.map.id : '')
-        const signature = JSON.stringify([action,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
+        const signature = JSON.stringify([action,args?.index,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
         stuck = signature === previousCommand ? stuck+1 : 0
         previousCommand = signature
         if (stuck > 3) return pause('זוהתה חזרה על אותה פעולה')
@@ -477,6 +571,8 @@ async function tick() {
             singleChoice=null
             if (callback===$gameMessage._choiceCallback && win===decisionWindow())
                 return pause('המשחק לא אישר את הבחירה.')
+            const attempts=choiceContexts.get(callback)?.attempts
+            if (attempts && !attempts.includes(args.index)) attempts.push(args.index)
             result={ok:true,status:'done',state:observe()}
         } else {
             result=await call(action,args)
@@ -508,7 +604,7 @@ async function tick() {
     }
 }
 
-window.hermesRPG = {report:() => ({running,busy,log:log.slice(),steps:memory.steps,
+window.hermesRPG = {report:() => ({running,busy:busy||saving||!!settling,log:log.slice(),steps:memory.steps,
     maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
 button.click()
 async function schedule() {

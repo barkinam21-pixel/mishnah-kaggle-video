@@ -1,6 +1,7 @@
 """End-to-end MV/MZ courier quest, split across two real browser sessions."""
 import argparse
 from collections import Counter
+import copy
 import json
 from pathlib import Path
 import sys
@@ -31,13 +32,26 @@ def build(source, game):
             commands = events[event]['pages'][page]['list']
             next(c for c in commands if c['code'] == 401)['parameters'][0] = LINES[line]
         if number == 1:
+            # An intermediate toll-free passage has two distinct exits.
+            # The player must choose between onward travel and backtracking.
+            passage = copy.deepcopy(data)
+            entrance = data['events'][2]
+            entrance['pages'][0]['list'][0]['parameters'][1]=2
+            out = copy.deepcopy(passage['events'][2])
+            back = copy.deepcopy(out)
+            back.update(id=1,x=7,y=9)
+            back['pages'][0]['list'][0]['parameters'][1]=1
+            passage.update(events=[None,back,out])
+            write(game / 'data' / 'Map002.json',passage)
             # An inaccessible supply cache offers the parcel before acceptance.
             # After acceptance only the actual supplier at the depot can help.
             cache = events[3]['pages']
             cache[0]['list'].insert(0, command(126, 1, 0, 0, 1))
             cache.append(events[1]['pages'][1])
+        else:
+            data['events'][3]['pages'][0]['list'][0]['parameters'][1]=2
         write(path, data)
-    write(game / 'data' / 'MapInfos.json', [None, dict(id=1, name='Tower'), None,
+    write(game / 'data' / 'MapInfos.json', [None, dict(id=1, name='Tower'), dict(id=2, name='Passage'),
                                           dict(id=3, name='Depot')])
 
 
@@ -68,17 +82,30 @@ def drive(page, resume):
     errors = []
     page.on('pageerror', lambda e: errors.append(e.name))
     page.evaluate(MONITOR)
-    deadline = time.monotonic() + 180
+    # Slow software-rendered frames compete with a simultaneous endurance
+    # run. Bound both total runtime and time without a completed action.
+    last_change = time.monotonic()
+    deadline = last_change + 480
+    previous = -1
     while time.monotonic() < deadline:
         page.wait_for_timeout(150)
         report = page.evaluate("""resume => {
             const r = hermesRPG.report();
-            if (!resume && r.running && r.log.some(e =>
-                e.event==='save' && e.map===3 && e.items.length))
+            // Pause deliberately *after* an additional movement. On resume
+            // the first leg must not repeat that already completed walk.
+            const parcel=r.log.findIndex(e=>e.event==='save' && e.map===3 && e.items.length);
+            if (!resume && r.running && parcel>=0 &&
+                r.log.slice(parcel+1).some(e=>e.action==='walk' && e.status==='done') &&
+                __MV_AI_BRIDGE__.state().settled && !__MV_AI_BRIDGE__.job())
                 document.querySelector('#toggle').click();
             return r;
         }""", resume)
         log = report['log']
+        if report['steps']!=previous:
+            previous=report['steps']
+            last_change=time.monotonic()
+        if time.monotonic()-last_change>90:
+            raise TimeoutError(ascii(log[-6:]))
         assert not errors and len(log) < 190 and report['steps'] < 60, ascii((errors, log[-6:]))
         if not report['running'] and not report['busy']:
             break
@@ -138,13 +165,15 @@ def check(game, plugin):
     assert sum(e['event'] == 'page' for e in log) == len(LINES) - 1
     assert [e['index'] for e in log if e['event'] == 'decision'] == [1]
     assert sum(e['action'] == 'select' for e in actions) == 1
-    assert not repeated and path == [(1, 3), (3, 1)] * 2
+    assert not repeated and path == [(1, 2), (2, 3), (3, 2), (2, 1)] * 2
     assert len(replans) == 1 and replans[0]['map'] == 1 and replans[0]['id'] == 3
     assert replans[0]['reason'] in ('unreachable', 'unreachable_with_avoidance')
     assert replans[0] in before and before.index(replans[0]) < next(
         i for i, e in enumerate(before) if e['event'] == 'transfer')
     save = next(e for e in reversed(before) if e['event'] == 'save')
     loads = [e for e in after if e['event'] == 'load']
+    assert save['steps'] == next(e['steps'] for e in after if e['event']=='load')
+    assert sum(e['event']=='save' and e['items']==[[1,1]] for e in before)>=2
     assert save['items'] == [[1, 1]] and loads == [dict(save, event='load')]
     assert second['tiles'] > first['tiles'] > 0
     assert any(e['event'] == 'save' and e['map'] == 1 and not e['items'] for e in after)

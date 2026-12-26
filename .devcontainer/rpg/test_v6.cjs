@@ -37,3 +37,21 @@ test('battle exclusions outrank travel verbs and ambiguous counters',()=>{
     assert.equal(decide(['Enter combat','Back'],{},'',simple).index,null)
     assert.equal(decide(['Talk -> 2','Talk'],{},'',simple).index,null)
 })
+test('repeating a hub dialogue explores untried safe topics then goes back',()=>{
+    const labels=['Talk to Mira','Play','Back']
+    const branches=[[],[],[{code:115,parameters:[]}]]
+    const pick=(attempts,prefs={},items=branches)=>decide(labels,prefs,'',items,new Set(),new Set(),attempts).index
+    assert.equal(pick([0]),1)
+    assert.equal(pick([0,1]),2)
+    assert.equal(pick([0,1,2]),null)
+    assert.equal(pick([0,1],{avoid:['Back']}),null)
+    assert.equal(pick([0,1],{},[[],[],[{code:355}]]),null)
+    assert.equal(pick([0,1],{auto:false}),null)
+})
+test('ordinary map exits and conversation prompts are recognized while serious outcomes stay manual',()=>{
+    for (const label of ['Go downstairs','Take the stairs','Next day','Speak with the guide','לפתוח את הדלת','לדבר עם הסוחר','לחכות שעה'])
+        assert.equal(decide([label,'Back'],{},'',simple).index,0,label)
+    for(const label of ['Wait until the deadline','Talk to join the faction','Pay to enter','לפתוח את הדלת בתשלום'])
+        assert.equal(decide([label,'Back'],{},'',simple).index,null,label)
+    assert.deepEqual(instruction('avoid fights','prefer'),{key:'avoid',value:'@battle'})
+})

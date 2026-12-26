@@ -102,10 +102,10 @@ function summary(commands) {
 const categories = {
     quest: /\b(?:accept|continue|finish|start|deliver|help|quest|mission|report back|hand in)\b|משימ|להמשיך|המשך|לקבל|לעזור|למסור|השלם/iu,
     talk: /\b(?:ask|talk|speak|chat|listen|greet|tell me|discuss)\b|דבר|שוחח|שיחה|שאל|להקשיב/iu,
-    travel: /\b(?:enter|travel|visit|go to|go up|go down|climb|stairs|open (?:the )?door|return to|board|disembark|sail|next town)\b|להיכנס|לעבור|לעלות|לרדת|מדרגות|לנסוע|להפליג|פתח את הדלת/iu,
+    travel: /\b(?:enter|travel|visit|go to|go up|go down|upstairs|downstairs|climb|stairs|open (?:the )?door|return to|board|disembark|sail|next town)\b|להיכנס|לעבור|לעלות|לרדת|מדרגות|לנסוע|להפליג|פתח את הדלת|לפתוח את הדלת/iu,
     play: /\b(?:play|practice|train|mini.?game)\b|לשחק|לתרגל|להתאמן/iu,
-    wait: /\b(?:wait|rest|pass time|sleep)\b|להמתין|לנוח|להעביר זמן|לישון/iu,
-    battle: /\b(?:fight|attack|combat|battle)\b|קרב|להילחם|לתקוף/iu
+    wait: /\b(?:wait|rest|pass time|sleep|next day)\b|להמתין|לחכות|לנוח|להעביר זמן|לישון/iu,
+    battle: /\b(?:fights?|attacks?|combat|battles?)\b|קרב|להילחם|לתקוף/iu
 }
 const serious = /\b(?:permanent\w*|faction|ending|irreversible|forever|cannot undo|can't undo|no return|last chance|deadline|fail|betray|kill|die|death|attack|fight|destroy|sacrifice|marry|romance|break up|abandon|refuse|resign|quit|delete|erase|discard|overwrite|sell|buy|pay|purchase|spend|costs?|gold|coins?|bet|wager|lose|surrender|join|comprar|pagar|vender)\b|[$€₪]|למחוק|מחיקה|לנצח|לוותר|לנטוש|להרוג|להילחם|לבגוד|בלתי הפי|אין דרך חזרה|לשלם|לקנות|למכור|זהב|להתחתן|להצטרף/iu
 const normalized = s=>s.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase()
@@ -152,7 +152,7 @@ function safeBranch(commands) {
     })
 }
 
-function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set()) {
+function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set(),attempts=[]) {
     const manual=reason=>({index:null,reason})
     if (categories.battle.test(prompt) || serious.test(prompt) || COSTLY.test(prompt) || /purity|corrupt|טוהר|שחיתות/iu.test(prompt)) return manual('השלכה משמעותית בשאלה')
     if (!effects || labels.length!==effects.length) return manual('פעולת התוסף אינה ברורה')
@@ -161,7 +161,7 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
     const names=labels.map(normalized)
     const options=[]
     for (const [i,name] of names.entries()) {
-        if (!name || categories.battle.test(name) || serious.test(name) || COSTLY.test(name) || !safeBranch(effects[i])) continue
+        if (attempts.includes(i) || !name || categories.battle.test(name) || serious.test(name) || COSTLY.test(name) || !safeBranch(effects[i])) continue
         if (/corrupt|lose purity|purity\s*[-↓]|שחיתות/iu.test(name)) continue
         if (names.indexOf(name)!==names.lastIndexOf(name)) continue
         const base=name.replace(/\s*->\s*\d+$/,'')
@@ -174,12 +174,19 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
         if (names.filter(n=>n.replace(/\s*->\s*\d+$/,'')===base).length>1) continue
         const matches=v=>v===name || v===base || (kind && v==='@'+kind)
         if (avoid.some(matches)) continue
+        // A neutral return command is useful only after exhausting a
+        // recurring hub. Never infer permission to decline or end a quest.
+        if (attempts.length && preferences.auto!==false && /^(?:back|go back|חזרה|חזור)$/iu.test(name)
+            && effects[i].every(c=>[0,108,115,408].includes(c.code))) {
+            options.push({index:i,score:-1,reason:'חזרה אחרי מיצוי אפשרויות השיחה'})
+            continue
+        }
         const rank=prefer.findIndex(matches)
         if (rank<0 && (!kind || preferences.auto===false || /\b(?:don't|do not|stop|cancel|skip|decline|leave)\b|^לא\s/iu.test(name))) continue
         const score=rank>=0?1000-rank:goal?200:({quest:60,talk:50,travel:40,play:30,wait:20})[kind]
         options.push({index:i,score,reason:rank>=0?'העדפה אישית':'פעולה שגרתית'})
     }
     options.sort((a,b)=>b.score-a.score)
-    return options[0] || manual('נדרשת החלטה שלך')
+    return options[0] || manual(attempts.length?'השיחה חזרה על עצמה':'נדרשת החלטה שלך')
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports={decide,choiceEffects,instruction}
