@@ -11,8 +11,14 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 class LocalPipe {
     constructor() {
         pipe = this
-        this.readyState = 1
-        setTimeout(() => this.onopen?.(), 0)
+        this.readyState = 0
+        setTimeout(() => this.open(), 0)
+    }
+    open() {
+        if (running && pipe===this && this.readyState===0 && this.onopen) {
+            this.readyState=1
+            this.onopen()
+        }
     }
     send(text) {
         const packet = JSON.parse(text)
@@ -45,12 +51,28 @@ function call(action, args = {}) {
 
 const marker = 'hermes-rpg-save-v1'
 const prefKey = 'hermes-rpg-preferences-v1'
-const preferences = JSON.parse(localStorage.getItem(prefKey) || '{}')
+function loadPreferences() {
+    try {
+        const prefs=JSON.parse(localStorage.getItem(prefKey))
+        if (!prefs || typeof prefs!=='object' || Array.isArray(prefs)) return {}
+        for (const key of ['prefer','avoid'])
+            if (!Array.isArray(prefs[key]) || !prefs[key].every(s=>typeof s==='string')) prefs[key]=[]
+        if (![0.7,1,1.3].includes(prefs.rate)) prefs.rate=1
+        return prefs
+    } catch { return {} }
+}
+const preferences=loadPreferences()
 let memory = {maps:{}, visits:{}, map:null, from:null, slot:0, steps:0}
 let lastSave = 0, loaded = false, lastScene, lastMap, lastFacts, lastProgressToken
 let recoveries = 0, pendingTarget
+function remember(entry) {
+    const decisions = memory.decisions ||= []
+    decisions.push({...entry, at:Date.now()})
+    if (decisions.length > 60) decisions.splice(0, decisions.length - 60)
+}
 function facts() {
     return {
+        actors:$gameParty.members().map(actor=>actor.actorId()),
         flags:Object.fromEntries($gameSwitches._data.flatMap((v,i)=>v ? [[i,true]] : [])),
         vars:Object.fromEntries($gameVariables._data.flatMap((v,i)=>Number.isFinite(v) && v ? [[i,v]] : [])),
         items:{...$gameParty._items},self:{...$gameSelfSwitches._data}
@@ -61,8 +83,8 @@ function observeProgress(map) {
     const token=JSON.stringify(state)
     if (lastProgressToken && token!==lastProgressToken && progressed(lastFacts,state,memory.tasks)) {
         const changes={}
-        for (const key of ['flags','items','vars','self']) {
-            const old=lastFacts[key], now=state[key]
+        for (const key of ['flags','items','vars','self','actors']) {
+            const old=lastFacts[key]||{}, now=state[key]
             const ids=[...new Set([...Object.keys(old),...Object.keys(now)])]
             changes[key]=ids.filter(id=>old[id]!==now[id]).slice(0,40)
         }
@@ -79,6 +101,7 @@ function observeProgress(map) {
 }
 const log = []
 function record(event, fields = {}) {
+    if (event==='decision' || event==='transfer') remember({event,...fields})
     log.push({event,...fields})
     if (log.length > 200) log.shift()
 }
@@ -88,10 +111,26 @@ panel.lang = 'he'
 panel.style.cssText = 'position:fixed;inset:4px 4px auto auto;z-index:2147483647;color:white;background:#102135ef;border-radius:14px;padding:7px;font:16px Arial;max-width:calc(100vw - 22px)'
 panel.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><button id="toggle"></button><span role="status"></span><button id="prefs" aria-expanded="false">בחירות</button></div>' +
     '<div id="suggestions" hidden></div>' +
-    '<div id="settings" hidden><p>רשמו אפשרויות מדויקות לפי סדר העדיפות, מופרדות בסימן |.</p>' +
+    '<div id="settings" hidden><label><input type="checkbox" id="voice"> הקראה מקומית</label> ' +
+    '<label>קול לדובר <select id="speakerVoice"><option value="auto">אוטומטי</option><option value="female">Zira</option><option value="male">David</option></select></label> <span id="speakerName"></span><br>' +
+    '<label><input type="checkbox" id="purity"> שמירה על Purity</label> ' +
+    '<label>קצב <select id="rate"><option value="0.7">איטי</option><option value="1">רגיל</option><option value="1.3">מהיר</option></select></label> ' +
+    '<label><input type="checkbox" id="auto"> בחירות שגרתיות אוטומטיות</label><br>' +
+    '<select id="kind" aria-label="סוג העדפה"><option value="prefer">להעדיף</option><option value="avoid">להימנע</option></select>' +
+    '<select id="language" aria-label="שפת דיבור"><option value="he-IL">עברית</option><option value="en-US">English</option></select>' +
+    '<label>הוראה <input id="instruction" dir="auto" maxlength="160" placeholder="למשל להעדיף משימות"></label>' +
+    '<button id="interpret">פירוש ההוראה</button><button id="listen" >דיבור</button><div id="categories"></div><span id="voiceStatus" role="status"></span>' +
+    '<button id="acceptPref" hidden>שמירה</button><button id="cancelPref" hidden>ביטול</button>' +
+    '<p>אפשר גם להפריד אפשרויות מדויקות בסימן |.</p>' +
     '<label>להעדיף <input id="prefer" dir="auto" maxlength="300"></label> ' +
     '<label>להימנע <input id="avoid" dir="auto" maxlength="300"></label>' +
-    '<p>אפשרות לא מוכרת תשהה את הסוכן לבחירה ידנית.</p><div id="details"></div></div>'
+    '<p>בהחלטה משמעותית הסוכן מחכה לך.</p><div id="details"></div></div>'
+panel.style.maxHeight='88vh'
+panel.style.overflow='auto'
+const styles=document.createElement('style')
+panel.id='hermesRPGControls'
+styles.textContent='#hermesRPGControls :is(button,select,input){min-height:46px;font: bold 17px Arial;margin:3px;padding:8px;border-radius:10px} #hermesRPGControls input[type=checkbox]{width:24px;vertical-align:middle}'
+panel.append(styles)
 for (const control of panel.querySelectorAll('button,input')) {
     control.style.cssText = 'font:bold 17px Arial;padding:8px 14px;min-height:44px;border-radius:10px;border:2px solid #8df;color:#123;background:#dcf4ff;cursor:pointer'
 }
@@ -99,6 +138,7 @@ const find = selector => panel.querySelector(selector)
 const button = find('#toggle')
 const status = find('[role=status]')
 document.body.append(panel)
+// ACCESS_MODULE
 for (const event of ['pointerdown','mousedown','touchstart','keydown','keyup','click'])
     panel.addEventListener(event, e => e.stopPropagation())
 for (const key of ['prefer','avoid']) {
@@ -112,7 +152,9 @@ for (const key of ['prefer','avoid']) {
 find('#prefs').onclick = () => {
     const box = find('#settings')
     box.hidden = !box.hidden
+    discardPreference()
     find('#prefs').setAttribute('aria-expanded',String(!box.hidden))
+    refreshSpeaker()
     if (!box.hidden && running) pause('עריכת העדפות')
     if (!box.hidden && window.$gameMap && window.$gameParty && window.$gameSwitches) {
         const items = $gameParty.allItems().map(it=>it.name+' × '+$gameParty.numItems(it))
@@ -126,8 +168,10 @@ find('#prefs').onclick = () => {
 button.onclick = () => {
     if (running) pause('נעצר')
     else {
+        discardPreference()
         find('#suggestions').hidden=true
         running = true
+        pipe?.open()
         epoch++
         find('#settings').hidden = true
         find('#prefs').setAttribute('aria-expanded','false')
@@ -139,6 +183,7 @@ button.onclick = () => {
     }
 }
 function pause(message) {
+    stopReading()
     epoch++
     singleChoice=null
     running = false
@@ -162,15 +207,17 @@ function activeChoice(s) {
 // blanket 'yes' preference when someone picks one quest's response.
 let singleChoice=null
 function offer(choices) {
-    pause('בחירה חד־פעמית והמשך')
+    pause(decision(choices).reason+' · בחירה חד־פעמית')
     const box=find('#suggestions')
     const callback=$gameMessage._choiceCallback
     box.replaceChildren()
     box.hidden=false
     for (const [index,option] of choices.entries()) {
-        if (choose(choices,{prefer:[option],avoid:preferences.avoid})!==index) continue
+        if (!decisionWindow()?.isCommandEnabled(index)) continue
         const item=document.createElement('button')
-        item.textContent=option
+        const branch=choiceContexts.get(callback)?.effects?.[index]
+        const detail=branch && !safeBranch(branch)?explain(summary(branch)):''
+        item.textContent=detail ? option+' · '+detail : option
         item.style.cssText='min-height:46px;padding:10px;font:bold 17px Arial;border-radius:12px;margin:4px'
         item.onclick=()=>{
             if (!callback || callback!==$gameMessage._choiceCallback || !decisionWindow() ||
@@ -179,6 +226,7 @@ function offer(choices) {
                 status.textContent='הבחירה השתנתה. לחצו המשך לבדיקה חוזרת.'
                 return
             }
+            lastPage=callback
             singleChoice={callback,index,labels:JSON.stringify(choices)}
             button.click()
         }
@@ -189,8 +237,8 @@ function offer(choices) {
 function choiceIndex(choices) {
     if (singleChoice && singleChoice.callback===$gameMessage._choiceCallback &&
         singleChoice.labels===JSON.stringify(choices))
-        return choose(choices,{prefer:[choices[singleChoice.index]],avoid:preferences.avoid})
-    return choose(choices,preferences)
+        return singleChoice.index
+    return decision(choices).index
 }
 function decisionWindow() {
     const scene=SceneManager._scene
@@ -224,7 +272,7 @@ async function checkpoint(s) {
     const result = await DataManager.saveGame(slot)
     if (result === false) throw Error('save')
     const previous=localStorage.getItem(marker)
-    if (previous) localStorage.setItem(marker+'-previous',previous)
+    if (previous && memory.slot) localStorage.setItem(marker+'-previous',previous)
     Object.assign(memory,snapshot)
     localStorage.setItem(marker, JSON.stringify(memory))
     lastSave = Date.now()
@@ -237,7 +285,9 @@ async function restore(saved) {
     if (ok === false) throw Error('load')
     if (saved.position && JSON.stringify(saved.position)!==JSON.stringify([$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y])) throw Error('position')
     if (JSON.stringify(saved.items)!==JSON.stringify(inventory())) throw Error('inventory')
-    if (saved.facts && JSON.stringify(saved.facts)!==JSON.stringify(facts())) throw Error('snapshot')
+    const loadedFacts=facts()
+    if (!saved.facts?.actors) delete loadedFacts.actors
+    if (saved.facts && JSON.stringify(saved.facts)!==JSON.stringify(loadedFacts)) throw Error('snapshot')
     memory = saved
     lastFacts=facts()
     lastProgressToken=JSON.stringify(lastFacts)
@@ -265,39 +315,12 @@ function routeEvents(events) {
 }
 // The bridge avoids encounters. Other touch exits can also intercept a route.
 // In that case constrain one straight leg at a time, then observe the map again.
-function approach(target,events,raw) {
+function approach(target,events,raw,turn,id) {
     const goal=events.find(e=>e.id===target.id)
-    const blocked=new Set()
-    const map=$gameMap, width=map.width()
-    const tile=(x,y)=>x+y*width
-    for (const e of events)
-        if (e.id!==target.id && e.trigger!==0 && e.codes.includes(201))
-            blocked.add(tile(e.x,e.y))
-    if (!blocked.size || goal.moving) return null
-    for (const e of raw) if (e.hazard) {
-        blocked.add(tile(e.x,e.y))
-        for (const d of [2,4,6,8])
-            blocked.add(tile(map.roundXWithDirection(e.x,d),map.roundYWithDirection(e.y,d)))
-    }
-    const adjacent=goal.normal_priority
-    const queue=[{x:$gamePlayer.x,y:$gamePlayer.y,dir:0,n:0,straight:true}]
-    const seen=new Set([tile($gamePlayer.x,$gamePlayer.y)])
-    for (const p of queue) {
-        if (map.distance(p.x,p.y,goal.x,goal.y)===(adjacent?1:0)) {
-            if (!p.n || (p.straight && !adjacent && !map.isLoopHorizontal() && !map.isLoopVertical())) return null
-            return {direction:p.dir,steps:Math.min(p.n,12)}
-        }
-        if (seen.size>8192) break
-        for (const d of [2,4,6,8]) {
-            const x=map.roundXWithDirection(p.x,d), y=map.roundYWithDirection(p.y,d)
-            const key=tile(x,y)
-            if (seen.has(key) || blocked.has(key) || !map.isValid(x,y) || !$gamePlayer.canPass(p.x,p.y,d)) continue
-            seen.add(key)
-            const straight=p.straight && (!p.dir || p.dir===d)
-            queue.push({x,y,dir:p.dir||d,n:p.n+Number(straight),straight})
-        }
-    }
-    return false
+    return travelLeg($gameMap,$gamePlayer,goal,raw,async()=>{
+        await sleep(0)
+        return turn===epoch && $gameMap.mapId()===id && stable(observe())
+    })
 }
 
 let indexData
@@ -305,7 +328,10 @@ async function tick() {
     if (!running || busy || pipe?.readyState !== 1 || !pipe.onmessage) return
     const turn = epoch
     const s = observe()
-    if (!s) return
+    if (!s) {
+        if (Date.now()-lastProgress>120000) pause('ממתין לסיום טעינת המשחק. לחצו המשך כשהמפה מוכנה.')
+        return
+    }
     busy = true
     try {
         if (s.scene !== lastScene || s.map?.id !== lastMap) {
@@ -320,19 +346,20 @@ async function tick() {
             if (loaded) return
             const win = SceneManager._scene?._commandWindow
             if (!win?.active || !win.isOpen()) return
-            const saved = JSON.parse(localStorage.getItem(marker) || 'null')
-            if (saved) {
-                status.textContent = 'משחזר שמירה'
+            const primary=localStorage.getItem(marker)
+            const previous=localStorage.getItem(marker+'-previous')
+            if (primary!==null || previous!==null) {
+                status.textContent='משחזר שמירה'
                 try {
-                    await restore(saved)
+                    await restore(JSON.parse(primary))
                 } catch (error) {
-                    const backup=JSON.parse(localStorage.getItem(marker+'-previous') || 'null')
-                    if (!backup || backup.slot===saved.slot || saved.version!==$dataSystem.versionId) throw error
+                    if (turn!==epoch || !previous || previous===primary) throw error
+                    const backup=JSON.parse(previous)
                     await restore(backup)
-                    localStorage.setItem(marker,JSON.stringify(backup))
+                    localStorage.setItem(marker,previous)
                     record('recover',{reason:'previous_save',slot:backup.slot})
                 }
-                loaded = true
+                loaded=true
                 return
             }
             if (!win._list?.some(x => x.symbol === 'newGame' && x.enabled)) return pause('נדרשת פתיחה ידנית')
@@ -340,21 +367,29 @@ async function tick() {
             args = {action:'new'}
         } else if (choices?.length) {
             if (!decisionWindow()) return
+            if (!await readPrompt(s,choices,turn)) return
             const index = choiceIndex(choices)
+            record('decision',{index,reason:singleChoice?'בחירה שלך':decision(choices).reason})
             if (index === null) return offer(choices)
             if (JSON.stringify(activeChoice(observe())) !== JSON.stringify(choices)) return
             action = 'select'
             args = {index}
         } else if (s.message) {
             if (s.message.waiting_for !== 'ok') return pause('נדרשת בחירה במשחק')
-            action = 'advance'
-            args = {max_pages:6, page_delay_ms:500}
+            await speakPage(s,turn)
+            return
         } else if (s.scene === 'battle') {
             if (!s.battle?.inputting) return
             action = 'battle'
             args = {action:'auto',policy:'attack',timeout_ms:6000}
         } else if (stable(s)) {
             const id = s.map.id
+            // Settled can be true before the followers finish gathering or
+            // the airship reaches cruising altitude. Allow normal game frames.
+            if (!$gamePlayer.canMove()) {
+                await call('wait',{until:'ms',ms:240})
+                return
+            }
             const newMap = memory.map !== id
             const state=observeProgress(id)
             if (pendingTarget && pendingTarget.map!==id) {
@@ -369,7 +404,7 @@ async function tick() {
                 memory.map = id
                 memory.maps[id] = (memory.maps[id] || 0) + 1
             }
-            if (newMap || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30000) await checkpoint(s)
+            if (newMap || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30*60*1000) await checkpoint(s)
             if (turn !== epoch || !stable(observe())) return
             const info = await call('list_events')
             if (turn !== epoch || !info?.ok) return
@@ -381,6 +416,8 @@ async function tick() {
                 record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
             }
             const plan=analyze(id,routeEvents(info.effect.events),currentFacts,memory,indexData,window.$dataCommonEvents||[])
+            routeGoals=plan.goalMaps
+            routeNeeds=plan.missing
             target = targets(id,plan.events,memory,plan.goalMaps)[0]
             if (!target) {
                 if (recoveries<1 && memory.transient) {
@@ -397,9 +434,23 @@ async function tick() {
             }
             const current = observe()
             if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
-            const leg=approach(target,plan.events,info.effect.events)
+            const leg=await approach(target,plan.events,info.effect.events,turn,id)
+            if (turn!==epoch || leg===undefined || !stable(observe()) || $gameMap.mapId()!==id ||
+                $gamePlayer.x!==s.player.x || $gamePlayer.y!==s.player.y) return
             if (leg===false) {
                 failed(id,target,'unreachable_with_avoidance')
+                return
+            }
+            if (leg?.vehicle) {
+                const {action:operation,vehicle}=leg
+                status.textContent=operation==='board' ? 'עלייה לכלי תחבורה' : 'ירידה מכלי תחבורה'
+                if (!useVehicle($gameMap,$gamePlayer,leg)) {
+                    failed(id,target,'vehicle_unavailable')
+                    return
+                }
+                memory.steps++
+                record('vehicle',{operation,type:vehicle._type,map:id,id:target.id})
+                await call('wait',{until:'ms',ms:480})
                 return
             }
             action = leg ? 'walk' : target.action
@@ -415,25 +466,24 @@ async function tick() {
         if (stuck > 3) return pause('זוהתה חזרה על אותה פעולה')
         const win = action==='select' && decisionWindow()
         const callback = win && $gameMessage._choiceCallback
-        const result = await call(action, args)
-        if (turn !== epoch || !result) return
-        if (win && callback && callback===$gameMessage._choiceCallback) {
-            await sleep(320)
-            if (turn!==epoch) return
-            if (confirmChoice(win,callback,choices,args.index)) {
-                record('recover',{map:s.map?.id,reason:'missed_confirmation'})
-                await sleep(300)
-                if (turn!==epoch) return
-            }
+        let result
+        if (action==='select') {
+            if (!confirmChoice(win,callback,choices,args.index))
+                return pause('הבחירה השתנתה. נדרשת בדיקה.')
+            singleChoice=null
             if (callback===$gameMessage._choiceCallback && win===decisionWindow())
                 return pause('המשחק לא אישר את הבחירה.')
+            result={ok:true,status:'done',state:observe()}
+        } else {
+            result=await call(action,args)
         }
-        if (win) singleChoice=null
+        if (turn !== epoch || !result) return
         if (target) {
             const after=observe()
             const changed=after?.map?.id && after.map.id!==s.map.id
-            const activated=after?.message || after?.choices || changed
-            if (action==='walk' && !changed) {
+            const activated=after?.message || after?.choices || changed ||
+                ((args.bump || args.arrives) && result.status==='interrupted' && ($gameMap.isEventRunning() || $gamePlayer.isTransferring()))
+            if (action==='walk' && !changed && !args.bump && !args.arrives) {
                 if (!result.ok && !activated) failed(s.map.id,target,result.reason||result.status)
             } else if (result.status==='done' || activated) {
                 memory.visits[target.key]=(memory.visits[target.key]||0)+1
@@ -457,4 +507,9 @@ async function tick() {
 window.hermesRPG = {report:() => ({running,busy,log:log.slice(),steps:memory.steps,
     maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
 button.click()
-setInterval(tick, 140)
+async function schedule() {
+    try { await tick() }
+    catch { pause('שגיאה בקריאת מצב המשחק') }
+    setTimeout(schedule,running?250:750)
+}
+schedule()

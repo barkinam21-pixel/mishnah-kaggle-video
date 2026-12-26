@@ -14,11 +14,13 @@ from pathlib import Path
 import zipfile
 from player import BRIDGE_SHA,HERE
 
-SOURCES=('runner.js','planner.js','player.py','Start.cmd','Choose.cmd')
+SOURCES=('travel.js','access.js','decisions.js','runner.js','planner.js','player.py','Start.cmd','Choose.cmd')
 LICENSE_SHA='e4b9b09df7499793227deb04d504fe8f878958c2e12d3386d749c6dec0828003'
 
 def package(bridge,output,stage=False):
     files={name:(HERE/name).read_bytes() for name in SOURCES}
+    for name in ('Start.cmd','Choose.cmd'):
+        files[name]=files[name].replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')
     for name,path,expected in [('Bridge-LICENSE.txt','LICENSE',LICENSE_SHA),
                                ('MV_AI_Bridge.js','plugin/MV_AI_Bridge.js',BRIDGE_SHA)]:
         data=(bridge/path).read_bytes().replace(b'\r\n',b'\n')

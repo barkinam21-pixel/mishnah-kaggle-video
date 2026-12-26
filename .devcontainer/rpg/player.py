@@ -72,7 +72,7 @@ def catalog(root):
                     if type(v) in (int,bool) or (k=='selfSwitchCh' and v in ('A','B','C','D'))}
         commands=[]
         for c in page['list']:
-            if c['code'] in (117,121,126,201,301,302,355,356,357):
+            if c['code'] in (117,121,122,126,129,201,301,302,355,356,357):
                 commands.append(dict(code=c['code'],indent=int(c['indent']),
                                      parameters=[v if type(v) is int and abs(v)<2**31 else None
                                                  for v in c['parameters'][:5]]))
@@ -99,7 +99,7 @@ def catalog(root):
                 if not event or type(event['id']) is not int:
                     continue
                 pages=[page_info(p) for p in event['pages']]
-                if any(c['code'] in (117,121,126,201) for p in pages for c in p['list']):
+                if any(c['code'] in (117,121,122,126,129,201) for p in pages for c in p['list']):
                     events.append(dict(id=event['id'],pages=pages))
             size=len(json.dumps(events))
             if size<=budget and events:
@@ -116,6 +116,10 @@ def script(plugin):
         raise ValueError('נדרשת גרסה מאומתת של גשר המשחק 1.0.1.')
     planner = (HERE/'planner.js').read_text(encoding='utf-8')
     runner = (HERE/'runner.js').read_text(encoding='utf-8')
+    decisions = (HERE/'decisions.js').read_text(encoding='utf-8')
+    access = (HERE/'access.js').read_text(encoding='utf-8')
+    travel = (HERE/'travel.js').read_text(encoding='utf-8')
+    runner = travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
     return ('(catalog) => {\n' + planner + '\n' + runner +
             '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
 
@@ -153,7 +157,7 @@ def launch(folder, plugin, profiles, headless=False):
             service_workers='block', accept_downloads=False, offline=True,
             args=['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
                   '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-                  '--mute-audio'] if headless else ['--disable-background-timer-throttling',
+                  '--mute-audio'] if headless else ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
                   '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
         try:
             ctx.route('**/*', serve)
@@ -171,6 +175,51 @@ def launch(folder, plugin, profiles, headless=False):
             ctx.close()
 
 
+def select_game():
+    title = 'בחירת תיקיית משחק RPG Maker מותקן'
+    try:
+        from tkinter import filedialog
+    except ImportError:
+        # The Windows embeddable CPython distribution omits Tcl/Tk.
+        import ctypes
+        from ctypes import wintypes as w
+        class BrowseInfo(ctypes.Structure):
+            _fields_ = [('owner', w.HWND), ('root', ctypes.c_void_p),
+                        ('display', w.LPWSTR), ('title', w.LPCWSTR),
+                        ('flags', w.UINT), ('callback', ctypes.c_void_p),
+                        ('param', w.LPARAM), ('image', ctypes.c_int)]
+        shell = ctypes.windll.shell32
+        ole = ctypes.windll.ole32
+        initialized = ole.OleInitialize(None) >= 0
+        try:
+            display = ctypes.create_unicode_buffer(260)
+            info = BrowseInfo(display=ctypes.cast(display, w.LPWSTR), title=title, flags=0x41 if initialized else 1)
+            shell.SHBrowseForFolderW.restype = ctypes.c_void_p
+            item = shell.SHBrowseForFolderW(ctypes.byref(info))
+            if not item:
+                return ''
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                if shell.SHGetPathFromIDListEx(ctypes.c_void_p(item), buf, len(buf), 0):
+                    return buf.value
+                return ''
+            finally:
+                ole.CoTaskMemFree(ctypes.c_void_p(item))
+        finally:
+            if initialized:
+                ole.OleUninitialize()
+    return filedialog.askdirectory(title=title)
+
+
+def show_error(message):
+    if os.name == 'nt':
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, 'Hermes RPG 6', 0x10)
+    else:
+        from tkinter import messagebox
+        messagebox.showerror('Hermes RPG 6', message)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('game', type=Path, nargs='?')
@@ -182,10 +231,13 @@ def main():
     if args.resume and last.is_file() and not last.is_symlink():
         saved = Path(last.read_text(encoding='utf-8'))
         if saved.is_absolute() and saved.is_dir():
-            args.game = saved
+            try:
+                game_root(saved)
+                args.game = saved
+            except (ValueError, OSError):
+                pass
     if not args.game:
-        from tkinter import filedialog
-        selected = filedialog.askdirectory(title='בחירת תיקיית משחק RPG Maker מותקן')
+        selected = select_game()
         if not selected:
             return
         args.game = Path(selected)
@@ -200,8 +252,7 @@ def main():
             except Exception:
                 if not page.is_closed():raise
     except Exception:
-        from tkinter import messagebox
-        messagebox.showerror('Hermes RPG', 'המשחק לא נטען. ודאו שהחלון הקודם סגור ושהמשחק תומך בדפדפן.')
+        show_error('המשחק לא נטען. ודאו ש־Chrome מותקן, שהחלון הקודם סגור ושהמשחק תומך בדפדפן.')
         raise
 
 

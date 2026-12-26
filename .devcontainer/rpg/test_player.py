@@ -1,8 +1,24 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 from player import asset, ORIGIN
+
+
+def can_symlink():
+    # Windows needs developer mode or admin for symlinks. Without it the
+    # symlink-rejection checks cannot be built, but everything else still runs.
+    with tempfile.TemporaryDirectory() as d:
+        probe = Path(d) / 'link'
+        try:
+            probe.symlink_to(Path(d))
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+
+SYMLINKS = can_symlink()
 
 
 class Boundaries(unittest.TestCase):
@@ -19,10 +35,16 @@ class Boundaries(unittest.TestCase):
                          '/js/sensitive.txt','/data/%5c..%5csave%5csave1.json','/js/main.js:main.js'):
                 self.assertIsNone(asset(root, ORIGIN+path))
             self.assertIsNone(asset(root,'https://attacker.invalid/js/main.js'))
-            (root/'js/ref').symlink_to(root/'save', target_is_directory=True)
-            self.assertIsNone(asset(root, ORIGIN+'/js/ref/save1.json'))
-            (root/'js/duplicate.js').hardlink_to(root/'save/save1.json')
-            self.assertIsNone(asset(root, ORIGIN+'/js/duplicate.js'))
+            if SYMLINKS:
+                (root/'js/ref').symlink_to(root/'save', target_is_directory=True)
+                self.assertIsNone(asset(root, ORIGIN+'/js/ref/save1.json'))
+            else:
+                print('skip symlink rejection: no symlink privilege on this machine')
+            try:
+                (root/'js/duplicate.js').hardlink_to(root/'save/save1.json')
+                self.assertIsNone(asset(root, ORIGIN+'/js/duplicate.js'))
+            except OSError:
+                print('skip hardlink rejection: unsupported on this volume')
 
 
 class Preflight(unittest.TestCase):
@@ -42,7 +64,10 @@ class Preflight(unittest.TestCase):
             (data/'Map001.json').write_text(payload)
             (data/'Map002.json').write_text('malformed')
             (root/'other.json').write_text(payload)
-            (data/'Map003.json').symlink_to(root/'other.json')
+            if SYMLINKS:
+                (data/'Map003.json').symlink_to(root/'other.json')
+            else:
+                print('skip linked map rejection: no symlink privilege on this machine')
             plan=catalog(root)
             self.assertEqual(list(plan),['1'])
             self.assertNotIn('secret',json.dumps(plan))

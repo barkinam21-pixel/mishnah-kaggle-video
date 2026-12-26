@@ -22,12 +22,14 @@ function choose(labels, preferences) {
 // Inspect only live engine data. Never evaluate game scripts or change event flags.
 function passed(condition, state) {
     const [kind,id,op,value] = condition
+    if (kind === 'actor') return !!state.actors?.includes(id)
     if (kind === 'item') return (state.items[id] || 0) >= (op || 1)
     if (kind === 'flag') return !!state.flags[id] === op
     if (kind === 'self') return !!state.self[id] === op
     if (kind === 'var') {
         const x = state.vars[id] ?? 0
-        return [x===value,x>=value,x<=value,x>value,x<value,x!==value][op] === true
+        const threshold=condition[4] ? state.vars[value] ?? 0 : value
+        return [x===threshold,x>=threshold,x<=threshold,x>threshold,x<threshold,x!==threshold][op] === true
     }
     return false
 }
@@ -36,7 +38,7 @@ function passed(condition, state) {
 // exhausted routes only when a variable crosses an observed quest threshold.
 function progressed(before, after, tasks = {}) {
     if (!before) return true
-    if (['items','flags','self'].some(key=>JSON.stringify(before[key])!==JSON.stringify(after[key]))) return true
+    if (['items','flags','self','actors'].some(key=>JSON.stringify(before[key])!==JSON.stringify(after[key]))) return true
     return Object.values(tasks).some(task=>task.pending.some(gates=>gates.some(g=>
         g[0]==='var' && passed(g,before)!==passed(g,after))))
 }
@@ -57,6 +59,8 @@ function branches(commands,map,id) {
     for (const command of commands) {
         if (command.code !== 111) continue
         const [kind,key,a,b,op] = command.parameters
+        if (kind === 4 && a===0) result.push(['actor',key])
+        if (kind === 1 && a===1) result.push(['var',key,op,b,true])
         if (kind === 8) result.push(['item',key])
         if (kind === 0) result.push(['flag',key,a===0])
         if (kind === 1 && a === 0) result.push(['var',key,op,b])
@@ -91,10 +95,12 @@ function expand(list, common) {
     return walk(list,0,0) ? result : []
 }
 
-function directDoor(list) {
+function directDoor(list,state) {
     const doors=list.filter(c=>c.code===201)
-    if (doors.length!==1 || doors[0].indent || doors[0].parameters[0]!==0) return null
-    const id=doors[0].parameters[1]
+    if (doors.length!==1 || doors[0].indent) return null
+    const [kind,key]=doors[0].parameters
+    if (kind===1 && !state) return {variable:key}
+    const id=kind===1 ? state.vars[key] : kind===0 ? key : null
     return Number.isInteger(id) && id>0 ? {map_id:id} : null
 }
 
@@ -102,7 +108,10 @@ function effects(list) {
     const gives=[]
     for (const c of list) {
         if (c.indent) continue
-        const [id,a,b,d]=c.parameters
+        const [id,a,b,d]=c.parameters||[]
+        if (c.code===129 && a===0) gives.push('actor/'+id)
+        if (c.code===122 && d===0 && [0,1,2].includes(b) && Number.isSafeInteger(id) && Number.isSafeInteger(a) && a-id<32)
+            for (let i=id;i<=a;i++) gives.push('var/'+i)
         if (c.code===126 && a===0 && b===0 && d>0) gives.push('item/'+id)
         if (c.code===121 && b===0 && Number.isSafeInteger(id) && Number.isSafeInteger(a) && a-id<32)
             for (let i=id;i<=a;i++) gives.push('flag/'+i)
@@ -120,9 +129,10 @@ function atlas(catalog,common) {
                 const list=expand(page.list,common)
                 if (![0,1,2].includes(page.trigger) ||
                     list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
-                return {gates,to:directDoor(list)?.map_id,gives:effects(list)}
+                const door=directDoor(list)
+                return {gates,to:door?.map_id,variable:door?.variable,gives:effects(list)}
             })
-            if (pages.some(p=>p.to || p.gives?.length)) result.push({map,id:event.id,pages})
+            if (pages.some(p=>p.to || p.variable || p.gives?.length)) result.push({map,id:event.id,pages})
         }
     }
     return result
@@ -134,9 +144,10 @@ function supplies(index,map,state,memory,wanted,events) {
     const sources=new Map(), predicted={}
     for (const entry of index) {
         const active=entry.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
-        if (entry.map!==map && active?.to && !memory.maps?.[entry.map]) {
+        const to=active?.variable ? state.vars[active.variable] : active?.to
+        if (entry.map!==map && Number.isInteger(to) && to>0 && !memory.maps?.[entry.map]) {
             const edges=predicted[entry.map] ||= []
-            if (!edges.includes(active.to)) edges.push(active.to)
+            if (!edges.includes(to)) edges.push(to)
         }
         for (const page of entry.pages) {
             if (page!==active && page.gates.every(g=>passed(g,state))) continue
@@ -156,7 +167,7 @@ function supplies(index,map,state,memory,wanted,events) {
             if (!unmet.length) {
                 if (entry.map!==map) goals.add(entry.map)
             } else for (const [kind,id] of unmet) {
-                if (kind==='flag' || kind==='item') queue.push(kind+'/'+id)
+                if (['flag','item','actor','var'].includes(kind)) queue.push(kind+'/'+id)
             }
         }
     }
@@ -180,13 +191,13 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
             const p=pages[i]
             if (![0,1,2].includes(p.trigger) || !p.list.some(c=>c.code>0)) continue
             const needs=conditions(p,map,e.id)
-            if (needs.length && needs.every(g=>g[0]!=='actor')) pending.push(needs)
+            if (needs.length) pending.push(needs)
         }
         if (held.length < gates.length) pending.push(gates)
         if (pending.length) tasks[source]={map,pending}
         else delete tasks[source]
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
-        const destination = e.destination?.active === false ? null : e.destination || directDoor(list)
+        const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
         const to = destination?.map_id
         if (to && to!==map && !graph[map].includes(to)) graph[map].push(to)
         const active = conditions(pages[index],map,e.id)
@@ -208,7 +219,7 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
         for (const gates of task.pending) {
             if (gates.every(g=>passed(g,state))) goalMaps.add(task.map)
             else for (const g of gates)
-                if ((g[0]==='item' || g[0]==='flag' && g[2]) && !passed(g,state)) missing.add(g[0]+'/'+g[1])
+                if ((['item','actor','var'].includes(g[0]) || g[0]==='flag' && g[2]) && !passed(g,state)) missing.add(g[0]+'/'+g[1])
         }
     }
     const {goals,predicted}=supplies(indexData,map,state,memory,missing,events)
@@ -218,7 +229,7 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
         if (e.group?.length>3) e.cluster = Math.min(...e.group)
         e.routes=routes
     }
-    return {events,goalMaps}
+    return {events,goalMaps,missing}
 }
 
 function distance(start,goals,graph) {
