@@ -400,6 +400,10 @@ async function tick() {
             }
             pendingTarget=null
             if (newMap) {
+                // Local path failures do not carry across rooms. Keep the
+                // exhausted graph links and cross-map retry limits intact.
+                memory.failed={}
+                memory.transient=false
                 memory.from = memory.map
                 memory.map = id
                 memory.maps[id] = (memory.maps[id] || 0) + 1

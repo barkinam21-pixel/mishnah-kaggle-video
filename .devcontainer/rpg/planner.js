@@ -175,6 +175,11 @@ function supplies(index,map,state,memory,wanted,events) {
     return {goals,predicted}
 }
 
+function eventKey(map,e) {
+    return [map,e.cluster || e.id,e.pageIndex,...(e.held || [])].join('/')+
+        (e.destination?.map_id ? '/door' : '')
+}
+
 function analyze(map, data, state, memory, indexData=[], common=[]) {
     const tasks = memory.tasks ||= {}
     const graph = memory.graph ||= {}
@@ -199,7 +204,6 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
         const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
         const to = destination?.map_id
-        if (to && to!==map && !graph[map].includes(to)) graph[map].push(to)
         const active = conditions(pages[index],map,e.id)
         const codes = list.map(c=>c.code)
         const groupable = !to && !codes.some(n=>[123,214,355,356,357].includes(n))
@@ -227,6 +231,11 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
     if (!goalMaps.size) for (const m of goals) goalMaps.add(m)
     for (const e of events) {
         if (e.group?.length>3) e.cluster = Math.min(...e.group)
+        // A map may contain disconnected rooms. Withdraw an optimistic
+        // link only when every local portal to that map has failed.
+        const to=e.destination?.map_id
+        if (to && to!==map && !graph[map].includes(to) &&
+            !(memory.failed?.[map+'/'+e.id+'/'+eventKey(map,e)]>=2)) graph[map].push(to)
         e.routes=routes
     }
     return {events,goalMaps,missing}
@@ -256,7 +265,7 @@ function targets(map, events, memory, goals=new Set()) {
         const to = e.destination?.map_id
         const via = to && to!==map && !goals.has(map) ? distance(to,goals,graph) : Infinity
         const returnPath = Number.isFinite(via) && via < distanceHere
-        const key = [map, e.cluster || e.id, e.pageIndex, ...(e.held || [])].join('/')+(to?'/door':'')
+        const key = eventKey(map,e)
         const edge = to && map+'/'+to
         if ((memory.failed?.[map+'/'+e.id+'/'+key] || 0) >= 2) continue
         const crossed = memory.edges?.[edge] || 0

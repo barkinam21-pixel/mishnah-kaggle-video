@@ -16,7 +16,8 @@ def check(source,plugin):
         data=json.loads(path.read_text(encoding='utf-8'))
         commands=data['events'][1]['pages'][0]['list']
         commands[1]['parameters'][0]='Accept this quest?'
-        commands[:0]=[command(101,'',0,0,2,''),command(401,'Read this first.')]
+        commands[:0]=[command(101,'',0,0,2,''),command(401,'Read this first.'),
+                      command(101,'',0,0,2,''),command(401,r'Read this too.\^')]
         # A second prompt has the same safe-looking option but spends currency.
         commands[-1:]=[command(101,'',0,0,2,''),command(401,'Continue?'),
             command(102,['Continue','Back'],0,0,2,0),command(402,0,'Continue'),
@@ -41,6 +42,7 @@ def check(source,plugin):
             events=report()
             print(events[-12:],flush=True)
             assert page.evaluate('$gameSwitches.value(1) && $gameMessage.choices()[0]==="Continue"')
+            assert sum(e['event']=='page' for e in events)==2,events
             assert [e['index'] for e in events if e['event']=='decision']==[1,None]
             assert not page.evaluate('hermesRPG.report().running')
             page.eval_on_selector('#prefs','b=>b.click()')

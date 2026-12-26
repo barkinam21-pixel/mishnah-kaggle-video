@@ -74,5 +74,38 @@ class Preflight(unittest.TestCase):
             self.assertEqual(plan['1'][0]['pages'][0]['list'][0],cmd(201,[0,4,6,9]))
 
 
+class Launcher(unittest.TestCase):
+    def test_valid_resume_and_legacy_isolation(self):
+        from player import last_game
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            private = root/'v6'
+            private.mkdir()
+            valid = root/'משחק נייטרלי'/'www'
+            for name in ('index.html','data/System.json','js/rmmz_core.js'):
+                (valid/name).parent.mkdir(parents=True,exist_ok=True)
+                (valid/name).touch()
+            legacy = root/'last-game.txt'
+            legacy.write_text(str(valid.parent),encoding='utf-8')
+            self.assertEqual(last_game(private), valid.parent)
+            fresh = private/'last-game.txt'
+            for bad in (b'../relative',bytes([255]),b'no-game',b''):
+                fresh.write_bytes(bad)
+                self.assertIsNone(last_game(private))
+            fresh.write_text(str(valid),encoding='utf-8')
+            self.assertEqual(last_game(private), valid)
+            self.assertEqual(legacy.read_text(encoding='utf-8'), str(valid.parent))
+
+    def test_double_launch_and_reopen(self):
+        from player import instance_lock
+        with tempfile.TemporaryDirectory() as path:
+            with instance_lock(Path(path)) as ok:
+                self.assertTrue(ok)
+                with instance_lock(Path(path)) as again:
+                    self.assertFalse(again)
+            with instance_lock(Path(path)) as ok:
+                self.assertTrue(ok)
+
+
 if __name__ == '__main__':
     unittest.main()

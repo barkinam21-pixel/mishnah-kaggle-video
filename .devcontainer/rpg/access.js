@@ -68,6 +68,14 @@ Window_Message.prototype.startInput=function() {
     if (state && callback) choicePages.set(callback,state.text.slice(pageOffsets.get(state)||0,state.index))
     return startInput.apply(this,arguments)
 }
+// Both native engines honor the inline \^ escape by closing a message
+// without ever entering startPause. Keep the text on screen for the reader.
+// During manual play preserve the game's original timing.
+const endText=Window_Message.prototype.onEndOfText
+Window_Message.prototype.onEndOfText=function() {
+    if (running && this._pauseSkip && this._textState?.text?.trim()) this._pauseSkip=false
+    return endText.apply(this,arguments)
+}
 const startPause=Window_Message.prototype.startPause
 Window_Message.prototype.startPause=function() {
     const state=this._textState

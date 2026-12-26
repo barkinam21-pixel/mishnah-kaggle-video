@@ -226,16 +226,57 @@ def main():
     parser.add_argument('--resume', action='store_true',help='Reopen the last selected game')
     parser.add_argument('--plugin', type=Path, default=HERE/'MV_AI_Bridge.js')
     args = parser.parse_args()
-    profiles = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'profiles'
-    last = profiles.parent/'last-game.txt'
-    if args.resume and last.is_file() and not last.is_symlink():
-        saved = Path(last.read_text(encoding='utf-8'))
+    home = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'v6'
+    with instance_lock(home) as owner:
+        if owner:
+            run_game(args, home)
+
+
+def last_game(home):
+    last=home/'last-game.txt'
+    try:
+        if not last.exists():
+            # Read a legacy location on first use, never its save/profile files.
+            last=home.parent/'last-game.txt'
+        if not last.is_file() or last.is_symlink() or last.stat().st_size>65536:
+            return None
+        saved=Path(last.read_text(encoding='utf-8'))
         if saved.is_absolute() and saved.is_dir():
-            try:
-                game_root(saved)
-                args.game = saved
-            except (ValueError, OSError):
-                pass
+            game_root(saved)
+            return saved
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@contextmanager
+def instance_lock(home):
+    # An OS lock releases on a crash. Do not launch two game browsers on a
+    # double-click, including when the first process is still in the picker.
+    home.mkdir(parents=True,exist_ok=True)
+    path=home/'launch.lock'
+    if path.resolve()!=path.absolute():
+        raise ValueError('Unexpected launcher profile link')
+    with path.open('a+b') as guard:
+        try:
+            if os.name=='nt':
+                import msvcrt
+                guard.seek(0)
+                msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except (BlockingIOError,PermissionError):
+            yield False
+        else:
+            yield True
+
+
+def run_game(args, home):
+    profiles = home/'profiles'
+    last = home/'last-game.txt'
+    if args.resume and not args.game:
+        args.game=last_game(home)
     if not args.game:
         selected = select_game()
         if not selected:

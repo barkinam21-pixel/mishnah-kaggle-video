@@ -121,6 +121,11 @@ def damaged_snapshot(source,plugin):
         target=root/'neutral'
         scenario(source,target)
         with launch(target,plugin,root/'profiles',True) as page:
+            # Routine acceptance is now automatic. Test a deliberate one-use
+            # decision without silently converting it into a saved preference.
+            page.eval_on_selector('#prefs','b=>b.click()')
+            page.eval_on_selector('#auto','b=>{if(b.checked)b.click()}')
+            page.eval_on_selector('#toggle','b=>b.click()')
             page.wait_for_function("document.querySelector('#suggestions button')!==null",timeout=80000)
             page.get_by_role('button',name='Accept',exact=True).click()
             page.wait_for_function("hermesRPG.report().log.some(e=>e.event==='save' && e.items.length>0)",timeout=90000)

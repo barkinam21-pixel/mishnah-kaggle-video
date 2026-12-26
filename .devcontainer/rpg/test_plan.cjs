@@ -101,3 +101,19 @@ test('common events resolve nested doors and conditional items without executing
   assert.ok(!p.events.some(e=>e.id===3))
   assert.deepEqual(memory.tasks['1/4'].pending,[[['item',7]]])
 })
+test('a blocked route is removed from planning until another entrance is used',()=>{
+  const {analyze}=require('./planner.js')
+  const memory={visits:{},maps:{1:1,2:1},graph:{1:[2,3],3:[4]}}
+  const state={flags:{},self:{},items:{},vars:{}}
+  const data=[1,4,4].map((n,i)=>({event:event(i+1,201,n),index:0,
+    pages:[{trigger:1,conditions:{},list:[{code:201,parameters:[0,n,0,0]}]}]}))
+  function edges(){analyze(2,data,state,memory);return memory.graph[2]}
+  assert.deepEqual(edges(),[1,4])
+  memory.failed={'2/2/2/2/0/door':2}
+  assert.deepEqual(edges(),[1,4])
+  memory.failed['2/3/2/3/0/door']=2
+  assert.deepEqual(edges(),[1])
+  assert.equal(targets(1,[event(8,201,2),event(9,201,3)],memory,new Set([4]))[0].id,9)
+  memory.failed={}
+  assert.deepEqual(edges(),[1,4])
+})
