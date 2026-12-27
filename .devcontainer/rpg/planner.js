@@ -180,7 +180,9 @@ function supplies(index,map,state,memory,wanted,events) {
 }
 
 function eventKey(map,e) {
+    const phase=(e.milestone || e.cue || e.world) && e.focus?.stage
     return [map,e.cluster || e.id,e.pageIndex,...(e.held || [])].join('/')+
+        (phase ? '/stage/'+phase : '')+
         (e.destination?.map_id ? '/door' : '')
 }
 
@@ -218,7 +220,10 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         if (pending.length && !optional.has(map)) tasks[source]={map,pending}
         else delete tasks[source]
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
-        const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
+        // The bridge reports the first transfer on a page even if that arm
+        // cannot run. Never add such a speculative edge to the live graph.
+        const destination = path?.match ? directDoor(list,state) :
+            e.destination?.active === false ? null : e.destination || directDoor(list,state)
         const to = destination?.map_id
         const active = conditions(pages[index],map,e.id,focus.rules)
         // The engine selected this page. A story gate and a direct update

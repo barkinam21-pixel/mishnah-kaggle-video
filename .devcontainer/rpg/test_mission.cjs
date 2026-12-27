@@ -186,3 +186,23 @@ test('display-only cache/layer prefixes retain live story arms but any extra scr
  for (const row of [c(355,0,cache+'x()'),c(655,0,'change()'),c(356,0,'LAYER REFRESH; x()'),c(356,0,'quest add')])
     assert.equal(check([...prefix,row]),false)
 })
+test('the first transfer in a dormant arm is not a door and a new stage can use the same trigger',()=>{
+ const {storyPath}=require('./mission.js')
+ const c=(code,indent,...parameters)=>({code,indent,parameters})
+ const list=[c(111,0,1,5,0,9,0),c(201,1,0,149),c(0,1),c(412,0),
+  c(111,0,1,5,0,1,0),c(101,1),c(122,1,5,5,0,0,2),c(0,1),c(412,0),
+  c(111,0,1,5,0,2,0),c(101,1),c(122,1,5,5,0,0,3),c(0,1),c(412,0)]
+ const m={visits:{},maps:{}}
+ const data=[{event:{id:4,commands:list.length,destination:{map_id:149,active:true},trigger:1,distance:1},index:0,pages:[{conditions:{},trigger:1,list}]}]
+ const pick=n=>{
+    const p=analyze(1,data,{vars:{5:n},items:{},flags:{}},m,[],[],{story:new Set([5]),storyPath,stage:String(n)})
+    return targets(1,p.events,m,p.goalMaps)[0]
+ }
+ const t=pick(1)
+ assert.equal(t.reason,'milestone')
+ assert.ok(!t.to)
+ assert.deepEqual(m.graph[1],[])
+ m.visits[t.key]=1
+ assert.equal(pick(1),undefined)
+ assert.equal(pick(2).id,4)
+})
