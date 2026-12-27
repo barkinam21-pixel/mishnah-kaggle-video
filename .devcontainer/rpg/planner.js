@@ -291,6 +291,7 @@ function targets(map, events, memory, goals=new Set()) {
         const via = to && to!==map && !goals.has(map) ? distance(to,goals,graph) : Infinity
         const returnPath = Number.isFinite(via) && via < distanceHere
         const focus=e.focus||{}
+        if (focus.blocked?.has(e.id)) continue
         const stage=focus.stage
         const escape=focus.optional?.includes(map) && to && !focus.optional.includes(to)
         const explicit=returnPath && !!focus.goals?.some(n=>goals.has(n))

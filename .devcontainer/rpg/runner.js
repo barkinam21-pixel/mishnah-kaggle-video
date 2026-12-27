@@ -106,14 +106,16 @@ function record(event, fields = {}) {
     log.push({event,...fields})
     if (log.length > 200) log.shift()
 }
-fitGame(Graphics,()=>[window.innerWidth-2,window.innerHeight-2])
+const scales=[100,85,70]
+if (!scales.includes(preferences.zoom)) preferences.zoom=100
+fitGame(Graphics,()=>[(window.innerWidth-2)*preferences.zoom/100,(window.innerHeight-2)*preferences.zoom/100])
 const panel = document.createElement('section')
 panel.dir = 'rtl'
 panel.lang = 'he'
 panel.style.cssText = 'position:fixed;inset:4px 4px auto auto;z-index:2147483647;color:white;background:#102135ef;border-radius:14px;padding:7px;font:16px Arial;max-width:calc(100vw - 22px)'
 panel.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><button id="toggle"></button><span role="status"></span><button id="prefs" aria-expanded="false">בחירות</button></div>' +
     '<div id="suggestions" hidden></div>' +
-    '<div id="settings" hidden><label><input type="checkbox" id="voice"> הקראה מקומית</label> ' +
+    '<div id="settings" hidden><button id="scale" aria-label="שינוי גודל המשחק"></button><div id="missionInfo"></div><label><input type="checkbox" id="voice"> הקראה מקומית</label> ' +
     '<label>קול לדובר <select id="speakerVoice"><option value="auto">אוטומטי</option><option value="female">Zira</option><option value="male">David</option></select></label> <span id="speakerName"></span><br>' +
     '<label><input type="checkbox" id="purity"> שמירה על Purity</label> ' +
     '<label>קצב <select id="rate"><option value="0.7">איטי</option><option value="1">רגיל</option><option value="1.3">מהיר</option></select></label> ' +
@@ -141,6 +143,15 @@ const find = selector => panel.querySelector(selector)
 const button = find('#toggle')
 const status = find('[role=status]')
 document.body.append(panel)
+const scaleButton=find('#scale')
+function scaleLabel() {scaleButton.textContent='גודל המשחק · '+preferences.zoom+'%'}
+scaleLabel()
+scaleButton.onclick=()=>{
+    preferences.zoom=scales[(scales.indexOf(preferences.zoom)+1)%scales.length]
+    localStorage.setItem(prefKey,JSON.stringify(preferences))
+    scaleLabel()
+    Graphics._updateAllElements?.()
+}
 // ACCESS_MODULE
 for (const event of ['pointerdown','mousedown','touchstart','keydown','keyup','click'])
     panel.addEventListener(event, e => e.stopPropagation())
@@ -160,6 +171,12 @@ find('#prefs').onclick = () => {
     refreshSpeaker()
     if (!box.hidden && running) pause('עריכת העדפות')
     if (!box.hidden && window.$gameMap && window.$gameParty && window.$gameSwitches) {
+        const l=missionLedger(memory)
+        const names=focusNow?.goals?.map(i=>window.$dataMapInfos?.[i]?.name).filter(Boolean).slice(0,3)||[]
+        const objective=focusNow?.mission==='phone'?'איסוף הטלפון':focusNow?.waitFor?'ממתין לשעה מתאימה':
+            names.join(' / ') || 'איתור תנאי המשימה'
+        find('#missionInfo').textContent='יעד נוכחי · '+objective+' · שינויים מאומתים במשימות '+l.milestones+
+            ' · מתוכם יעדים שהושלמו ביומן '+l.objectives+' · החלפות יעד '+l.rotations+' · פעולות ללא שינוי '+l.noEffect
         const items = $gameParty.allItems().map(it=>it.name+' × '+$gameParty.numItems(it))
         const flags = $dataSystem.switches.filter((label,id) => label && $gameSwitches.value(id))
         const pos = [$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y].join(' / ')
@@ -416,7 +433,7 @@ function approach(target,events,raw,turn,id) {
 
 function currentMission(state,raw) {
     const system=window.$gameSystem, infos=window.$dataMapInfos||[]
-    const flags=window.$dataSystem?.switches||[], vars=window.$dataSystem?.variables||[]
+    const flags=window.$dataSystem?.switches||[]
     const phone=flags.findIndex(s=>/^phone collected$/i.test(s))
     const needPhone=phone>0 && !state.flags[phone]
     const relations=needPhone?[]:system?._relationshipData
@@ -431,22 +448,12 @@ function currentMission(state,raw) {
         const row=r.chadNotes?.find?.(x=>String(x?.relLevel)===String(state.vars[r.variableId]||0))
         if (row?.loc && texts.includes(row.note)) locations.set(row.note,String(row.loc))
     }
-    const times=['Morning','Noon','Afternoon','Evening','Night']
-    if (times.some(active)) texts=texts.filter(t=>{
-        const when=times.filter(name=>t.toLowerCase().split(/[^a-z]+/).includes(name.toLowerCase()))
-        return !when.length || when.some(active)
-    })
-    const focus=missionRoute(texts,infos,locations)
-    focus.cues=new Set()
-    const journal=[]
-    for (const [i,name] of vars.entries()) if (/\b(?:prog|progress|story|quest|mission)\b/i.test(name))
-        journal.push([i,state.vars[i]||0])
-    // Carry a compact numeric marker only. Do not save text from dialogue.
-    const stage=JSON.stringify([needPhone,journal,texts])
-    let h=0
-    for (let i=0;i<stage.length;i++) h=(Math.imul(h,31)+stage.charCodeAt(i))|0
-    focus.stage=String(h)
-    focus.explore=phone>0 || texts.length>0
+    const map=$gameMap.mapId(), clock=currentHour(state)
+    const ledger=missionLedger(memory)
+    const focus={optional:missionRoute([],infos).optional,cues:new Set(),explore:phone>0 || texts.length>0}
+    const proof=objectiveEvidence(state,$dataSystem,system)
+    focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock]))
+    focus.mission=needPhone?'phone':''
     if (needPhone) {
         const goal='flag/'+phone
         const sources=indexData.filter(e=>e.pages.findLast(p=>p.gates.every(g=>passed(g,state)))?.gives?.includes(goal))
@@ -456,31 +463,44 @@ function currentMission(state,raw) {
         const schoolMorning=active('Morning') && active('Weekday') && phone>0
         focus.locations=locations
         const params=window.PluginManager?.parameters?.('NRGL_WorldMap')||{}
-        const destinations=[], fallback=[]
+        const destinations=[]
         for (const [key,value] of Object.entries(params)) {
             if (!/^Location \d+$/.test(key) || !value) continue
             try {
                 const row=JSON.parse(value), id=Number(row['Map Transfer ID'])
-                if (!Number.isInteger(id) || id<=0 || !infos[id] || focus.optional.includes(id)) continue
-                if (texts.some(t=>locations.get(t)===row.Title || (!locations.has(t) && row.Title?.length>=4 &&
-                        t.toLowerCase().includes(row.Title.toLowerCase())))) destinations.push(id)
-                if (schoolMorning && /^school$/i.test(row.Title) && !memory.maps[id]) fallback.push(id)
+                if (Number.isInteger(id) && id>0 && infos[id] && !focus.optional.includes(id))
+                    destinations.push({title:String(row.Title||''),id})
             } catch {}
         }
-        focus.goals=[...new Set([...destinations,...focus.goals,...fallback])]
-        focus.worldGoals=[...new Set([...destinations,...fallback])].filter(n=>n!==$gameMap.mapId())
-        for (const {event,pages,index} of raw) {
-            const name=$gameMap.event(event.id)?.event()?.name||''
-            const aliases=name.replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().match(/[a-z]{3,}/g)||[]
-            if (pages[index]?.trigger===0 && texts.some(t=>aliases.some(a=>!['the','door','room','event','exit'].includes(a) &&
-                t.toLowerCase().split(/[^a-z]+/).includes(a)))) focus.cues.add(event.id)
+        const cacheKey=taskId(JSON.stringify([texts,[...locations],clock]))
+        if (agendaCache?.key!==cacheKey)
+            agendaCache={key:cacheKey,...agenda(texts,locations,infos,destinations,clock)}
+        const {now,later}=agendaCache
+        const available=now.filter(r=>r.goals.length)
+        const school=schoolMorning && destinations.find(d=>/^school$/i.test(d.title) && !memory.maps[d.id])
+        if (school) available.push({key:'school',goals:[school.id],world:[school.id],text:''})
+        const selected=selectTask(ledger,available,map,focus.stage)
+        focus.goals=selected?.goals||[]
+        focus.worldGoals=(selected?.world||[]).filter(n=>n!==map)
+        focus.mission=selected?.key||''
+        if (selected) approachHints(raw,selected,focus.cues)
+        for (const row of now) if (!row.goals.length) approachHints(raw,row,focus.cues)
+        focus.waitFor=later.length && !selected && !focus.cues.size
+        if (focus.waitFor && !preferences.avoid?.includes('@wait') && preferences.auto!==false) {
+            for (const {event,pages,index} of raw) {
+                const name=$gameMap.event(event.id)?.event()?.name||''
+                if (pages[index]?.trigger===0 && /^(?:wait|rest|sleep|bed(?:select)?|pass time)$/i.test(name)
+                    && pages[index].list.some(c=>c.code===102)) focus.cues.add(event.id)
+            }
         }
     }
+    focus.goals??=[]
+    focus.blocked=excludedEvents(ledger,map,focus.stage,focus.mission)
     focus.worldGoals??=focus.goals.filter(n=>n!==$gameMap.mapId())
     return focus
 }
 
-let focusNow,worldHandled,detour
+let focusNow,worldHandled,detour,agendaCache
 function handleWorld() {
     const scene=SceneManager._scene
     if (scene?.constructor?.name!=='Scene_Worldmap' || !Array.isArray(scene._locations)) {
@@ -509,6 +529,7 @@ function handleWorld() {
     }
     const entry=scene._locations[i]
     const to=Number(entry['Map Transfer ID'])
+    if (missionLedger(memory).pending) memory.autopilot.pending.to=to
     if (preferences.avoid?.some(s=>normalized(s)===normalized(String(entry.Title)))) {
         pause('יעד שסומן להימנעות')
         return true
@@ -598,6 +619,15 @@ async function tick() {
             }
             const newMap = memory.map !== id
             const state=observeProgress(id)
+            const ledger=missionLedger(memory)
+            const observation=observeTask(state,id)
+            const verified=observeOutcome(ledger,observation)
+            if (verified.effect || verified.gains.length) record('outcome',verified)
+            if (verified.gains.length) {
+                for (const key of Object.keys(memory.visits)) if (key.endsWith('/door')) delete memory.visits[key]
+                memory.edges={}
+                memory.failed={}
+            }
             if (newMap && memory.map) noteTravel(memory,memory.map,id,focusNow?.stage || memory.stage)
             if (pendingTarget && pendingTarget.map!==id) {
                 const edge=pendingTarget.map+'/'+id
@@ -615,7 +645,7 @@ async function tick() {
                 memory.map = id
                 memory.maps[id] = (memory.maps[id] || 0) + 1
             }
-            if (newMap || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30*60*1000) await checkpoint(s)
+            if (newMap || verified.gains.length || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30*60*1000) await checkpoint(s)
             if (turn !== epoch || !stable(observe())) return
             const info = await call('list_events')
             if (turn !== epoch || !info?.ok) return
@@ -659,11 +689,19 @@ async function tick() {
             }
             const current = observe()
             if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
+            if (verifyLeg(ledger,{id:target.id,stage:focusNow.stage},observation)) {
+                failed(id,target,'unreachable')
+                markMiss(ledger,focusNow)
+                record('recover',{reason:'oscillation',map:id,id:target.id})
+                ledger.legs=[]
+                return
+            }
             const leg=await approach(target,plan.events,info.effect.events,turn,id)
             if (turn!==epoch || leg===undefined || !stable(observe()) || $gameMap.mapId()!==id ||
                 $gamePlayer.x!==s.player.x || $gamePlayer.y!==s.player.y) return
             if (leg===false) {
                 failed(id,target,'unreachable_with_avoidance')
+                if (['route','objective'].includes(target.reason)) markMiss(ledger,focusNow)
                 return
             }
             if (leg?.vehicle) {
@@ -723,6 +761,9 @@ async function tick() {
                 memory.visits[target.key]=(memory.visits[target.key]||0)+1
                 detour=null
                 pendingTarget={map:s.map.id,id:target.id}
+                const before=observeTask(lastFacts,s.map.id)
+                missionLedger(memory).pending={...pendingTarget,to:target.to,mission:focusNow.mission,stage:focusNow.stage,
+                    items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
         memory.steps++
@@ -740,6 +781,8 @@ async function tick() {
 }
 
 window.hermesRPG = {report:() => ({running,busy:busy||saving||!!settling,log:log.slice(),steps:memory.steps,
+    metrics:memory.autopilot && {milestones:memory.autopilot.milestones,objectives:memory.autopilot.objectives,
+        rotations:memory.autopilot.rotations,transfers:memory.autopilot.transfers,noEffect:memory.autopilot.noEffect},
     maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
 button.click()
 async function schedule() {

@@ -100,11 +100,11 @@ function summary(commands) {
     return effect
 }
 const categories = {
-    quest: /\b(?:accept|continue|finish|start|deliver|help|quest|mission|report back|hand in)\b|משימ|להמשיך|המשך|לקבל|לעזור|למסור|השלם/iu,
+    quest: /\b(?:accept|continue|finish|start|deliver|help|quest|mission|report back|hand in|attend (?:a |the )?class|go to class)\b|משימ|להמשיך|המשך|לקבל|לעזור|למסור|השלם/iu,
     talk: /\b(?:ask|talk|speak|chat|listen|greet|tell me|discuss)\b|דבר|שוחח|שיחה|שאל|להקשיב/iu,
-    travel: /\b(?:enter|travel|visit|go to|go up|go down|upstairs|downstairs|climb|stairs|open (?:the )?door|return to|board|disembark|sail|next town)\b|להיכנס|לעבור|לעלות|לרדת|מדרגות|לנסוע|להפליג|פתח את הדלת|לפתוח את הדלת/iu,
+    travel: /\b(?:enter|travel|visit|head to|go to|go up|go down|upstairs|downstairs|climb|stairs|open (?:the )?door|return to|board|disembark|sail|next town)\b|להיכנס|לעבור|לעלות|לרדת|מדרגות|לנסוע|להפליג|פתח את הדלת|לפתוח את הדלת/iu,
     play: /\b(?:play|practice|train|mini.?game)\b|לשחק|לתרגל|להתאמן/iu,
-    wait: /\b(?:wait|rest|pass time|sleep|next day)\b|להמתין|לחכות|לנוח|להעביר זמן|לישון/iu,
+    wait: /\b(?:wait|rest|pass (?:the )?time|sleep|next day)\b|להמתין|לחכות|לנוח|להעביר זמן|לישון/iu,
     battle: /\b(?:fights?|attacks?|combat|battles?)\b|קרב|להילחם|לתקוף/iu
 }
 const serious = /\b(?:permanent\w*|faction|ending|irreversible|forever|cannot undo|can't undo|no return|last chance|deadline|fail|betray|kill|die|death|attack|fight|destroy|sacrifice|marry|romance|break up|abandon|refuse|resign|quit|delete|erase|discard|overwrite|sell|buy|pay|purchase|spend|costs?|gold|coins?|bet|wager|lose|surrender|join|comprar|pagar|vender)\b|[$€₪]|למחוק|מחיקה|לנצח|לוותר|לנטוש|להרוג|להילחם|לבגוד|בלתי הפי|אין דרך חזרה|לשלם|לקנות|למכור|זהב|להתחתן|להצטרף/iu

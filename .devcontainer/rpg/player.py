@@ -119,7 +119,8 @@ def script(plugin):
     decisions = (HERE/'decisions.js').read_text(encoding='utf-8')
     access = (HERE/'access.js').read_text(encoding='utf-8')
     travel = (HERE/'travel.js').read_text(encoding='utf-8')
-    runner = travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
+    mission = (HERE/'mission.js').read_text(encoding='utf-8')
+    runner = mission + '\n' + travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
     return ('(catalog) => {\n' + planner + '\n' + runner +
             '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
 
