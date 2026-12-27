@@ -106,6 +106,7 @@ function record(event, fields = {}) {
     log.push({event,...fields})
     if (log.length > 200) log.shift()
 }
+fitGame(Graphics,()=>[window.innerWidth-2,window.innerHeight-2])
 const panel = document.createElement('section')
 panel.dir = 'rtl'
 panel.lang = 'he'
@@ -131,6 +132,7 @@ panel.style.overflow='auto'
 const styles=document.createElement('style')
 panel.id='hermesRPGControls'
 styles.textContent='#hermesRPGControls :is(button,select,input){min-height:46px;font: bold 17px Arial;margin:3px;padding:8px;border-radius:10px} #hermesRPGControls input[type=checkbox]{width:24px;vertical-align:middle}'
+styles.textContent+='#hermesRPGControls{box-sizing:border-box;overflow-wrap:anywhere} #hermesRPGControls>div:first-child{flex-wrap:wrap} #hermesRPGControls :is(input,button,select){max-width:100%;box-sizing:border-box} @media(max-height:650px){#hermesRPGControls{padding:3px!important;font-size:14px!important} #hermesRPGControls>div:first-child button{min-height:36px!important;font-size:15px!important;padding:4px 9px!important}}'
 panel.append(styles)
 for (const control of panel.querySelectorAll('button,input')) {
     control.style.cssText = 'font:bold 17px Arial;padding:8px 14px;min-height:44px;border-radius:10px;border:2px solid #8df;color:#123;background:#dcf4ff;cursor:pointer'
@@ -412,10 +414,120 @@ function approach(target,events,raw,turn,id) {
     })
 }
 
+function currentMission(state,raw) {
+    const system=window.$gameSystem, infos=window.$dataMapInfos||[]
+    const flags=window.$dataSystem?.switches||[], vars=window.$dataSystem?.variables||[]
+    const phone=flags.findIndex(s=>/^phone collected$/i.test(s))
+    const needPhone=phone>0 && !state.flags[phone]
+    const relations=needPhone?[]:system?._relationshipData
+    let texts=[]
+    try { texts=readMissions(system,window.$dataQuests,relations,state.vars,state.flags) }
+    catch { record('replan',{reason:'journal_format'}) }
+    const locations=new Map()
+    const active=name=>state.flags[flags.indexOf(name)]
+    for (const r of Array.isArray(relations)?relations:[]) {
+        if (!r || r.phoneDisplaySwitchId>0 && !state.flags[r.phoneDisplaySwitchId] ||
+            r.mapDisplaySwitchId>0 && !state.flags[r.mapDisplaySwitchId]) continue
+        const row=r.chadNotes?.find?.(x=>String(x?.relLevel)===String(state.vars[r.variableId]||0))
+        if (row?.loc && texts.includes(row.note)) locations.set(row.note,String(row.loc))
+    }
+    const times=['Morning','Noon','Afternoon','Evening','Night']
+    if (times.some(active)) texts=texts.filter(t=>{
+        const when=times.filter(name=>t.toLowerCase().split(/[^a-z]+/).includes(name.toLowerCase()))
+        return !when.length || when.some(active)
+    })
+    const focus=missionRoute(texts,infos,locations)
+    focus.cues=new Set()
+    const journal=[]
+    for (const [i,name] of vars.entries()) if (/\b(?:prog|progress|story|quest|mission)\b/i.test(name))
+        journal.push([i,state.vars[i]||0])
+    // Carry a compact numeric marker only. Do not save text from dialogue.
+    const stage=JSON.stringify([needPhone,journal,texts])
+    let h=0
+    for (let i=0;i<stage.length;i++) h=(Math.imul(h,31)+stage.charCodeAt(i))|0
+    focus.stage=String(h)
+    focus.explore=phone>0 || texts.length>0
+    if (needPhone) {
+        const goal='flag/'+phone
+        const sources=indexData.filter(e=>e.pages.findLast(p=>p.gates.every(g=>passed(g,state)))?.gives?.includes(goal))
+        if (sources.length) focus.goals=[...new Set(sources.map(e=>e.map))]
+        for (const e of sources) if (e.map===$gameMap.mapId()) focus.cues.add(e.id)
+    } else {
+        const schoolMorning=active('Morning') && active('Weekday') && phone>0
+        focus.locations=locations
+        const params=window.PluginManager?.parameters?.('NRGL_WorldMap')||{}
+        const destinations=[], fallback=[]
+        for (const [key,value] of Object.entries(params)) {
+            if (!/^Location \d+$/.test(key) || !value) continue
+            try {
+                const row=JSON.parse(value), id=Number(row['Map Transfer ID'])
+                if (!Number.isInteger(id) || id<=0 || !infos[id] || focus.optional.includes(id)) continue
+                if (texts.some(t=>locations.get(t)===row.Title || (!locations.has(t) && row.Title?.length>=4 &&
+                        t.toLowerCase().includes(row.Title.toLowerCase())))) destinations.push(id)
+                if (schoolMorning && /^school$/i.test(row.Title) && !memory.maps[id]) fallback.push(id)
+            } catch {}
+        }
+        focus.goals=[...new Set([...destinations,...focus.goals,...fallback])]
+        focus.worldGoals=[...new Set([...destinations,...fallback])].filter(n=>n!==$gameMap.mapId())
+        for (const {event,pages,index} of raw) {
+            const name=$gameMap.event(event.id)?.event()?.name||''
+            const aliases=name.replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().match(/[a-z]{3,}/g)||[]
+            if (pages[index]?.trigger===0 && texts.some(t=>aliases.some(a=>!['the','door','room','event','exit'].includes(a) &&
+                t.toLowerCase().split(/[^a-z]+/).includes(a)))) focus.cues.add(event.id)
+        }
+    }
+    focus.worldGoals??=focus.goals.filter(n=>n!==$gameMap.mapId())
+    return focus
+}
+
+let focusNow,worldHandled,detour
+function handleWorld() {
+    const scene=SceneManager._scene
+    if (scene?.constructor?.name!=='Scene_Worldmap' || !Array.isArray(scene._locations)) {
+        worldHandled=null
+        return false
+    }
+    if (Date.now()-lastProgress>60000) {pause('מפת העולם לא הגיבה בזמן');return true}
+    const started=SceneManager.isCurrentSceneStarted?.() ?? scene.isStarted?.()
+    if (worldHandled===scene || !started || SceneManager.isSceneChanging() || scene.isBusy?.()) return true
+    const goals=focusNow?.worldGoals||[]
+    if (!focusNow) {pause('נדרשת בחירת יעד במפה');return true}
+    const trips=memory.worldTrips ||= {}
+    if (Object.keys(trips).length>20) memory.worldTrips={ [focusNow.stage]: trips[focusNow.stage]||{} }
+    const seen=memory.worldTrips[focusNow.stage] ||= {}
+    const origin=scene._locations.findIndex(x=>Number(x['Map Transfer ID'])===$gameMap.mapId())
+    const i=worldIndex(scene._locations,scene._locSprites,origin,goals,seen)
+    if (i<0 || !scene._locSprites[i].parent || typeof scene.mapTravel!=='function' ||
+        typeof scene.updateMarker!=='function' || preferences.auto===false ||
+        preferences.avoid?.includes('@travel')) {
+        if (typeof scene.closeScene==='function' && preferences.auto!==false) {
+            worldHandled=scene
+            record('recover',{reason:'no_world_goal'})
+            scene.closeScene()
+        } else pause('מפת העולם · אין יעד זמין מאומת')
+        return true
+    }
+    const entry=scene._locations[i]
+    const to=Number(entry['Map Transfer ID'])
+    if (preferences.avoid?.some(s=>normalized(s)===normalized(String(entry.Title)))) {
+        pause('יעד שסומן להימנעות')
+        return true
+    }
+    worldHandled=scene
+    scene._playerLoc=i
+    scene.updateMarker()
+    if (scene._playerLoc!==i || SceneManager._scene!==scene) return true
+    seen[to]=(seen[to]||0)+1
+    record('world',{to})
+    scene.mapTravel()
+    return true
+}
+
 let indexData
 async function tick() {
     if (!running || busy || saving || pipe?.readyState !== 1 || !pipe.onmessage) return
     const turn = epoch
+    if (handleWorld()) return
     const s = observe()
     if (!s) {
         if (Date.now()-lastProgress>120000) pause('ממתין לסיום טעינת המשחק. לחצו המשך כשהמפה מוכנה.')
@@ -486,6 +598,7 @@ async function tick() {
             }
             const newMap = memory.map !== id
             const state=observeProgress(id)
+            if (newMap && memory.map) noteTravel(memory,memory.map,id,focusNow?.stage || memory.stage)
             if (pendingTarget && pendingTarget.map!==id) {
                 const edge=pendingTarget.map+'/'+id
                 const edges=memory.edges ||= {}
@@ -513,10 +626,24 @@ async function tick() {
                 catalog=null
                 record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
             }
-            const plan=analyze(id,routeEvents(info.effect.events),currentFacts,memory,indexData,window.$dataCommonEvents||[])
+            const raw=routeEvents(info.effect.events)
+            focusNow=currentMission(currentFacts,raw)
+            memory.stage=focusNow.stage
+            const plan=analyze(id,raw,currentFacts,memory,indexData,window.$dataCommonEvents||[],focusNow)
             routeGoals=plan.goalMaps
             routeNeeds=plan.missing
             target = targets(id,plan.events,memory,plan.goalMaps)[0]
+            if (target || detour?.map!==id || detour.stage!==focusNow.stage ||
+                !plan.events.some(e=>e.id===detour?.target.id && eventKey(id,e)===detour.target.key) ||
+                (memory.failed?.[id+'/'+detour.target.id+'/'+detour.target.key]||0)>=2) detour=null
+            if (!target) {
+                target=detour?.target || recoverTarget(id,plan.events,memory,focusNow)
+                if (target && !detour) {
+                    detour={target,map:id,stage:focusNow.stage}
+                    record('recover',{reason:'unexplored_route',map:id,to:target.to})
+                }
+            }
+            if (target) record('plan',{map:id,id:target.id,to:target.to,reason:target.reason,goals:focusNow.goals.slice(0,6)})
             if (!target) {
                 if (recoveries<1 && memory.transient) {
                     recoveries++
@@ -557,10 +684,17 @@ async function tick() {
             return pause('נדרשת פעולה ידנית במשחק')
         } else return
         const label = {walk:'ניווט',go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
-        status.textContent = label + (s.map ? ' · מפה '+s.map.id : '')
+        const why={detour:'מסלול חלופי',objective:'משימה',route:'בדרך ליעד',exit:'יציאה',supply:'דרישה למשימה',world:'מפת העולם',return:'חזרה ליעד'}
+        status.textContent = (why[target?.reason] || label) + (s.map ? ' · מפה '+s.map.id : '')
         const signature = JSON.stringify([action,args?.index,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
         stuck = signature === previousCommand ? stuck+1 : 0
         previousCommand = signature
+        if (stuck>2 && target) {
+            failed(s.map.id,target,'unreachable')
+            stuck=0
+            record('recover',{reason:'repeated_leg',id:target.id})
+            return
+        }
         if (stuck > 3) return pause('זוהתה חזרה על אותה פעולה')
         const win = action==='select' && decisionWindow()
         const callback = win && $gameMessage._choiceCallback
@@ -587,6 +721,7 @@ async function tick() {
                 if (!result.ok && !activated) failed(s.map.id,target,result.reason||result.status)
             } else if (result.status==='done' || activated) {
                 memory.visits[target.key]=(memory.visits[target.key]||0)+1
+                detour=null
                 pendingTarget={map:s.map.id,id:target.id}
             } else failed(s.map.id,target,result.reason||result.status)
         }

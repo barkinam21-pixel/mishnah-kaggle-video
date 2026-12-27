@@ -159,6 +159,15 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
     const avoid=(preferences.avoid||[]).map(normalized)
     const prefer=(preferences.prefer||[]).map(normalized)
     const names=labels.map(normalized)
+    const travelLoop=names.some((s,i)=>/memory\s*room|replay\s*(room|gallery)|recollection\s*room|scene\s*gallery|חדר\s*(?:ה)?זיכרונות/iu.test(s) ||
+        (attempts.includes(i) && effects[i]?.some(c=>c.code===201)))
+    if (travelLoop) {
+        const exits=names.flatMap((s,i)=>/^(leave|back|go back|stay|cancel|לצאת|עזוב|חזרה|להישאר)$/iu.test(s) &&
+            !avoid.includes(s) && !attempts.includes(i) &&
+            effects[i]?.every(c=>[0,108,115,408].includes(c.code)) ? [i]:[])
+        return preferences.auto!==false && exits.length===1 && !avoid.includes('@travel') ?
+            {index:exits[0],reason:'יציאה ממעבר חוזר או מחדר זיכרונות'} : manual('נדרשת בדיקה של היציאה')
+    }
     const options=[]
     for (const [i,name] of names.entries()) {
         if (attempts.includes(i) || !name || categories.battle.test(name) || serious.test(name) || COSTLY.test(name) || !safeBranch(effects[i])) continue

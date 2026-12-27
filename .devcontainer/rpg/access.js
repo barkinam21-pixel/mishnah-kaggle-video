@@ -160,8 +160,8 @@ function narrate(text,preview=false) {
         utterance.onerror=timed
         timer=setTimeout(()=>{
             if (reading!==task) return
-            finish('cancel')
-            if (!preview) pause('ההקראה נתקעה. אפשר לשנות קול או להמשיך.')
+            record('recover',{reason:'speech_timeout'})
+            timed()
         },Math.max(20000,duration*3))
         try { synth.speak(utterance) } catch { timed() }
     })

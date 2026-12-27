@@ -130,7 +130,7 @@ def launch(folder, plugin, profiles, headless=False):
     root = game_root(folder)
     source = script(plugin)
     maps = catalog(root)
-    profile = profiles / hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
+    profile = profiles / profile_key(root)
     if (profile.resolve().is_relative_to(root) or profile.resolve().is_relative_to(folder.resolve())
             or root.is_relative_to(profile.resolve()) or profile.is_symlink()
             or profile.resolve()!=profile.absolute()):
@@ -153,11 +153,11 @@ def launch(folder, plugin, profiles, headless=False):
     with sync_playwright() as p:
         browser = {'channel':'chrome'} if os.name == 'nt' else {'executable_path':shutil.which('chromium')}
         ctx = p.chromium.launch_persistent_context(
-            profile, **browser, headless=headless, chromium_sandbox=True,
+            profile, **browser, headless=headless, chromium_sandbox=True, no_viewport=not headless,
             service_workers='block', accept_downloads=False, offline=True,
             args=['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
                   '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-                  '--mute-audio'] if headless else ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
+                  '--mute-audio'] if headless else ['--start-maximized', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling',
                   '--disable-renderer-backgrounding', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
         try:
             ctx.route('**/*', serve)
@@ -214,10 +214,10 @@ def select_game():
 def show_error(message):
     if os.name == 'nt':
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, message, 'Hermes RPG 6', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, 'Hermes RPG 7', 0x10)
     else:
         from tkinter import messagebox
-        messagebox.showerror('Hermes RPG 6', message)
+        messagebox.showerror('Hermes RPG 7', message)
 
 
 def main():
@@ -226,7 +226,7 @@ def main():
     parser.add_argument('--resume', action='store_true',help='Reopen the last selected game')
     parser.add_argument('--plugin', type=Path, default=HERE/'MV_AI_Bridge.js')
     args = parser.parse_args()
-    home = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'v6'
+    home = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'v7'
     with instance_lock(home) as owner:
         if owner:
             run_game(args, home)
@@ -235,6 +235,8 @@ def main():
 def last_game(home):
     last=home/'last-game.txt'
     try:
+        if not last.exists() and home.name=='v7':
+            last=home.parent/'v6'/'last-game.txt'
         if not last.exists():
             # Read a legacy location on first use, never its save/profile files.
             last=home.parent/'last-game.txt'
@@ -272,6 +274,39 @@ def instance_lock(home):
             yield True
 
 
+def profile_key(root):
+    return hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
+
+
+def seed_profile(home, root):
+    """One-time copy of one offline game, never the whole browser profile."""
+    previous = home.parent / 'v6'
+    key = profile_key(root)
+    target = home / 'profiles' / key
+    source = previous / 'profiles' / key / 'Default' / 'Local Storage' / 'leveldb'
+    if home.name != 'v7' or target.exists() or not source.is_dir():
+        return
+    if source.resolve() != source.absolute() or target.resolve() != target.absolute():
+        raise ValueError('Unexpected profile link')
+    if target.resolve().is_relative_to(root.resolve()):
+        raise ValueError('Profile inside game')
+    with instance_lock(previous) as idle:
+        if not idle:
+            raise BlockingIOError('Close v6 first')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+            stage = Path(temp) / 'profile'
+            db = stage / 'Default' / 'Local Storage' / 'leveldb'
+            db.mkdir(parents=True)
+            for file in source.iterdir():
+                if file.name in ('LOCK', 'LOG', 'LOG.old'):
+                    continue
+                if not file.is_file() or file.resolve()!=file.absolute():
+                    raise ValueError('Unexpected storage entry')
+                shutil.copyfile(file, db / file.name)
+            stage.rename(target)
+
+
 def run_game(args, home):
     profiles = home/'profiles'
     last = home/'last-game.txt'
@@ -283,6 +318,11 @@ def run_game(args, home):
             return
         args.game = Path(selected)
     try:
+        try:
+            seed_profile(home, game_root(args.game))
+        except BlockingIOError:
+            show_error('סגרו את גרסה 6 כדי להעביר עותק של השמירה.')
+            return
         with launch(args.game, args.plugin, profiles) as page:
             with tempfile.NamedTemporaryFile(dir=profiles.parent, mode='w', encoding='utf-8',delete=False) as temp:
                 temp.write(str(args.game.resolve()))

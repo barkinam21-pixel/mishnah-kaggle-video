@@ -180,8 +180,11 @@ function eventKey(map,e) {
         (e.destination?.map_id ? '/door' : '')
 }
 
-function analyze(map, data, state, memory, indexData=[], common=[]) {
+function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
+    const optional=new Set(focus.optional||[])
     const tasks = memory.tasks ||= {}
+    for (const [key,task] of Object.entries(tasks))
+        if (optional.has(task.map) || task.map===map) delete tasks[key]
     const graph = memory.graph ||= {}
     graph[map] = []
     const groups = new Map()
@@ -199,7 +202,11 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
             if (needs.length) pending.push(needs)
         }
         if (held.length < gates.length) pending.push(gates)
-        if (pending.length) tasks[source]={map,pending}
+        const replay=list.some(c=>c.code===102 && c.parameters[0]?.some?.(name=>replayPattern.test(name))) ||
+            list.some(c=>c.code===201 && c.parameters[0]===0 && optional.has(c.parameters[1])) &&
+            !list.some(c=>c.code===201 && c.parameters[0]===0 && !optional.has(c.parameters[1]))
+        if (replay && !optional.has(map)) continue
+        if (pending.length && !optional.has(map)) tasks[source]={map,pending}
         else delete tasks[source]
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
         const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
@@ -214,7 +221,10 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
             group=groups.get(fingerprint)
             group.push(e.id)
         }
-        events.push({...e,destination,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
+        const world=list.some(c=>c.code===356 && /^worldmap$/i.test(c.parameters[0]))
+        const cue=focus.cues?.has(e.id)
+        if (optional.has(to) && !optional.has(map)) continue
+        events.push({...e,destination,focus,world,cue,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
             gated:active.length>0,group,
             gives:effects(list)})
     }
@@ -228,6 +238,15 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
     }
     const {goals,predicted}=supplies(indexData,map,state,memory,missing,events)
     const routes={...predicted,...graph}
+    // A previously blocked live exit may reopen after another map or quest.
+    // Only rescan dormant maps, never override active observations here.
+    for (const entry of indexData) {
+        if (entry.map===map || !memory.maps?.[entry.map]) continue
+        const active=entry.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        const to=active?.variable ? state.vars[active.variable] : active?.to
+        if (to && !optional.has(to) && !(routes[entry.map]||[]).includes(to))
+            routes[entry.map]=[...(routes[entry.map]||[]),to]
+    }
     if (!goalMaps.size) for (const m of goals) goalMaps.add(m)
     for (const e of events) {
         if (e.group?.length>3) e.cluster = Math.min(...e.group)
@@ -237,6 +256,12 @@ function analyze(map, data, state, memory, indexData=[], common=[]) {
         if (to && to!==map && !graph[map].includes(to) &&
             !(memory.failed?.[map+'/'+e.id+'/'+eventKey(map,e)]>=2)) graph[map].push(to)
         e.routes=routes
+    }
+    for (const n of optional) goalMaps.delete(n)
+    const explicit=new Set(focus.goals||[])
+    if (explicit.size && (explicit.has(map) || Number.isFinite(distance(map,explicit,routes)))) {
+        goalMaps.clear()
+        for (const n of explicit) goalMaps.add(n)
     }
     return {events,goalMaps,missing}
 }
@@ -265,16 +290,27 @@ function targets(map, events, memory, goals=new Set()) {
         const to = e.destination?.map_id
         const via = to && to!==map && !goals.has(map) ? distance(to,goals,graph) : Infinity
         const returnPath = Number.isFinite(via) && via < distanceHere
+        const focus=e.focus||{}
+        const stage=focus.stage
+        const escape=focus.optional?.includes(map) && to && !focus.optional.includes(to)
+        const explicit=returnPath && !!focus.goals?.some(n=>goals.has(n))
+        const recent=memory.trail?.filter(t=>t.stage===stage && t.from===map && t.to===to).length||0
+        const spent=to && recent>0 && !returnPath && !escape
+        if (recent >= (returnPath ? 3 : 2) || (spent && recent>=1 && memory.trail?.at(-1)?.from===to)) continue
         const key = eventKey(map,e)
         const edge = to && map+'/'+to
         if ((memory.failed?.[map+'/'+e.id+'/'+key] || 0) >= 2) continue
         const crossed = memory.edges?.[edge] || 0
-        if (crossed >= (returnPath ? 4 : 2)) continue
+        if (!escape && crossed >= (returnPath ? 4 : 2)) continue
         const tries = memory.visits[key] || 0
-        if (tries >= (returnPath ? 4 : to ? 2 : 1)) continue
+        if (!escape && tries >= (returnPath ? 4 : to ? 2 : 1)) continue
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
         const score = (e.balloon ? 70 : 0)
+            + (escape?2500:0) + (explicit?1600:0) + (e.cue?2000:0)
+            + (e.world && focus.worldGoals?.length ? 1300 : 0)
+            - (spent?1200:0)
+            + (focus.explore && to && !memory.maps[to] ? 180 : 0)
             + (returnPath ? 240 : 0) + (e.needed ? 200 : 0) + (e.gated ? 95 : 0)
             - (e.cluster && !e.held.length && e.requirements.length ? 190 : 0)
             - (memory.failed?.[map+'/'+e.id+'/'+key] || 0)*50
@@ -287,10 +323,117 @@ function targets(map, events, memory, goals=new Set()) {
             - (to && memory.from === to ? 25 : 0)
             - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
             - tries * 80 - Math.min(e.distance,1000) / 100
-        result.push({key, id:e.id, score, to, action:touch?'go_to':'talk_to',
+        result.push({key, id:e.id, score, to, reason:escape?'exit':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
             args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
     }
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed, atlas}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
+
+// Keep engine coordinates and pointer hit testing in the same coordinate system.
+function fitGame(g, available) {
+    if (!g?._updateRealScale || !g._updateAllElements) return
+    const original=g._updateRealScale
+    g._updateRealScale=function(...args) {
+        original.apply(this,args)
+        const [w,h]=available()
+        if (w>0 && h>0 && this.width && this.height)
+            this._realScale=Math.min(this._realScale, w/this.width, h/this.height,1)
+    }
+    g._updateAllElements()
+}
+
+const replayPattern=/memory\s*room|replay\s*(?:room|gallery)|recollection\s*room|scene\s*gallery|חדר\s*(?:ה)?זיכרונות/iu
+function readMissions(system,quests,relations,vars,flags={}) {
+    const texts=[]
+    // YEP stores the visible objective indices as strings in some releases.
+    if (quests && system?.getQuestsAvailable && system.getQuestObjectives) {
+        for (const id of system.getQuestsAvailable()||[]) {
+            const q=quests[id]
+            if (!Array.isArray(q?.objectives)) continue
+            for (const index of system.getQuestObjectives(id)||[]) {
+                const status=system.getQuestObjectiveStatus?.(id,Number(index))
+                if (/complete|fail/i.test(status) || system._questsObjectivesCompleted?.[id]?.some(x=>+x===+index) ||
+                    system._questsObjectivesFailed?.[id]?.some(x=>+x===+index)) continue
+                const text=q.objectives[index]
+                if (typeof text==='string' && text.trim()) texts.push(text.slice(0,500))
+            }
+        }
+    }
+    for (const r of Array.isArray(relations)?relations:[]) {
+        if (!r || (+r.phoneDisplaySwitchId>0 && !flags[r.phoneDisplaySwitchId]) ||
+            !Array.isArray(r.chadNotes) || !(+r.variableId>0)) continue
+        const row=r.chadNotes.find(x=>String(x?.relLevel)===String(vars[r.variableId]??0))
+        if (typeof row?.note==='string' && row.note.trim()) texts.push(row.note.slice(0,500))
+    }
+    return [...new Set(texts)].slice(0,32)
+}
+function missionRoute(texts,infos,locations=new Map()) {
+    const optional=[], goals=new Set()
+    const words=s=>String(s).replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().match(/[\p{L}]{3,}/gu)||[]
+    const ignore=new Set('and the outside inside main new old room ground area from part with for your office floor first back north south east west'.split(' '))
+    const rows=[]
+    for (const [id,info] of infos.entries()) {
+        if (!id || !info?.name) continue
+        if (replayPattern.test(info.name)) {optional.push(id); continue}
+        if (/container|cutscene|flashback|^map\d+$/i.test(info.name)) continue
+        const all=words(info.name)
+        const keys=all.filter(x=>!ignore.has(x))
+        if (keys.length) rows.push({id,keys,size:all.length})
+    }
+    for (const text of texts) {
+        const hint=new Set(words(locations.get(text)||text))
+        const hits=rows.filter(r=>r.keys.every(x=>hint.has(x))).sort((a,b)=>b.keys.length-a.keys.length||a.size-b.size)
+        for (const row of hits.slice(0,3)) if (row.size===hits[0].size && row.keys.length===hits[0].keys.length) goals.add(row.id)
+    }
+    return {goals:[...goals],optional}
+}
+// Keep traversals outside the legacy visit cache. Cosmetic switches, moving
+// events and day/night changes must not erase a failed excursion.
+function noteTravel(memory,from,to,stage) {
+    if (!from || !to || from===to) return
+    const trail=memory.trail ||= []
+    trail.push({from,to,stage})
+    if (trail.length>64) trail.shift()
+}
+function worldIndex(entries,sprites,current,goals,visits) {
+    if (!Array.isArray(entries) || !Array.isArray(sprites)) return -1
+    let best=-1, rank=Infinity
+    for (const [i,entry] of entries.entries()) {
+        const icon=sprites[i]
+        if (!entry || !icon?.visible || icon.worldVisible===false || icon.opacity===0 || i===current) continue
+        // This plugin omits hidden locations from its icon array. Check the
+        // actual coordinates rather than assuming the two arrays align.
+        if (entries.length!==sprites.length || entry['X Location']!=null) {
+            if (Number(entry['X Location'])!==Number(icon.x) ||
+                Number(entry['Y Location'])!==Number(icon.y)) continue
+        }
+        if (!['ID','X','Y'].every(k=>/^\d{1,5}$/.test(entry['Map Transfer '+k]))) continue
+        const id=Number(entry['Map Transfer ID'])
+        if (!id || (entry['Hide Condition'] && !icon.parent)) continue
+        const n=goals.indexOf(id)
+        if (n>=0 && n<rank && (visits[id]||0)<2) {best=i;rank=n}
+    }
+    return best
+}
+
+// If the current room is exhausted, go back through a known door only
+// when the observed graph has a shorter path to an unexplored destination.
+function recoverTarget(map,events,memory,focus) {
+    const graph=memory.graph||{}, optional=new Set(focus.optional||[])
+    const frontier=new Set(Object.values(graph).flat().filter(n=>n!==map && !optional.has(n) && !memory.maps[n]))
+    const here=distance(map,frontier,graph)
+    if (!Number.isFinite(here)) return
+    const used=memory.detours ||= []
+    const candidates=events.filter(e=>{
+        const to=e.destination?.map_id
+        return to && !optional.has(to) && distance(to,frontier,graph)<here &&
+            !used.includes([focus.stage,map,to].join('/'))
+    })
+    const target=targets(map,candidates,{...memory,visits:{},edges:{},trail:[]},frontier)[0]
+    if (!target) return
+    used.push([focus.stage,map,target.to].join('/'))
+    if (used.length>48) used.shift()
+    return {...target,reason:'detour'}
+}
