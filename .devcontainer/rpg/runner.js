@@ -526,6 +526,7 @@ function currentMission(state,raw) {
         }
     }
     focus.goals??=[]
+    puzzlePlan(state,map,raw,focus)
     focus.blocked=excludedEvents(ledger,map,focus.stage,focus.mission)
     for (const e of raw) {
         if (!focus.blocked.has(e.event.id)) continue
@@ -656,6 +657,23 @@ async function tick() {
             const newMap = memory.map !== id
             const state=observeProgress(id)
             const ledger=missionLedger(memory)
+            if (ledger.shot) {
+                const shot=ledger.shot
+                if (verifiedHit(shot,state)) {
+                    ledger.hits=(ledger.hits||0)+1
+                    delete ledger.puzzleAttempt
+                    delete ledger.shot
+                    record('outcome',{map:id,id:shot.id,effect:'puzzle_hit'})
+                    memory.failed={}
+                    lastProgress=Date.now()
+                } else if ((shot.waits=(shot.waits||0)+1)<=10) {
+                    await call('wait',{until:'ms',ms:300})
+                    return
+                } else {
+                    delete ledger.shot
+                    return pause('לא זוהתה פגיעה במטרה. הפעולה לא תישלח פעמיים.')
+                }
+            }
             const observation=observeTask(state,id)
             const verified=observeOutcome(ledger,observation)
             if (verified.effect==='passage') memory.failed={}
@@ -699,6 +717,19 @@ async function tick() {
             const plan=analyze(id,raw,currentFacts,memory,indexData,window.$dataCommonEvents||[],focusNow)
             routeGoals=plan.goalMaps
             routeNeeds=plan.missing
+            if (focusNow.puzzle) {
+                const {target:event,tool}=focusNow.puzzle
+                const point=aimPoint(event,tool)
+                if (point) {
+                    if (!stable(observe()) || id!==$gameMap.mapId() || turn!==epoch || !$gamePlayer.canMove()) return
+                    return await puzzleInput(focusNow.puzzle,ledger,point,id)
+                }
+                const marked=plan.events.find(e=>e.id===event.id)
+                if (marked) marked.aim={range:tool.range-1,
+                    dx:Math.floor(Graphics.width/($gameMap.tileWidth()*2))-1,
+                    dy:Math.floor(Graphics.height/($gameMap.tileHeight()*2))-1}
+                if (tool.armed) return pause('המטרה לא נראית במצב כיוון')
+            }
             target = targets(id,plan.events,memory,plan.goalMaps)[0]
             if (target || detour?.map!==id || detour.stage!==focusNow.stage ||
                 !plan.events.some(e=>e.id===detour?.target.id && eventKey(id,e)===detour.target.key) ||
@@ -730,7 +761,7 @@ async function tick() {
             }
             const current = observe()
             if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
-            if (verifyLeg(ledger,{id:target.id,stage:focusNow.stage},observation)) {
+            if (verifyLeg(ledger,{id:target.id,stage:focusNow.stage,mode:focusNow.puzzle?.target.id===target.id?'aim':null},observation)) {
                 failed(id,target,'unreachable')
                 markMiss(ledger,focusNow)
                 record('recover',{reason:'oscillation',map:id,id:target.id})
@@ -745,6 +776,8 @@ async function tick() {
                 if (['route','objective'].includes(target.reason)) markMiss(ledger,focusNow)
                 return
             }
+            if (focusNow.puzzle?.target.id===target.id && !leg)
+                return pause('אין נקודת לחיצה מאומתת בחידה')
             if (leg?.vehicle) {
                 const {action:operation,vehicle}=leg
                 status.textContent=operation==='board' ? 'עלייה לכלי תחבורה' : 'ירידה מכלי תחבורה'
@@ -823,7 +856,7 @@ async function tick() {
 
 window.hermesRPG = {report:() => ({running,busy:busy||saving||!!settling,log:log.slice(),steps:memory.steps,
     metrics:memory.autopilot && {milestones:memory.autopilot.milestones,objectives:memory.autopilot.objectives,
-        rotations:memory.autopilot.rotations,transfers:memory.autopilot.transfers,noEffect:memory.autopilot.noEffect},
+        puzzleHits:memory.autopilot.hits||0,rotations:memory.autopilot.rotations,transfers:memory.autopilot.transfers,noEffect:memory.autopilot.noEffect},
     maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
 button.click()
 async function schedule() {

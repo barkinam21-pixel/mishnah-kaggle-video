@@ -14,7 +14,7 @@ from pathlib import Path
 import zipfile
 from player import BRIDGE_SHA,HERE
 
-SOURCES=('mission.js','travel.js','access.js','decisions.js','runner.js','planner.js','player.py','Start.cmd','Choose.cmd')
+SOURCES=('puzzle.js','mission.js','travel.js','access.js','decisions.js','runner.js','planner.js','player.py','Start.cmd','Choose.cmd')
 LICENSE_SHA='e4b9b09df7499793227deb04d504fe8f878958c2e12d3386d749c6dec0828003'
 
 def package(bridge,output,stage=False):

@@ -344,7 +344,7 @@ test('integrated contact planning picks a different visible person over sleep an
         {name:'Sam',variableId:2,phoneDisplaySwitchId:5,chadNotes:[{relLevel:105,note:'Meet at noon',loc:'Market'}]}
     ]},memory:{},indexData:[],pageRules:{},preferences:{auto:true}}
  game.window=game
- vm.runInNewContext(source('planner')+'\n'+source('mission')+'\nlet agendaCache;\n'+current,game)
+ vm.runInNewContext(source('puzzle')+'\n'+source('planner')+'\n'+source('mission')+'\nlet agendaCache;\n'+current,game)
  const get=flags=>game.currentMission({flags:{1:true,4:true,5:true,...flags},vars:{1:2,2:105}},[])
  const noon=get({2:true})
  assert.equal(noon.contact,2)

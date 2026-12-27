@@ -32,7 +32,7 @@ function evidenceKey(proof) {
     return taskId(JSON.stringify(proof))
 }
 function verifyLeg(l,target,now) {
-    const signature=[now.map,now.x,now.y,target.id,target.stage].join('/')
+    const signature=[now.map,now.x,now.y,target.id,target.stage,...(target.mode?[target.mode]:[])].join('/')
     const a=l.legs
     a.push(signature)
     if (a.length>12) a.shift()

@@ -78,6 +78,11 @@ async function travelLeg(map,player,goal,events,yieldFrame) {
         if (costs.get(p.key)!==p.g) continue
         const {x,y,mode,g}=p, vehicle=modes[mode]
         if (!vehicle) {
+            if (goal.aim && p.parent) {
+                const dx=Math.abs(x-goal.x),dy=Math.abs(y-goal.y)
+                if (dx<=goal.aim.dx && dy<=goal.aim.dy && Math.hypot(dx,dy)<=goal.aim.range)
+                    return leg(p)
+            }
             if (!goal.normal_priority && x===goal.x && y===goal.y)
                 return p.parent && (!touch || p.parent.parent) ? leg(p) : null
             if (goal.normal_priority) for (const d of directions) {

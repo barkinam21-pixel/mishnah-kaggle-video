@@ -52,3 +52,13 @@ test('actor and variable conditions, distant actor supplies and indirect doors',
     assert.ok(progressed(state,{...state,vars:{...state.vars,4:11}},memory.tasks))
     assert.ok(passed(['actor',7],{actors:[7]}))
 })
+test('reach a firing position instead of trying to walk through an impassable puzzle barrier',async()=>{
+    const {map,player}=grid(32,(x,y)=>y===13)
+    const goal={id:5,x:1,y:17,normal_priority:true,trigger:0}
+    assert.equal(await travelLeg(map,player,goal,[]),false)
+    goal.aim={dx:9,dy:6,range:11}
+    const shot=await travelLeg(map,player,goal,[])
+    assert.equal(shot.direction,2)
+    assert.equal(shot.steps,10)
+    assert.equal(shot.arrives,false)
+})
