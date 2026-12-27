@@ -330,14 +330,30 @@ def seed_profile(home, root):
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             stage = Path(temp) / 'profile'
-            db = stage / 'Default' / 'Local Storage' / 'leveldb'
-            db.mkdir(parents=True)
-            for file in source.iterdir():
-                if file.name in ('LOCK', 'LOG', 'LOG.old'):
-                    continue
-                if not file.is_file() or file.resolve()!=file.absolute():
-                    raise ValueError('Unexpected storage entry')
-                shutil.copyfile(file, db / file.name)
+            # MV stores saves in Local Storage. MZ's localforage also needs
+            # the origin's IndexedDB slots, not just the checkpoint pointer.
+            def copy_db(src, dest, depth=0):
+                if depth>6 or src.is_symlink() or src.resolve()!=src.absolute():
+                    raise ValueError('Unexpected storage link')
+                dest.mkdir(parents=True)
+                for file in src.iterdir():
+                    if file.name in ('LOCK', 'LOG', 'LOG.old'):
+                        continue
+                    if file.is_symlink() or file.resolve()!=file.absolute():
+                        raise ValueError('Unexpected storage entry')
+                    if file.is_dir():
+                        copy_db(file,dest/file.name,depth+1)
+                    elif file.is_file() and file.stat().st_nlink==1:
+                        shutil.copyfile(file,dest/file.name)
+                    else:
+                        raise ValueError('Unexpected storage entry')
+
+            copy_db(source,stage/'Default'/'Local Storage'/'leveldb')
+            for suffix in ('leveldb','blob'):
+                relative=Path('IndexedDB')/('https_hermes-rpg.invalid_0.indexeddb.'+suffix)
+                storage=source.parents[1]/relative
+                if storage.is_dir():
+                    copy_db(storage,stage/'Default'/relative)
             stage.rename(target)
 
 

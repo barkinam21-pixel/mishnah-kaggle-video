@@ -484,7 +484,15 @@ function currentMission(state,raw) {
         const available=now.filter(r=>r.goals.length)
         const school=schoolMorning && destinations.find(d=>/^school$/i.test(d.title) && !memory.maps[d.id])
         if (school) available.push({key:'school',goals:[school.id],world:[school.id],text:''})
-        const selected=selectTask(ledger,available,map,focus.stage)
+        let selected=selectTask(ledger,available,map,focus.stage)
+        if (!selected) {
+            const exhausted=ledger.outcomes.slice(-10).filter(o=>o.map===map &&
+                o.stage===focus.stage && o.effect==='unchanged' && o.inventory===ledger.inventory &&
+                raw.some(r=>r.event.id===o.id && r.index===o.page)).map(o=>o.id)
+            const fallback=continuations(indexData,state,focus.story,focus.optional,destinations.map(d=>d.id),map,exhausted)
+            selected=selectTask(ledger,fallback,map,focus.stage)
+        }
+        if (selected?.event && selected.goals.includes(map)) focus.cues.add(selected.event)
         focus.goals=selected?.goals||[]
         focus.worldGoals=(selected?.world||[]).filter(n=>n!==map)
         focus.mission=selected?.key||''
@@ -691,6 +699,10 @@ async function tick() {
                     memory.transient=false
                     record('recover',{map:id})
                     await sleep(650)
+                    return
+                }
+                if (deferTask(ledger,focusNow)) {
+                    record('recover',{reason:'goal_exhausted',map:id})
                     return
                 }
                 await checkpoint(s)

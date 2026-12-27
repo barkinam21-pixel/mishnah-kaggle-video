@@ -54,3 +54,23 @@ class Migration(unittest.TestCase):
             seed_profile(v8,game)
             self.assertEqual((v7/db/'v7').read_text(),'slot')
             self.assertEqual((v8/db/'v7').read_text(),'new')
+
+    def test_mz_copies_only_hermes_databases_and_blobs_atomically(self):
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            game=base/'game'
+            game.mkdir()
+            rel=Path('profiles')/profile_key(game)/'Default'
+            old=base/'v7'/rel
+            new=base/'v8'/rel
+            db=Path('IndexedDB/https_hermes-rpg.invalid_0.indexeddb.leveldb')
+            blob=Path('IndexedDB/https_hermes-rpg.invalid_0.indexeddb.blob/1/00')
+            for part in [Path('Local Storage/leveldb'),db,blob,Path('IndexedDB/other.indexeddb.leveldb')]:
+                (old/part).mkdir(parents=True)
+                (old/part/'data').write_bytes(b'MZ')
+                (old/part/'LOCK').touch()
+            seed_profile(base/'v8',game)
+            for part in [db,blob]:
+                self.assertEqual((new/part/'data').read_bytes(),b'MZ')
+                self.assertFalse((new/part/'LOCK').exists())
+            self.assertFalse((new/'IndexedDB/other.indexeddb.leveldb').exists())

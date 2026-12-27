@@ -51,6 +51,16 @@ function markMiss(l,target) {
     }
     if (Object.keys(l.misses).length>48) delete l.misses[Object.keys(l.misses)[0]]
 }
+function deferTask(l,focus) {
+    if (!focus.mission || l.active!==focus.mission || l.stage!==focus.stage) return false
+    // With no legal action the turn counter cannot advance. Rotate immediately
+    // instead of waiting for a second action result that will never arrive.
+    l.misses[failureKey(focus.stage,focus.mission)]={count:0,until:l.turn+8}
+    if (Object.keys(l.misses).length>48) delete l.misses[Object.keys(l.misses)[0]]
+    l.rotations++
+    l.active=null
+    return true
+}
 function selectTask(l,rows,map,stage) {
     if (l.stage!==stage) {l.active=null;l.stage=stage}
     const available=rows.filter(t=>!(l.misses[failureKey(stage,t.key)]?.until>l.turn))
@@ -108,7 +118,7 @@ function excludedEvents(l,map,stage,mission) {
     return blocked
 }
 if (typeof module!=='undefined' && typeof window==='undefined')
-    module.exports={missionLedger,observeOutcome,selectTask,verifyLeg,objectiveEvidence,taskClock,excludedEvents}
+    module.exports={missionLedger,observeOutcome,deferTask,selectTask,verifyLeg,objectiveEvidence,taskClock,excludedEvents}
 
 function agenda(texts,locations,infos,destinations,hour) {
     const match=typeof missionRoute==='function'?missionRoute:require('./planner.js').missionRoute
@@ -153,7 +163,7 @@ if (typeof module!=='undefined' && typeof window==='undefined') module.exports.a
 // interpret such code, or infer the effects of a branch after a jump.
 function storyPath(list,state,story) {
     const commands=[], frames=[]
-    let match=false, uncertain=false
+    let match=false, uncertain=false, transfer=null, opaque=false
     if (list.length>8192) return {commands:[],match}
     for (const c of list) {
         const level=c.indent||0
@@ -178,12 +188,14 @@ function storyPath(list,state,story) {
                     test=[v===value,v>=value,v<=value,v>value,v<value,v!==value][op]??null
                 }
             }
+            if (parent && test===null) opaque=true
             frames.push({level,parent,test,active:parent && test===true,
                 stage:kind===1 && test===true && op===0 && story.has(key)})
             continue
         }
         if (!parent) continue
         if (!uncertain && frames.some(f=>f.stage) && [101,102,117,121,122,126,201].includes(c.code)) match=true
+        if (c.code===201 && !uncertain && !opaque) transfer={...c,indent:0}
         commands.push(c)
         if ([115,119,113,201].includes(c.code)) break
         // Recognize only literal graphics preloads. Check every continuation
@@ -194,6 +206,6 @@ function storyPath(list,state,story) {
             if (!/^LAYER (?:REFRESH|\d+ \d+ [\w.-]+(?: -?\d+){7})$/i.test(c.parameters[0])) uncertain=true
         } else if ([102,112,117,121,122,123,357].includes(c.code)) uncertain=true
     }
-    return {commands,match}
+    return {commands,match,transfer,resolved:!uncertain && !opaque}
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports.storyPath=storyPath

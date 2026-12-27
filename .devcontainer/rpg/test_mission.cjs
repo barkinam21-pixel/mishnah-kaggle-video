@@ -206,3 +206,58 @@ test('the first transfer in a dormant arm is not a door and a new stage can use 
  assert.equal(pick(1),undefined)
  assert.equal(pick(2).id,4)
 })
+test('an unlocked continuation yields the nearest world entrance and not a dormant, replay or spent page',()=>{
+ const {atlas,continuations}=require('./planner.js')
+ const page=(n,flag)=>({trigger:0,conditions:{variableValid:true,variableId:5,variableValue:-n,
+     switch1Valid:!!flag,switch1Id:flag},list:[{code:122,indent:0,parameters:[5,5,0,0,n+1]}]})
+ const door=to=>[{id:2,pages:[{trigger:1,conditions:{},list:[{code:201,indent:0,parameters:[0,to]}]}]}]
+ const index=atlas({2:door(3),3:door(4),4:[{id:11,pages:[page(3),page(4)]}],5:[{id:1,pages:[page(3,1)]}],
+   6:[{id:1,pages:[page(3),{trigger:0,conditions:{},list:[]}]}],7:[{id:9,pages:[page(3)]}]},[],{negativeExact:true})
+ const state={vars:{5:3},flags:{}}
+ const get=(map,blocked=[])=>continuations(index,state,new Set([5]),[7],[2,3],map,blocked)
+ assert.deepEqual(get(1),[{key:'step/5/3/4/11',goals:[4],world:[3],text:'',event:11}])
+ assert.deepEqual(get(3)[0].world,[])
+ assert.deepEqual(get(4,[11]),[])
+ state.vars[5]=0
+ assert.deepEqual(get(1),[])
+})
+test('exhausting all local actions rotates immediately, even without an action to count',()=>{
+ const {deferTask}=require('./mission.js')
+ const l=missionLedger({}),rows=[{key:'a',goals:[8]},{key:'b',goals:[12]}]
+ observeOutcome(l,observation())
+ assert.equal(selectTask(l,rows,8,'S').key,'a')
+ assert.equal(deferTask(l,{mission:'a',stage:'S'}),true)
+ assert.equal(selectTask(l,rows,8,'S').key,'b')
+ assert.equal(deferTask(l,{mission:'a',stage:'S'}),false)
+ assert.equal(deferTask(l,{mission:'b',stage:'S'}),true)
+ assert.equal(selectTask(l,rows,8,'S'),undefined)
+ assert.equal(l.rotations,2)
+ observeOutcome(l,observation({items:{4:1}}))
+ assert.equal(selectTask(l,rows,8,'S').key,'a')
+})
+test('a guarded door is predicted only for a reachable active arm',()=>{
+ const {storyPath}=require('./mission.js')
+ const list=[{code:111,indent:0,parameters:[1,5,0,9,0]},{code:201,indent:1,parameters:[0,42]},{code:412,indent:0,parameters:[]}]
+ const data=[{event:{id:1,trigger:1,commands:3,distance:1,destination:{map_id:42,active:true}},pages:[{trigger:1,conditions:{},list}],index:0}]
+ for(const v of [8,9]){
+   const m={visits:{},maps:{}}
+   const p=analyze(1,data,{vars:{5:v},flags:{}},m,[],[],{storyPath,story:new Set([5])})
+   assert.deepEqual(m.graph[1],v===9?[42]:[])
+   if(v===8) assert.equal(targets(1,p.events,m,p.goalMaps).length,0)
+ }
+})
+test('same-page failed delivery is eligible again only after inventory changes',()=>{
+ const m={visits:{},maps:{}},l=missionLedger(m)
+ const focus={stage:'A',mission:'delivery',cues:new Set([2])}
+ const data=[{event:{id:2,trigger:0,commands:1,distance:1},index:0,pages:[{conditions:{},trigger:0,list:[{code:101,parameters:[]}]}]}]
+ const pick=items=>{
+    observeOutcome(l,observation({items}))
+    const p=analyze(7,data,{vars:{},flags:{},items},m,[],[],focus)
+    return targets(7,p.events,m,p.goalMaps)[0]
+ }
+ const t=pick({})
+ m.visits[t.key]=1
+ l.pending={id:2,map:7,page:0,mission:focus.mission,stage:'A',items:'{}'}
+ assert.equal(pick({}),undefined)
+ assert.equal(pick({3:1}).id,2)
+})

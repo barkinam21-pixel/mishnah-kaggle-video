@@ -134,7 +134,15 @@ function atlas(catalog,common,rules) {
                 if (![0,1,2].includes(page.trigger) ||
                     list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
                 const door=directDoor(list)
-                return {gates,to:door?.map_id,variable:door?.variable,gives:effects(list)}
+                const gate=gates.find(([kind])=>kind==='var')
+                const advances=gate && list.some(c=>{
+                    if (c.indent || c.code!==122) return false
+                    const [lo,hi,op,mode,n]=c.parameters
+                    return lo===gate[1] && hi===lo && mode===0 &&
+                        ((op===0 && n===gate[3]+1) || (op===1 && n===1))
+                })
+                return {gates,to:door?.map_id,variable:door?.variable,gives:effects(list),
+                    next:advances ? [gate[1],gate[3]] : null}
             })
             if (pages.some(p=>p.to || p.variable || p.gives?.length)) result.push({map,id:event.id,pages})
         }
@@ -199,7 +207,9 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         const local=pages[index]?.list||[]
         const path=focus.story?.size && local.some(c=>c.code===111 && c.parameters[0]===1 && focus.story.has(c.parameters[1]))
             ? focus.storyPath?.(local,state,focus.story) : null
-        const sourceList=path?.match ? path.commands : local
+        const resolved=path?.match || path?.resolved
+        const sourceList=resolved ? path.commands : local
+        if (path?.resolved && !sourceList.some(c=>c.code>0 && c.code!==108 && c.code!==408)) continue
         const expanded=expand(sourceList,common)
         const list=expanded.length || !path?.match ? expanded : sourceList
         const source = map+'/'+e.id
@@ -222,7 +232,7 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
         // The bridge reports the first transfer on a page even if that arm
         // cannot run. Never add such a speculative edge to the live graph.
-        const destination = path?.match ? directDoor(list,state) :
+        const destination = path ? (path.transfer ? directDoor([path.transfer],state) : null) :
             e.destination?.active === false ? null : e.destination || directDoor(list,state)
         const to = destination?.map_id
         const active = conditions(pages[index],map,e.id,focus.rules)
@@ -299,6 +309,40 @@ function distance(start,goals,graph) {
     return Infinity
 }
 
+// Infer a continuation only for a quest already in progress. Unseen maps
+// can suggest an entrance, never authorize a choice or advance a variable.
+function continuations(index,state,story,optional,world,map,blocked=[]) {
+    if (!story?.size) return []
+    const graph={}, steps=[]
+    for (const e of index) {
+        if (optional.includes(e.map)) continue
+        const page=e.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        if (!page) continue
+        const to=page.variable ? state.vars[page.variable] : page.to
+        if (Number.isInteger(to) && to>0 && !optional.includes(to)) {
+            const row=graph[e.map] ||= []
+            if (!row.includes(to)) row.push(to)
+        }
+        if (!page.next || (e.map===map && blocked.includes(e.id))) continue
+        const [id,value]=page.next
+        if (story.has(id) && state.vars[id]===value && value>0 && steps.length<16)
+            steps.push({key:['step',id,value,e.map,e.id].join('/'),goals:[e.map],world:[],text:'',event:e.id})
+    }
+    for (const step of steps) {
+        const goal=new Set(step.goals)
+        if (Number.isFinite(distance(map,goal,graph))) continue
+        let best=Infinity
+        for (const id of world) {
+            const n=distance(id,goal,graph)
+            if (n<best) {
+                best=n
+                step.world=[id]
+            }
+        }
+    }
+    return steps
+}
+
 function targets(map, events, memory, goals=new Set()) {
     const graph=events[0]?.routes||memory.graph||{}
     const distanceHere=distance(map,goals,graph)
@@ -323,7 +367,12 @@ function targets(map, events, memory, goals=new Set()) {
         if ((memory.failed?.[map+'/'+e.id+'/'+key] || 0) >= 2) continue
         const crossed = memory.edges?.[edge] || 0
         if (!escape && crossed >= (returnPath ? 4 : 2)) continue
-        const tries = memory.visits[key] || 0
+        let tries = memory.visits[key] || 0
+        if (tries && !to && memory.autopilot) {
+            const previous=memory.autopilot.outcomes.findLast(o=>o.map===map && o.id===e.id &&
+                o.page===e.pageIndex && o.stage===stage)
+            if (previous?.effect==='unchanged' && previous.inventory!==memory.autopilot.inventory) tries=0
+        }
         if (!escape && tries >= (returnPath ? 4 : to ? 2 : 1)) continue
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
@@ -350,7 +399,7 @@ function targets(map, events, memory, goals=new Set()) {
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {conditions,choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {continuations,conditions,choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
 
 // Keep engine coordinates and pointer hit testing in the same coordinate system.
 function fitGame(g, available) {

@@ -4,11 +4,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from player import launch
+from player import launch, seed_profile
 from test_engine import scenario, command, write
 
 
-def run(source,plugin,move,journal=False):
+def run(source,plugin,move,journal=False,upgrade=False):
     with tempfile.TemporaryDirectory() as d:
         root=Path(d)
         game=root/'neutral'
@@ -27,7 +27,8 @@ def run(source,plugin,move,journal=False):
             npc['pages'][0]['list']=[command(122,1,1,0,0,3),command(230,6),command(0)]
         data['events']=[None,npc]
         write(path,data)
-        with launch(game,plugin,root/'profile',True) as page:
+        profiles=root/'v7'/'profiles' if upgrade else root/'profile'
+        with launch(game,plugin,profiles,True) as page:
             page.evaluate("""([move,journal])=>{
               function watch() {
                 const r=hermesRPG.report()
@@ -50,7 +51,10 @@ def run(source,plugin,move,journal=False):
             if journal:
                 assert page.evaluate("""JSON.parse(localStorage.getItem('hermes-rpg-save-v1')).facts.vars[1]===3""")
             else: assert (state[1][0]>6 and not state[3]) if move else state[3]==[[1,1]]
-        with launch(game,plugin,root/'profile',True) as page:
+        if upgrade:
+            seed_profile(root/'v8',game)
+            profiles=root/'v8'/'profiles'
+        with launch(game,plugin,profiles,True) as page:
             page.wait_for_function("hermesRPG.report().log.some(e=>e.event==='load')",timeout=70000)
             if journal:
                 assert page.evaluate('$gameVariables.value(1)===3')
@@ -62,4 +66,4 @@ def run(source,plugin,move,journal=False):
             print('PASS', 'moving' if move else 'stationary')
 
 if __name__=='__main__':
-    run(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]=='move',sys.argv[3]=='journal')
+    run(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]=='move',sys.argv[3] in ('journal','upgrade'),sys.argv[3]=='upgrade')
