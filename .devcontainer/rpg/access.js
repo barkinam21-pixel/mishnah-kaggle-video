@@ -180,6 +180,10 @@ async function speakPage(s,turn) {
     if (!running || turn!==epoch || captured!==page || token!==$gameMessage._texts ||
         win!==SceneManager._scene?._messageWindow || !win.pause || win.isAnySubWindowActive() ||
         SceneManager.isSceneChanging() || observe()?.message?.waiting_for!=='ok') return
+    // Learn only a destination from a page actually read. Do not retain
+    // quotes or attribute a line to a person just because they are a goal.
+    const speaker=focusNow?.people?.find(c=>c.name && normalized(c.name)===normalized(lastSpeaker))
+    learnClue(missionLedger(memory),text??s.message.text??'',window.$dataMapInfos,speaker?.id,currentHour(facts()))
     // Invoke exactly one normal window update. Do not send an OK to the next prompt.
     const own=Object.getOwnPropertyDescriptor(win,'isTriggered')
     try {

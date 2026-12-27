@@ -318,7 +318,7 @@ function distance(start,goals,graph) {
 // can suggest an entrance, never authorize a choice or advance a variable.
 // A blocked exit may depend on a conversation in a connected area. Store
 // only the missing flag and the nearby active source, never run its script.
-function unlockTasks(raw,state,map,memory,index,optional,rules) {
+function unlockTasks(raw,state,map,memory,index,optional,rules,world=[]) {
     const known=memory.exitHints ||= []
     const adjacent=new Set([map])
     for (const {event,pages,index:i} of raw) {
@@ -347,7 +347,7 @@ function unlockTasks(raw,state,map,memory,index,optional,rules) {
                 known.push(key)
                 if (known.length>24) known.shift()
             }
-            tasks.push({key,goals:[e.map],world:[],event:e.id,text:''})
+            tasks.push({key,goals:[e.map],world:world.includes(e.map)?[e.map]:[],event:e.id,text:''})
         }
     }
     return tasks.slice(0,12)

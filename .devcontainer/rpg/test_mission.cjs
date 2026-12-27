@@ -275,6 +275,7 @@ test('a blocked staircase leads to an active meeting one map away, only until ve
  const first=tasks()
  assert.equal(first[0].event,14)
  assert.deepEqual(first[0].goals,[57])
+ assert.deepEqual(unlockTasks(data,state,8,m,a,[],{},[57])[0].world,[57])
  assert.equal(unlockTasks([],state,57,m,a,[],{})[0].event,14)
  const active=[{event:{id:14,commands:3,trigger:0,distance:1},pages:[page(flag(8),c(355,null),c(121,44,44,0),c(117,1))],index:0}]
  const p=analyze(57,active,state,m,a,[],{cues:new Set([14])})
@@ -289,4 +290,66 @@ test('an internal door with actual displacement is movement, not a milestone or 
  assert.equal(l.noEffect,0)
  l.pending={...step,passage:true,x:2,y:3}
  assert.equal(observeOutcome(l,observation()).effect,'unchanged')
+})
+test('visible phone tasks keep separate identities, exact stages, actual heart tiers and hidden location rules',()=>{
+ const {contacts}=require('./mission.js')
+ const rel=(id,level,visible)=>({variableId:id,phoneDisplaySwitchId:visible,mapDisplaySwitchId:id,
+    name:'Actor '+id,chadNotes:[{relLevel:String(level),note:'Meet me',loc:'Market'}]})
+ const rows=contacts([rel(1,203,4),rel(2,1,4),rel(3,0,5),rel(6,9,4)],{vars:{1:203,2:1},flags:{4:true,1:true}})
+ assert.deepEqual(rows.map(r=>[r.id,r.hearts,r.loc,r.note]),[[1,2,'Market','Meet me'],[2,0,'','Meet me'],[6,0,'','']])
+})
+test('available contacts rotate after real progress before considering sleep or repeating a recent contact',()=>{
+ const {socialOrder}=require('./mission.js')
+ const l=missionLedger({})
+ observeOutcome(l,observation({proof:{v2:100}}))
+ l.pending={...step,contact:2}
+ observeOutcome(l,observation({proof:{v2:101}}))
+ const rows=[{key:'a',contact:2,goals:[7]},{key:'b',contact:1,goals:[9]},{key:'z',rest:true,goals:[7]}]
+ assert.deepEqual(socialOrder(l,rows,7).map(t=>t.key),['b','a','z'])
+ assert.equal(selectTask(l,rows,7,'S').key,'b')
+ assert.equal(selectTask(l,rows,9,'S').key,'b')
+})
+test('dialogue clues store only bounded numerical destinations, never quotes or speculative or negated orders',()=>{
+ const {learnClue,dialogueTasks}=require('./mission.js')
+ const m=missionLedger({}),infos=[null,{name:'Market'},{name:'Park'},{name:'Memory Room'}]
+ for(const str of ['Do not go to the Market.','What if we go to the Market?','Meet me in the Memory Room.','I was at the Market.','Meet me in the Park or Market.'])
+    learnClue(m,str,infos,3,'Morning')
+ assert.equal(dialogueTasks(m,'Morning',[]).length,0)
+ learnClue(m,'Meet me at the Market this evening.',infos,3,'Morning')
+ assert.equal(dialogueTasks(m,'Morning',[]).length,0)
+ assert.deepEqual(dialogueTasks(m,'Evening',[1])[0].world,[1])
+ assert.doesNotMatch(JSON.stringify(m),/Market|Meet me/)
+ m.turn+=25
+ assert.deepEqual(dialogueTasks(m,'Evening',[1]),[])
+})
+test('equal notes retain distinct people and locations, sleep is deferred behind meetings',()=>{
+ const {phoneAgenda}=require('./mission.js')
+ const names=[null,{name:'Market'},{name:'Park'}]
+ const rows=[1,2,3].map(id=>({id,name:'Friend',hearts:1,level:100,loc:id===1?'Park':'Market',
+    note:id===3?'Go to sleep':'Find me'}))
+ const a=phoneAgenda(rows,names,[],'Noon')
+ assert.deepEqual(a.now.map(t=>t.goals),[[2],[1],[1]])
+ assert.equal(new Set(a.now.map(t=>t.key)).size,3)
+ assert.deepEqual(a.now.map(t=>t.rest),[false,false,true])
+})
+test('integrated contact planning picks a different visible person over sleep and honors the live hour',()=>{
+ const fs=require('node:fs'),vm=require('node:vm')
+ const source=name=>fs.readFileSync(__dirname+'/'+name+'.js','utf8')
+ const runner=source('runner')
+ const current=runner.slice(runner.indexOf('function currentMission('),runner.indexOf('let focusNow,worldHandled'))
+ const game={window:null,$gameMap:{mapId:()=>1},$dataMapInfos:[null,{name:'Home'},{name:'Market'}],
+    $dataSystem:{switches:['','Phone Collected','Noon','Afternoon'],variables:['','Quest A','Quest B']},
+    $gameSystem:{_relationshipData:[
+        {name:'Alice',variableId:1,phoneDisplaySwitchId:4,chadNotes:[{relLevel:2,note:'Go to sleep',loc:'Home'}]},
+        {name:'Sam',variableId:2,phoneDisplaySwitchId:5,chadNotes:[{relLevel:105,note:'Meet at noon',loc:'Market'}]}
+    ]},memory:{},indexData:[],pageRules:{},preferences:{auto:true}}
+ game.window=game
+ vm.runInNewContext(source('planner')+'\n'+source('mission')+'\nlet agendaCache;\n'+current,game)
+ const get=flags=>game.currentMission({flags:{1:true,4:true,5:true,...flags},vars:{1:2,2:105}},[])
+ const noon=get({2:true})
+ assert.equal(noon.contact,2)
+ assert.equal(noon.goals[0],2)
+ assert.equal(noon.people[1].hearts,1)
+ assert.equal(get({3:true}).contact,1)
+ assert.equal(get({2:true,5:false}).people.length,1)
 })

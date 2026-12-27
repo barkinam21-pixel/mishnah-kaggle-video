@@ -64,7 +64,7 @@ function deferTask(l,focus) {
 function selectTask(l,rows,map,stage) {
     if (l.stage!==stage) {l.active=null;l.stage=stage}
     const available=rows.filter(t=>!(l.misses[failureKey(stage,t.key)]?.until>l.turn))
-    const selected=available.find(t=>t.key===l.active) || available.find(t=>t.goals.includes(map)) || available[0]
+    const selected=available.find(t=>t.key===l.active) || socialOrder(l,available,map)[0]
     l.active=selected?.key||null
     return selected
 }
@@ -94,6 +94,14 @@ function observeOutcome(l,now) {
     l.turn++
     const moved=now.map!==p.map
     if (moved) l.transfers++
+    if (gains.length && !moved) {
+        const recent=l.contacts ||= {}
+        for (const k of gains) if (k.startsWith('v')) recent[k.slice(1)]=l.turn
+        if (p.contact && gains.includes('v'+p.contact)) recent[p.contact]=l.turn
+    }
+    if (l.clues && !moved)
+        l.clues=l.clues.filter(c=>!(c.map===now.map && c.turn<l.turn-1 &&
+            (c.key===p.mission || gains.includes('v'+c.contact))))
     const effect=gains.length?'milestone':moved?(p.to && p.to!==now.map?'redirect':'transfer'):
         p.passage && Math.abs(p.x-now.x)+Math.abs(p.y-now.y)>1?'passage':
         p.items && p.items!==JSON.stringify(now.items)?'inventory':
@@ -210,3 +218,74 @@ function storyPath(list,state,story) {
     return {commands,match,transfer,resolved:!uncertain && !opaque}
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports.storyPath=storyPath
+
+// The phone plugin indexes its icon by whole hundreds. A missing note
+// does not mean the contact vanished. Never infer hidden relationships.
+function contacts(relations,state) {
+    const rows=[]
+    for (const r of Array.isArray(relations)?relations:[]) {
+        const id=Number(r?.variableId)
+        if (!Number.isSafeInteger(id) || id<1 || !Array.isArray(r.chadNotes) ||
+            r.phoneDisplaySwitchId>0 && !state.flags[r.phoneDisplaySwitchId]) continue
+        const level=state.vars[id]??0
+        const cur=r.chadNotes.find(x=>String(x?.relLevel)===String(level))
+        const loc=r.mapDisplaySwitchId>0 && !state.flags[r.mapDisplaySwitchId]?'':cur?.loc
+        rows.push({id,level,hearts:Math.max(0,Math.trunc(level/100)),name:String(r.name||'').slice(0,48),
+            note:typeof cur?.note==='string'?cur.note.trim().slice(0,500):'',loc:typeof loc==='string'?loc.slice(0,90):''})
+        if (rows.length===48) break
+    }
+    return rows
+}
+
+function socialOrder(l,rows,map) {
+    const score=t=>{
+        const age=l.turn-(l.contacts?.[t.contact]??-100)
+        return (t.rest?-1000:0)+(t.goals.includes(map)?10:0)+(t.clue?5:0)
+            -(t.contact && age<6?(6-age)*12:0)
+    }
+    return [...rows].sort((a,b)=>score(b)-score(a))
+}
+
+function learnClue(l,text,infos,contact,hour) {
+    if (!text || !Array.isArray(infos)) return
+    const route=typeof missionRoute==='function'?missionRoute:require('./planner.js').missionRoute
+    for (const line of text.slice(0,1200).split(/[.!。;\n]/)) {
+        if (/[?]|\b(?:not|never|avoid|don't|don’t|can't|if|maybe|instead|or|yesterday|tomorrow)\b|אל ת|אולי|מחר/iu.test(line) ||
+            !/\b(?:meet me|meet us|come (?:to|by)|go to|head to|find me|wait for me|visit me|talk to|speak to|look for|return to)\b|ניפגש|בואו? ל|חכה לי|דבר עם|חפש את/iu.test(line)) continue
+        const goals=route([line],infos).goals
+        if (goals.length!==1) continue
+        const when=line.match(/\b(morning|noon|afternoon|evening|night)\b/ig)
+        if (when?.length>1) continue
+        const time=when?.[0]?.toLowerCase()||''
+        const map=goals[0], key=['hint',contact||0,map,time].join('/')
+        const clues=l.clues ||= []
+        if (!clues.some(c=>c.key===key)) clues.push({key,map,time,contact,turn:l.turn,at:hour})
+        if (clues.length>10) clues.shift()
+    }
+}
+
+function dialogueTasks(l,hour,world) {
+    l.clues=(l.clues||[]).filter(c=>l.turn-c.turn<=20)
+    return l.clues.filter(c=>!c.time || c.time===hour.toLowerCase()).map(c=>({
+        key:c.key,goals:[c.map],world:world.includes(c.map)?[c.map]:[],text:'',clue:true,contact:c.contact
+    }))
+}
+if (typeof module!=='undefined' && typeof window==='undefined')
+    Object.assign(module.exports,{contacts,socialOrder,learnClue,dialogueTasks})
+
+function phoneAgenda(rows,infos,destinations,hour) {
+    const result={now:[],later:[]}
+    for (const c of rows) {
+        if (!c.note) continue
+        const locations=new Map()
+        if (c.loc) locations.set(c.note,c.loc)
+        const plan=agenda([c.note],locations,infos,destinations,hour)
+        const timing=plan.now.length?'now':'later'
+        const task=plan[timing][0]
+        const rest=/\b(?:sleep|wait until|pass (?:the )?time|rest until|go to bed)\b|לישון|להעביר זמן/iu.test(c.note)
+        result[timing].push({...task,contact:c.id,hearts:c.hearts,rest,
+            key:['contact',c.id,c.level,task.key].join('/'),text:c.name+' '+c.note})
+    }
+    return result
+}
+if (typeof module!=='undefined' && typeof window==='undefined') module.exports.phoneAgenda=phoneAgenda

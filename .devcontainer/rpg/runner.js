@@ -175,7 +175,9 @@ find('#prefs').onclick = () => {
         const names=focusNow?.goals?.map(i=>window.$dataMapInfos?.[i]?.name).filter(Boolean).slice(0,3)||[]
         const objective=focusNow?.mission==='phone'?'איסוף הטלפון':focusNow?.waitFor?'ממתין לשעה מתאימה':
             names.join(' / ') || 'איתור תנאי המשימה'
-        find('#missionInfo').textContent='יעד נוכחי · '+objective+' · שינויים מאומתים במשימות '+l.milestones+
+        const person=focusNow?.people?.find(c=>c.id===focusNow.contact)
+        const details=person ? ' · '+person.name+' · ♥ '+person.hearts+' · '+person.note : ''
+        find('#missionInfo').textContent='יעד נוכחי · '+objective+details+' · שינויים מאומתים במשימות '+l.milestones+
             ' · מתוכם יעדים שהושלמו ביומן '+l.objectives+' · החלפות יעד '+l.rotations+' · פעולות ללא שינוי '+l.noEffect
         const items = $gameParty.allItems().map(it=>it.name+' × '+$gameParty.numItems(it))
         const flags = $dataSystem.switches.filter((label,id) => label && $gameSwitches.value(id))
@@ -442,24 +444,18 @@ function currentMission(state,raw) {
     const needPhone=phone>0 && !state.flags[phone]
     const relations=needPhone?[]:system?._relationshipData
     let texts=[]
-    try { texts=readMissions(system,window.$dataQuests,relations,state.vars,state.flags) }
+    try { texts=readMissions(system,window.$dataQuests,[],state.vars,state.flags) }
     catch { record('replan',{reason:'journal_format'}) }
-    const locations=new Map()
+    const people=contacts(relations,state)
     const active=name=>state.flags[flags.indexOf(name)]
-    for (const r of Array.isArray(relations)?relations:[]) {
-        if (!r || r.phoneDisplaySwitchId>0 && !state.flags[r.phoneDisplaySwitchId] ||
-            r.mapDisplaySwitchId>0 && !state.flags[r.mapDisplaySwitchId]) continue
-        const row=r.chadNotes?.find?.(x=>String(x?.relLevel)===String(state.vars[r.variableId]||0))
-        if (row?.loc && texts.includes(row.note)) locations.set(row.note,String(row.loc))
-    }
     const map=$gameMap.mapId(), clock=currentHour(state)
     const ledger=missionLedger(memory)
-    const focus={optional:missionRoute([],infos).optional,cues:new Set(),explore:phone>0 || texts.length>0}
+    const focus={optional:missionRoute([],infos).optional,cues:new Set(),people,explore:phone>0 || texts.length>0}
     focus.rules=pageRules
     focus.storyPath=storyPath
     focus.story=new Set($dataSystem.variables.flatMap((name,i)=>/\b(?:story|quest|prog|mission|progress)\b/i.test(name)?[i]:[]))
     const proof=objectiveEvidence(state,$dataSystem,system)
-    focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock]))
+    focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock,people.map(c=>[c.id,c.level])]))
     focus.mission=needPhone?'phone':''
     if (needPhone) {
         const goal='flag/'+phone
@@ -468,7 +464,6 @@ function currentMission(state,raw) {
         for (const e of sources) if (e.map===$gameMap.mapId()) focus.cues.add(e.id)
     } else {
         const schoolMorning=active('Morning') && active('Weekday') && phone>0
-        focus.locations=locations
         const params=window.PluginManager?.parameters?.('NRGL_WorldMap')||{}
         const destinations=[]
         for (const [key,value] of Object.entries(params)) {
@@ -479,28 +474,48 @@ function currentMission(state,raw) {
                     destinations.push({title:String(row.Title||''),id})
             } catch {}
         }
-        const cacheKey=taskId(JSON.stringify([texts,[...locations],clock]))
-        if (agendaCache?.key!==cacheKey)
-            agendaCache={key:cacheKey,...agenda(texts,locations,infos,destinations,clock)}
+        const world=destinations.map(d=>d.id)
+        const cacheKey=taskId(JSON.stringify([texts,people,clock]))
+        if (agendaCache?.key!==cacheKey) {
+            const quests=agenda(texts,new Map(),infos,destinations,clock)
+            const phone=phoneAgenda(people,infos,destinations,clock)
+            agendaCache={key:cacheKey,now:[...quests.now,...phone.now],later:[...quests.later,...phone.later]}
+        }
         const {now,later}=agendaCache
-        const available=now.filter(r=>r.goals.length)
+        const available=now.filter(r=>!r.rest && r.goals.length)
+        available.push(...dialogueTasks(ledger,clock,world))
+        const unlocks=unlockTasks(raw,state,map,memory,indexData,focus.optional,pageRules,world)
+        // Returning to a blocked door before meeting the person on this map
+        // just repeats a failed excursion. Prefer the visible prerequisite.
+        const local=unlocks.find(t=>t.goals.includes(map) && !exhaustedHere(t.event))
+        function exhaustedHere(id) {
+            return ledger.outcomes.slice(-10).some(o=>o.map===map && o.stage===focus.stage &&
+                o.id===id && o.effect==='unchanged' && o.inventory===ledger.inventory &&
+                raw.some(r=>r.event.id===id && r.index===o.page))
+        }
+        if (local) {
+            available.unshift(local)
+            focus.cues.add(local.event)
+        }
         const school=schoolMorning && destinations.find(d=>/^school$/i.test(d.title) && !memory.maps[d.id])
         if (school) available.push({key:'school',goals:[school.id],world:[school.id],text:''})
         let selected=selectTask(ledger,available,map,focus.stage)
         if (!selected) {
-            const exhausted=ledger.outcomes.slice(-10).filter(o=>o.map===map &&
-                o.stage===focus.stage && o.effect==='unchanged' && o.inventory===ledger.inventory &&
-                raw.some(r=>r.event.id===o.id && r.index===o.page)).map(o=>o.id)
-            const fallback=unlockTasks(raw,state,map,memory,indexData,focus.optional,pageRules)
-            fallback.push(...continuations(indexData,state,focus.story,focus.optional,destinations.map(d=>d.id),map,exhausted))
+            const exhausted=raw.filter(r=>exhaustedHere(r.event.id)).map(r=>r.event.id)
+            const fallback=unlocks.filter(t=>!t.goals.includes(map) || !exhausted.includes(t.event))
+            fallback.push(...continuations(indexData,state,focus.story,focus.optional,world,map,exhausted))
             selected=selectTask(ledger,fallback,map,focus.stage)
         }
+        const rest=now.filter(r=>r.rest && r.goals.length)
+        if (!selected && preferences.auto!==false && !preferences.avoid?.includes('@wait'))
+            selected=selectTask(ledger,rest,map,focus.stage)
+        focus.contact=selected?.contact
         if (selected?.event && selected.goals.includes(map)) focus.cues.add(selected.event)
         focus.goals=selected?.goals||[]
         focus.worldGoals=(selected?.world||[]).filter(n=>n!==map)
         focus.mission=selected?.key||''
         if (selected) approachHints(raw,selected,focus.cues)
-        for (const row of now) if (!row.goals.length) approachHints(raw,row,focus.cues)
+        for (const row of now) if (!row.rest && !row.goals.length) approachHints(raw,row,focus.cues)
         focus.waitFor=later.length && !selected && !focus.cues.size
         if (focus.waitFor && !preferences.avoid?.includes('@wait') && preferences.auto!==false) {
             for (const {event,pages,index} of raw) {
@@ -789,7 +804,7 @@ async function tick() {
                 pendingTarget={map:s.map.id,id:target.id}
                 const before=observeTask(lastFacts,s.map.id)
                 missionLedger(memory).pending={...pendingTarget,to:target.to,page:target.page,mission:focusNow.mission,stage:focusNow.stage,
-                    passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
+                    contact:focusNow.contact,passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
         memory.steps++
