@@ -81,3 +81,55 @@ test('routine class and time labels work without approving spending or unclear o
  assert.equal(decide(['Attend class','Cancel'],{},'',[[{code:125,parameters:[1,0,1]}],[]]).index,null)
  assert.equal(decide(['Pass the time','Cancel'],{avoid:['@wait']},'',[[],[]]).index,null)
 })
+test('idiomatic classroom language is not an instruction to pay',()=>{
+ const {decide}=require('./decisions.js')
+ const options=['Pay attention','Talk to the guide']
+ assert.equal(decide(options,{},'Pay attention?', [[],[]]).index,0)
+ assert.equal(decide(options,{},'', [[{code:125,parameters:[1,0,10]}],[]]).index,1)
+ assert.equal(decide(['Pay 50 coins','Back'],{},'',[[],[]]).index,null)
+})
+test('a single confirmed positive Purity switch is selectable, never a loss or bundled effect',()=>{
+ const {purityChoice}=require('./decisions.js')
+ const on={code:121,parameters:[1,1,0]}, labels=['Help','Leave']
+ const pick=(a,b=[],prefs={})=>purityChoice(labels,{purity:true,...prefs},[a,b],['','Path Purity'])
+ assert.equal(pick([on]),0)
+ assert.equal(pick([on],[],{purity:false}),null)
+ assert.equal(pick([on],[on]),null)
+ assert.equal(pick([{code:121,parameters:[1,1,1]}]),null)
+ assert.equal(pick([on,{code:125,parameters:[1,0,1]}]),null)
+ assert.equal(pick([on],[],{avoid:['Help']}),null)
+ assert.equal(pick([on],[],{auto:false}),null)
+ assert.equal(pick([{...on,indent:2}]),null)
+})
+test('respect exact negative page semantics only for engines with that rule and prefer an unlocked quest step',()=>{
+ const {conditions}=require('./planner.js')
+ const page={conditions:{variableValid:true,variableId:26,variableValue:-2}}
+ assert.deepEqual(conditions(page,8,4),[['var',26,1,-2]])
+ assert.deepEqual(conditions(page,8,4,{negativeExact:true}),[['var',26,0,2]])
+ const state={flags:{},items:{},vars:{26:2},self:{}}
+ const data=[{event:{id:1,commands:2,trigger:0,distance:1},pages:[{conditions:{},list:[{code:126,parameters:[5,0,0,1]}]}],index:0},
+  {event:{id:4,commands:2,trigger:1,distance:16},pages:[{...page,list:[{code:122,parameters:[26,26,0,0,3]}]}],index:0}]
+ const p=analyze(8,data,state,{maps:{},visits:{}},[],[],{rules:{negativeExact:true},story:new Set([26]),goals:[]})
+ assert.equal(targets(8,p.events,{maps:{},visits:{}})[0].reason,'milestone')
+})
+test('opaque optional conversation can be dismissed safely, no accidental auto-decline',()=>{
+ const {decide}=require('./decisions.js')
+ const pick=(labels,prefs={},exit=[])=>decide(labels,prefs,'',[[{code:355,parameters:[]}],exit]).index
+ assert.equal(pick(['Talk','Nevermind']),1)
+ assert.equal(pick(['Talk','Nevermind'],{avoid:['Nevermind']}),null)
+ assert.equal(pick(['Talk','Nevermind'],{auto:false}),null)
+ assert.equal(pick(['Talk','Nevermind'],{},[{code:121,parameters:[1,1,0]}]),null)
+ assert.equal(pick(['Accept','Decline']),null)
+})
+test('a jump back to the same conversation can be tried once with a plain exit',()=>{
+ const {choiceEffects,decide}=require('./decisions.js')
+ const cmd=(code,indent,...parameters)=>({code,indent,parameters})
+ const labels=['Talk','Nevermind']
+ const list=[cmd(118,0,'topics'),cmd(102,0,labels),cmd(402,0,0),cmd(101,1),cmd(119,1,'topics'),cmd(0,1),
+     cmd(402,0,1),cmd(235,1,1),cmd(0,1),cmd(404,0)]
+ const branches=choiceEffects(list,1,[])
+ assert.equal(decide(labels,{},'',branches).index,0)
+ assert.equal(decide(labels,{},'',branches,new Set(),new Set(),[0]).index,1)
+ list[4].parameters=['other']
+ assert.equal(decide(labels,{},'',choiceEffects(list,1,[])).index,1)
+})

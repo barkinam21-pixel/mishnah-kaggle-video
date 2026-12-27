@@ -110,7 +110,28 @@ def catalog(root):
     return result
 
 
-def script(plugin):
+def engine_rules(root):
+    # Some MV builds implement exact quest stages via negative thresholds.
+    # Detect the actual comparison, never assume it from a title or page.
+    import re
+    file=asset(root,ORIGIN+'/js/rpg_objects.js')
+    if not file or file.stat().st_size>4*1024*1024:
+        return {}
+    body=''.join(file.read_text(encoding='utf8',errors='ignore').split())
+    exact=re.search(r'if\(c\.variableValue<0\)\{(?:const|let|var)(\w{1,50})=Math\.abs\(c\.variableValue\);?'
+                    r'if\(\1!={1,2}\$gameVariables\.value\(c\.variableId\)\)\{?returnfalse',body)
+    if not exact:
+        return {}
+    rules={'negativeExact':True}
+    zero=re.search(r'if\(c\.variableValue==0&&c\.switch1Id==(\d+)\)\{'
+                   r'if\(\$gameVariables\.value\(c\.variableId\)!=0\)\{?returnfalse',body[exact.end():exact.end()+240])
+    if zero:
+        rules['zeroSwitch']=int(zero[1])
+    return rules
+
+
+def script(plugin,rules=None):
+    import json
     bridge = plugin.read_bytes().replace(b'\r\n', b'\n')
     if hashlib.sha256(bridge).hexdigest() != BRIDGE_SHA:
         raise ValueError('נדרשת גרסה מאומתת של גשר המשחק 1.0.1.')
@@ -120,7 +141,7 @@ def script(plugin):
     access = (HERE/'access.js').read_text(encoding='utf-8')
     travel = (HERE/'travel.js').read_text(encoding='utf-8')
     mission = (HERE/'mission.js').read_text(encoding='utf-8')
-    runner = mission + '\n' + travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
+    runner = 'const pageRules='+json.dumps(rules or {})+';\n' + mission + '\n' + travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
     return ('(catalog) => {\n' + planner + '\n' + runner +
             '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
 
@@ -129,7 +150,7 @@ def script(plugin):
 def launch(folder, plugin, profiles, headless=False):
     from playwright.sync_api import sync_playwright
     root = game_root(folder)
-    source = script(plugin)
+    source = script(plugin,engine_rules(root))
     maps = catalog(root)
     profile = profiles / profile_key(root)
     if (profile.resolve().is_relative_to(root) or profile.resolve().is_relative_to(folder.resolve())

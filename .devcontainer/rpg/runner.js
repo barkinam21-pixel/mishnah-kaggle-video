@@ -451,6 +451,8 @@ function currentMission(state,raw) {
     const map=$gameMap.mapId(), clock=currentHour(state)
     const ledger=missionLedger(memory)
     const focus={optional:missionRoute([],infos).optional,cues:new Set(),explore:phone>0 || texts.length>0}
+    focus.rules=pageRules
+    focus.story=new Set($dataSystem.variables.flatMap((name,i)=>/\b(?:story|quest|prog|mission|progress)\b/i.test(name)?[i]:[]))
     const proof=objectiveEvidence(state,$dataSystem,system)
     focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock]))
     focus.mission=needPhone?'phone':''
@@ -652,7 +654,7 @@ async function tick() {
             const currentFacts=facts()
             if (!stable(observe()) || $gameMap.mapId()!==id || progressed(state,currentFacts,memory.tasks)) return
             if (!indexData) {
-                indexData=atlas(catalog,window.$dataCommonEvents||[])
+                indexData=atlas(catalog,window.$dataCommonEvents||[],pageRules)
                 catalog=null
                 record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
             }
@@ -722,7 +724,7 @@ async function tick() {
             return pause('נדרשת פעולה ידנית במשחק')
         } else return
         const label = {walk:'ניווט',go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
-        const why={detour:'מסלול חלופי',objective:'משימה',route:'בדרך ליעד',exit:'יציאה',supply:'דרישה למשימה',world:'מפת העולם',return:'חזרה ליעד'}
+        const why={milestone:'שלב במשימה',detour:'מסלול חלופי',objective:'משימה',route:'בדרך ליעד',exit:'יציאה',supply:'דרישה למשימה',world:'מפת העולם',return:'חזרה ליעד'}
         status.textContent = (why[target?.reason] || label) + (s.map ? ' · מפה '+s.map.id : '')
         const signature = JSON.stringify([action,args?.index,s.message?.context, s.map?.id, s.player?.x, s.player?.y, target?.key, s.message?.text, choices])
         stuck = signature === previousCommand ? stuck+1 : 0

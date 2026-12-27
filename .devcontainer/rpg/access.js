@@ -72,9 +72,12 @@ function decision(labels) {
     const data=choiceContexts.get($gameMessage._choiceCallback)
     const same=data && JSON.stringify(data.choices)===JSON.stringify($gameMessage._choices)
     const branches=same?data.effects:null
-    if (preferences.purity!==false && branches?.some(puritySensitive))
-        return {index:null,reason:'בחירה שמשפיעה על Purity'}
     const enabled=branches?.map((branch,i)=>decisionWindow()?.isCommandEnabled(i)?branch:null)
+    if (preferences.purity!==false && branches?.some(puritySensitive)) {
+        const index=purityChoice(labels,{...preferences,purity:true},enabled,$dataSystem.switches,observe()?.message?.text||'')
+        if (index!==null && !data.attempts.includes(index)) return {index,reason:'העדפת Purity מאומתת'}
+        return {index:null,reason:'בחירה שמשפיעה על Purity'}
+    }
     return decide(labels,preferences,observe()?.message?.text||'',enabled,routeGoals,routeNeeds,data?.attempts)
 }
 const pageOffsets=new WeakMap()

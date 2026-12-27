@@ -1,6 +1,6 @@
 'use strict'
 
-const COSTLY = /\b(?:buy|sell|pay|erase|quit|overwrite|delete|discard|purchase|comprar|vender|pagar|apagar|excluir)\b|מחוק|מחיקה|קני[יה]|לקנות|מכור|תשלום|לשלם|צא מהמשחק/iu
+const COSTLY = /\b(?:buy|sell|pay(?!\s+attention\b)|erase|quit|overwrite|delete|discard|purchase|comprar|vender|pagar|apagar|excluir)\b|מחוק|מחיקה|קני[יה]|לקנות|מכור|תשלום|לשלם|צא מהמשחק/iu
 
 
 function langFor(text) {
@@ -100,14 +100,14 @@ function summary(commands) {
     return effect
 }
 const categories = {
-    quest: /\b(?:accept|continue|finish|start|deliver|help|quest|mission|report back|hand in|attend (?:a |the )?class|go to class)\b|משימ|להמשיך|המשך|לקבל|לעזור|למסור|השלם/iu,
+    quest: /\b(?:accept|continue|finish|start|deliver|help|quest|mission|report back|hand in|pay attention|attend (?:a |the )?class|go to class)\b|משימ|להמשיך|המשך|לקבל|לעזור|למסור|השלם/iu,
     talk: /\b(?:ask|talk|speak|chat|listen|greet|tell me|discuss)\b|דבר|שוחח|שיחה|שאל|להקשיב/iu,
     travel: /\b(?:enter|travel|visit|head to|go to|go up|go down|upstairs|downstairs|climb|stairs|open (?:the )?door|return to|board|disembark|sail|next town)\b|להיכנס|לעבור|לעלות|לרדת|מדרגות|לנסוע|להפליג|פתח את הדלת|לפתוח את הדלת/iu,
     play: /\b(?:play|practice|train|mini.?game)\b|לשחק|לתרגל|להתאמן/iu,
     wait: /\b(?:wait|rest|pass (?:the )?time|sleep|next day)\b|להמתין|לחכות|לנוח|להעביר זמן|לישון/iu,
     battle: /\b(?:fights?|attacks?|combat|battles?)\b|קרב|להילחם|לתקוף/iu
 }
-const serious = /\b(?:permanent\w*|faction|ending|irreversible|forever|cannot undo|can't undo|no return|last chance|deadline|fail|betray|kill|die|death|attack|fight|destroy|sacrifice|marry|romance|break up|abandon|refuse|resign|quit|delete|erase|discard|overwrite|sell|buy|pay|purchase|spend|costs?|gold|coins?|bet|wager|lose|surrender|join|comprar|pagar|vender)\b|[$€₪]|למחוק|מחיקה|לנצח|לוותר|לנטוש|להרוג|להילחם|לבגוד|בלתי הפי|אין דרך חזרה|לשלם|לקנות|למכור|זהב|להתחתן|להצטרף/iu
+const serious = /\b(?:permanent\w*|faction|ending|irreversible|forever|cannot undo|can't undo|no return|last chance|deadline|fail|betray|kill|die|death|attack|fight|destroy|sacrifice|marry|romance|break up|abandon|refuse|resign|quit|delete|erase|discard|overwrite|sell|buy|pay(?!\s+attention\b)|purchase|spend|costs?|gold|coins?|bet|wager|lose|surrender|join|comprar|pagar|vender)\b|[$€₪]|למחוק|מחיקה|לנצח|לוותר|לנטוש|להרוג|להילחם|לבגוד|בלתי הפי|אין דרך חזרה|לשלם|לקנות|למכור|זהב|להתחתן|להצטרף/iu
 const normalized = s=>s.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase()
 const category = s=>Object.keys(categories).find(k=>categories[k].test(s))
 
@@ -121,6 +121,9 @@ function instruction(text, key) {
 function choiceEffects(list,start,common) {
     const prompt=list?.[start]
     if (prompt?.code!==102) return null
+    const marker=list[start-1]
+    const loop=marker?.code===118 && marker.indent===prompt.indent &&
+        list.filter(c=>c.code===118 && c.parameters[0]===marker.parameters[0]).length===1
     const branches=Array(prompt.parameters[0].length).fill(null)
     let part
     for (let i=start+1;i<list.length;i++) {
@@ -131,6 +134,8 @@ function choiceEffects(list,start,common) {
             branches[c.parameters[0]]=part
         } else if (c.indent===prompt.indent && c.code===403) part=null
         else if (part && c.indent>prompt.indent) {
+            if (loop && c.code===119 && c.indent===prompt.indent+1 &&
+                c.parameters[0]===marker.parameters[0] && list[i+1]?.code===0) continue
             if (c.code===117) {
                 const nested=common[c.parameters[0]]?.list
                 if (!nested || nested.length>512) return null
@@ -148,8 +153,30 @@ function safeBranch(commands) {
         if (code===111) return p[0]!==12
         if (code===401) return !serious.test(String(p[0]))
         return [0,101,102,108,115,118,121,123,201,206,212,213,221,222,223,
-            230,241,242,245,246,249,250,251,402,403,404,408,411,412].includes(code)
+            230,235,241,242,245,246,249,250,251,402,403,404,408,411,412].includes(code)
     })
+}
+
+// An explicit route preference is usable only when the selected branch
+// enables precisely one positive path switch. Do not infer polarity from
+// switch IDs, icon colors, party rank or the position of a choice.
+function purityChoice(labels,prefs,branches,switches,prompt='') {
+    if (!prefs.purity || prefs.auto===false || serious.test(prompt) || COSTLY.test(prompt) ||
+        !branches || branches.length!==labels.length) return null
+    const hits=[]
+    for (const [i,commands] of branches.entries()) {
+        const name=normalized(labels[i])
+        if (!commands || serious.test(name) || COSTLY.test(name) ||
+            (prefs.avoid||[]).some(v=>[name,'@'+category(name)].includes(normalized(v)))) continue
+        const flags=commands.filter(c=>c.code===121)
+        if (flags.length!==1 || commands.some(c=>![0,101,401,108,408,121,231,235,230,250].includes(c.code))) continue
+        const [id,last,mode]=flags[0].parameters
+        if (id!==last || mode!==0 || (flags[0].indent??1)!==1 || !Number.isSafeInteger(id)) continue
+        const label=switches[id]||''
+        if (/(?:^|\s)(?:purity|טוהר)$/iu.test(label) && !/lose|lost|corrupt|lack|decrease|remove|not |no |אובדן/iu.test(label))
+            hits.push(i)
+    }
+    return hits.length===1?hits[0]:null
 }
 
 function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set(),attempts=[]) {
@@ -185,6 +212,12 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
         if (avoid.some(matches)) continue
         // A neutral return command is useful only after exhausting a
         // recurring hub. Never infer permission to decline or end a quest.
+        const dismiss=names.some(n=>/^(?:talk|speak|chat|שיחה|לדבר)$/i.test(n)) &&
+            /^(?:never ?mind|back|חזרה|עזוב)$/i.test(name)
+        if (dismiss && preferences.auto!==false && effects[i].every(c=>[0,108,115,235,408].includes(c.code))) {
+            options.push({index:i,score:-1,reason:'סיום שיחה ללא השפעה על המשימה'})
+            continue
+        }
         if (attempts.length && preferences.auto!==false && /^(?:back|go back|חזרה|חזור)$/iu.test(name)
             && effects[i].every(c=>[0,108,115,408].includes(c.code))) {
             options.push({index:i,score:-1,reason:'חזרה אחרי מיצוי אפשרויות השיחה'})
@@ -198,4 +231,4 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
     options.sort((a,b)=>b.score-a.score)
     return options[0] || manual(attempts.length?'השיחה חזרה על עצמה':'נדרשת החלטה שלך')
 }
-if (typeof module!=='undefined' && typeof window==='undefined') module.exports={decide,choiceEffects,instruction}
+if (typeof module!=='undefined' && typeof window==='undefined') module.exports={decide,choiceEffects,instruction,purityChoice}

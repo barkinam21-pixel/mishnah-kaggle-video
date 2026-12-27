@@ -43,12 +43,16 @@ function progressed(before, after, tasks = {}) {
         g[0]==='var' && passed(g,before)!==passed(g,after))))
 }
 
-function conditions(page, map, id) {
+function conditions(page, map, id, rules={}) {
     const p = page.conditions, out = []
     for (const k of ['switch1','switch2'])
         if (p[k+'Valid']) out.push(['flag',p[k+'Id'],true])
     if (p.itemValid) out.push(['item',p.itemId])
-    if (p.variableValid) out.push(['var',p.variableId,1,p.variableValue])
+    if (p.variableValid) {
+        const exact=rules.negativeExact && p.variableValue<0 ||
+            p.variableValue===0 && rules.zeroSwitch!=null && p.switch1Id===rules.zeroSwitch
+        out.push(['var',p.variableId,exact?0:1,exact?Math.abs(p.variableValue):p.variableValue])
+    }
     if (p.selfSwitchValid) out.push(['self',[map,id,p.selfSwitchCh].join(','),true])
     if (p.actorValid) out.push(['actor',p.actorId])
     return out
@@ -119,13 +123,13 @@ function effects(list) {
     return gives
 }
 
-function atlas(catalog,common) {
+function atlas(catalog,common,rules) {
     const result=[]
     for (const [key,events] of Object.entries(catalog)) {
         const map=Number(key)
         for (const event of events) {
             const pages=event.pages.map(page=>{
-                const gates=conditions(page,map,event.id)
+                const gates=conditions(page,map,event.id,rules)
                 const list=expand(page.list,common)
                 if (![0,1,2].includes(page.trigger) ||
                     list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
@@ -198,7 +202,7 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         for (let i=index+1; i<pages.length; i++) {
             const p=pages[i]
             if (![0,1,2].includes(p.trigger) || !p.list.some(c=>c.code>0)) continue
-            const needs=conditions(p,map,e.id)
+            const needs=conditions(p,map,e.id,focus.rules)
             if (needs.length) pending.push(needs)
         }
         if (held.length < gates.length) pending.push(gates)
@@ -211,7 +215,13 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         if (!list.length || !e.commands || ![0,1,2].includes(e.trigger) || e.hazard) continue
         const destination = e.destination?.active === false ? null : e.destination || directDoor(list,state)
         const to = destination?.map_id
-        const active = conditions(pages[index],map,e.id)
+        const active = conditions(pages[index],map,e.id,focus.rules)
+        // The engine selected this page. A story gate and a direct update
+        // of that same quest form stronger evidence than proximity or loot.
+        const milestone=active.some(([kind,id])=>kind==='var' && focus.story?.has(id) &&
+            list.some(c=>c.code===122 && c.parameters[0]===id && c.parameters[1]===id &&
+                c.parameters[3]===0 && ((c.parameters[2]===0 && c.parameters[4]>(state.vars[id]||0)) ||
+                    (c.parameters[2]===1 && c.parameters[4]>0))))
         const codes = list.map(c=>c.code)
         const groupable = !to && !codes.some(n=>[123,214,355,356,357].includes(n))
         let group
@@ -224,7 +234,7 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         const world=list.some(c=>c.code===356 && /^worldmap$/i.test(c.parameters[0]))
         const cue=focus.cues?.has(e.id)
         if (optional.has(to) && !optional.has(map)) continue
-        events.push({...e,destination,focus,world,cue,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
+        events.push({...e,destination,focus,world,cue,milestone,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
             gated:active.length>0,group,
             gives:effects(list)})
     }
@@ -308,7 +318,7 @@ function targets(map, events, memory, goals=new Set()) {
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
         const score = (e.balloon ? 70 : 0)
-            + (escape?2500:0) + (explicit?1600:0) + (e.cue?2000:0)
+            + (e.milestone?1850:0) + (escape?2500:0) + (explicit?1600:0) + (e.cue?2000:0)
             + (e.world && focus.worldGoals?.length ? 1300 : 0)
             - (spent?1200:0)
             + (focus.explore && to && !memory.maps[to] ? 180 : 0)
@@ -324,13 +334,13 @@ function targets(map, events, memory, goals=new Set()) {
             - (to && memory.from === to ? 25 : 0)
             - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
             - tries * 80 - Math.min(e.distance,1000) / 100
-        result.push({key, id:e.id, score, to, reason:escape?'exit':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
+        result.push({key, id:e.id, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
             args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
     }
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {conditions,choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
 
 // Keep engine coordinates and pointer hit testing in the same coordinate system.
 function fitGame(g, available) {
