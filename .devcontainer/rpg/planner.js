@@ -130,9 +130,12 @@ function atlas(catalog,common,rules) {
         for (const event of events) {
             const pages=event.pages.map(page=>{
                 const gates=conditions(page,map,event.id,rules)
+                const unlocks=page.trigger===0 && !page.list.some(c=>[301,302].includes(c.code)) ?
+                    page.list.filter(c=>!c.indent && c.code===121 && c.parameters[0]===c.parameters[1] &&
+                        c.parameters[2]===0 && Number.isInteger(c.parameters[0])).map(c=>c.parameters[0]) : []
                 const list=expand(page.list,common)
                 if (![0,1,2].includes(page.trigger) ||
-                    list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates}
+                    list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates,unlocks}
                 const door=directDoor(list)
                 const gate=gates.find(([kind])=>kind==='var')
                 const advances=gate && list.some(c=>{
@@ -141,10 +144,10 @@ function atlas(catalog,common,rules) {
                     return lo===gate[1] && hi===lo && mode===0 &&
                         ((op===0 && n===gate[3]+1) || (op===1 && n===1))
                 })
-                return {gates,to:door?.map_id,variable:door?.variable,gives:effects(list),
+                return {gates,unlocks,to:door?.map_id,variable:door?.variable,gives:effects(list),
                     next:advances ? [gate[1],gate[3]] : null}
             })
-            if (pages.some(p=>p.to || p.variable || p.gives?.length)) result.push({map,id:event.id,pages})
+            if (pages.some(p=>p.to || p.variable || p.gives?.length || p.unlocks?.length)) result.push({map,id:event.id,pages})
         }
     }
     return result
@@ -211,7 +214,7 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         const sourceList=resolved ? path.commands : local
         if (path?.resolved && !sourceList.some(c=>c.code>0 && c.code!==108 && c.code!==408)) continue
         const expanded=expand(sourceList,common)
-        const list=expanded.length || !path?.match ? expanded : sourceList
+        const list=expanded.length || !(path?.match || focus.cues?.has(e.id)) ? expanded : sourceList
         const source = map+'/'+e.id
         const gates = branches(list,map,e.id)
         const held = gates.filter(g=>passed(g,state))
@@ -254,7 +257,9 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         const world=list.some(c=>c.code===356 && /^worldmap$/i.test(c.parameters[0]))
         const cue=focus.cues?.has(e.id)
         if (optional.has(to) && !optional.has(map)) continue
-        events.push({...e,destination,focus,world,cue,milestone,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
+        const passage=[1,2].includes(e.trigger) && !to && list.some(c=>c.code===205 && c.parameters[0]===-1 &&
+            c.parameters[1]?.list?.some(x=>x.code===37))
+        events.push({...e,destination,focus,world,cue,milestone,passage,codes,pageIndex:index,requirements:gates,held:held.map(g=>g.join(':')),
             gated:active.length>0,group,
             gives:effects(list)})
     }
@@ -311,6 +316,43 @@ function distance(start,goals,graph) {
 
 // Infer a continuation only for a quest already in progress. Unseen maps
 // can suggest an entrance, never authorize a choice or advance a variable.
+// A blocked exit may depend on a conversation in a connected area. Store
+// only the missing flag and the nearby active source, never run its script.
+function unlockTasks(raw,state,map,memory,index,optional,rules) {
+    const known=memory.exitHints ||= []
+    const adjacent=new Set([map])
+    for (const {event,pages,index:i} of raw) {
+        const door=directDoor(pages[i]?.list||[],state)
+        if (door && !event.hazard) adjacent.add(door.map_id)
+    }
+    const needs=new Set()
+    for (const {event,pages,index:i} of raw) {
+        if (event.hazard || directDoor(pages[i]?.list||[],state)) continue
+        for (const p of pages.slice(i+1)) {
+            const to=directDoor(p.list,state)?.map_id
+            if (!to || to===map || optional.includes(to) || ![0,1,2].includes(p.trigger)) continue
+            const absent=conditions(p,map,event.id,rules).filter(g=>!passed(g,state))
+            if (absent.length===1 && absent[0][0]==='flag') needs.add(absent[0][1])
+        }
+    }
+    const tasks=[]
+    for (const e of index) {
+        if (!adjacent.has(e.map) || optional.includes(e.map)) continue
+        const active=e.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        for (const flag of active?.unlocks||[]) {
+            if (state.flags[flag]) continue
+            const key=['unlock',flag,e.map,e.id].join('/')
+            if (!known.includes(key)) {
+                if (!needs.has(flag)) continue
+                known.push(key)
+                if (known.length>24) known.shift()
+            }
+            tasks.push({key,goals:[e.map],world:[],event:e.id,text:''})
+        }
+    }
+    return tasks.slice(0,12)
+}
+
 function continuations(index,state,story,optional,world,map,blocked=[]) {
     if (!story?.size) return []
     const graph={}, steps=[]
@@ -393,13 +435,13 @@ function targets(map, events, memory, goals=new Set()) {
             - (to && memory.from === to ? 25 : 0)
             - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
             - tries * 80 - Math.min(e.distance,1000) / 100
-        result.push({key, id:e.id, page:e.pageIndex, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
+        result.push({key, id:e.id, passage:e.passage,page:e.pageIndex, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
             args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
     }
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
 }
 
-if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {continuations,conditions,choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
+if (typeof module !== 'undefined' && typeof window === 'undefined') module.exports = {unlockTasks,continuations,conditions,choose, targets, analyze, passed, progressed, atlas, fitGame, readMissions, missionRoute, noteTravel, worldIndex, recoverTarget}
 
 // Keep engine coordinates and pointer hit testing in the same coordinate system.
 function fitGame(g, available) {

@@ -261,3 +261,32 @@ test('same-page failed delivery is eligible again only after inventory changes',
  assert.equal(pick({}),undefined)
  assert.equal(pick({3:1}).id,2)
 })
+test('a blocked staircase leads to an active meeting one map away, only until verified',()=>{
+ const {atlas,unlockTasks}=require('./planner.js')
+ const c=(code,...parameters)=>({code,parameters,indent:0})
+ const page=(conditions,...list)=>({conditions,list,trigger:0})
+ const flag=n=>({switch1Valid:true,switch1Id:n})
+ const m={maps:{},visits:{}}
+ const data=[{event:{id:2,commands:1,trigger:1,distance:3},pages:[page({},c(201,0,57))],index:0},
+  {event:{id:3,commands:1,trigger:1,distance:1},pages:[page({},c(101)),page(flag(44),c(201,0,9))],index:0}]
+ const a=atlas({57:[{id:14,pages:[page(flag(8),c(355,null),c(121,44,44,0),c(117,1)),page(flag(44))]}]},[])
+ const state={flags:{8:true},items:{},self:{},vars:{}}
+ const tasks=()=>unlockTasks(data,state,8,m,a,[],{})
+ const first=tasks()
+ assert.equal(first[0].event,14)
+ assert.deepEqual(first[0].goals,[57])
+ assert.equal(unlockTasks([],state,57,m,a,[],{})[0].event,14)
+ const active=[{event:{id:14,commands:3,trigger:0,distance:1},pages:[page(flag(8),c(355,null),c(121,44,44,0),c(117,1))],index:0}]
+ const p=analyze(57,active,state,m,a,[],{cues:new Set([14])})
+ assert.equal(targets(57,p.events,m)[0].id,14)
+ state.flags[44]=true
+ assert.deepEqual(tasks(),[])
+})
+test('an internal door with actual displacement is movement, not a milestone or a failed attempt',()=>{
+ const l=missionLedger({})
+ l.pending={...step,passage:true,x:2,y:6}
+ assert.equal(observeOutcome(l,observation()).effect,'passage')
+ assert.equal(l.noEffect,0)
+ l.pending={...step,passage:true,x:2,y:3}
+ assert.equal(observeOutcome(l,observation()).effect,'unchanged')
+})

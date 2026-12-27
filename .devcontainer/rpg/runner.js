@@ -399,6 +399,8 @@ async function restore(saved) {
     if (!saved.facts?.actors) delete loadedFacts.actors
     if (saved.facts && JSON.stringify(saved.facts)!==JSON.stringify(loadedFacts)) throw Error('snapshot')
     memory = saved
+    // Re-evaluate physical reachability after restoring player/follower positions.
+    memory.failed={}
     lastFacts=facts()
     lastProgressToken=JSON.stringify(lastFacts)
     lastSave = Date.now()
@@ -489,7 +491,8 @@ function currentMission(state,raw) {
             const exhausted=ledger.outcomes.slice(-10).filter(o=>o.map===map &&
                 o.stage===focus.stage && o.effect==='unchanged' && o.inventory===ledger.inventory &&
                 raw.some(r=>r.event.id===o.id && r.index===o.page)).map(o=>o.id)
-            const fallback=continuations(indexData,state,focus.story,focus.optional,destinations.map(d=>d.id),map,exhausted)
+            const fallback=unlockTasks(raw,state,map,memory,indexData,focus.optional,pageRules)
+            fallback.push(...continuations(indexData,state,focus.story,focus.optional,destinations.map(d=>d.id),map,exhausted))
             selected=selectTask(ledger,fallback,map,focus.stage)
         }
         if (selected?.event && selected.goals.includes(map)) focus.cues.add(selected.event)
@@ -640,6 +643,7 @@ async function tick() {
             const ledger=missionLedger(memory)
             const observation=observeTask(state,id)
             const verified=observeOutcome(ledger,observation)
+            if (verified.effect==='passage') memory.failed={}
             if (verified.effect || verified.gains.length) record('outcome',verified)
             if (verified.gains.length) {
                 for (const key of Object.keys(memory.visits)) if (key.endsWith('/door')) delete memory.visits[key]
@@ -785,7 +789,7 @@ async function tick() {
                 pendingTarget={map:s.map.id,id:target.id}
                 const before=observeTask(lastFacts,s.map.id)
                 missionLedger(memory).pending={...pendingTarget,to:target.to,page:target.page,mission:focusNow.mission,stage:focusNow.stage,
-                    items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
+                    passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
         memory.steps++

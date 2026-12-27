@@ -95,6 +95,7 @@ function observeOutcome(l,now) {
     const moved=now.map!==p.map
     if (moved) l.transfers++
     const effect=gains.length?'milestone':moved?(p.to && p.to!==now.map?'redirect':'transfer'):
+        p.passage && Math.abs(p.x-now.x)+Math.abs(p.y-now.y)>1?'passage':
         p.items && p.items!==JSON.stringify(now.items)?'inventory':
         p.clock && p.clock!==now.clock?'clock':p.gates && p.gates!==now.gates?'condition':'unchanged'
     if (effect==='unchanged') {
