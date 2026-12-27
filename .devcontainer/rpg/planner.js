@@ -194,7 +194,12 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
     const groups = new Map()
     const events = []
     for (const {event:e,pages,index} of data) {
-        const list = expand(pages[index]?.list || [],common)
+        const local=pages[index]?.list||[]
+        const path=focus.story?.size && local.some(c=>c.code===111 && c.parameters[0]===1 && focus.story.has(c.parameters[1]))
+            ? focus.storyPath?.(local,state,focus.story) : null
+        const sourceList=path?.match ? path.commands : local
+        const expanded=expand(sourceList,common)
+        const list=expanded.length || !path?.match ? expanded : sourceList
         const source = map+'/'+e.id
         const gates = branches(list,map,e.id)
         const held = gates.filter(g=>passed(g,state))
@@ -218,8 +223,8 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
         const active = conditions(pages[index],map,e.id,focus.rules)
         // The engine selected this page. A story gate and a direct update
         // of that same quest form stronger evidence than proximity or loot.
-        const milestone=active.some(([kind,id])=>kind==='var' && focus.story?.has(id) &&
-            list.some(c=>c.code===122 && c.parameters[0]===id && c.parameters[1]===id &&
+        const milestone=path?.match || active.some(([kind,id])=>kind==='var' && focus.story?.has(id) &&
+            list.some(c=>!c.indent && c.code===122 && c.parameters[0]===id && c.parameters[1]===id &&
                 c.parameters[3]===0 && ((c.parameters[2]===0 && c.parameters[4]>(state.vars[id]||0)) ||
                     (c.parameters[2]===1 && c.parameters[4]>0))))
         const codes = list.map(c=>c.code)
@@ -318,7 +323,7 @@ function targets(map, events, memory, goals=new Set()) {
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
         const score = (e.balloon ? 70 : 0)
-            + (e.milestone?1850:0) + (escape?2500:0) + (explicit?1600:0) + (e.cue?2000:0)
+            + (e.milestone?1850:0) + (escape?2500:0) + (explicit?2200:0) + (e.cue?2000:0)
             + (e.world && focus.worldGoals?.length ? 1300 : 0)
             - (spent?1200:0)
             + (focus.explore && to && !memory.maps[to] ? 180 : 0)
@@ -334,7 +339,7 @@ function targets(map, events, memory, goals=new Set()) {
             - (to && memory.from === to ? 25 : 0)
             - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
             - tries * 80 - Math.min(e.distance,1000) / 100
-        result.push({key, id:e.id, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
+        result.push({key, id:e.id, page:e.pageIndex, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
             args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
     }
     return result.sort((a,b) => b.score - a.score || a.id - b.id)

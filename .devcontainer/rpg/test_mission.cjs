@@ -133,3 +133,56 @@ test('a jump back to the same conversation can be tried once with a plain exit',
  list[4].parameters=['other']
  assert.equal(decide(labels,{},'',choiceEffects(list,1,[])).index,1)
 })
+test('unblock an NPC on a relevant inventory or page change and preserve the guard otherwise',()=>{
+ const {excludedEvents}=require('./mission.js')
+ const l=missionLedger({}),o=observation()
+ observeOutcome(l,o)
+ l.pending={...step,items:'{}'}
+ observeOutcome(l,o)
+ assert.ok(excludedEvents(l,7,'Q','a').has(15))
+ observeOutcome(l,observation({items:{1:1}}))
+ assert.ok(!excludedEvents(l,7,'Q','a').has(15))
+})
+test('ambiguous or harmful purity labels and contradictory dialogue must not be approved',()=>{
+ const {purityChoice}=require('./decisions.js')
+ const choice=(s,body='')=>purityChoice(['Listen','Back'],{purity:true},
+  [[{code:401,parameters:[body]},{code:121,parameters:[1,1,0]}],[]],['',s])
+ for (const s of ['Reduce Purity','Erase Purity','Less Purity','Negative Purity']) assert.equal(choice(s),null,s)
+ assert.equal(choice('Path Purity','You will permanently lose your sword.'),null)
+})
+test('a speculative story event must not outrank a confirmed explicit quest route',()=>{
+ const state={flags:{},items:{},self:{},vars:{4:1}}
+ const m={maps:{},visits:{}}, focus={story:new Set([4]),goals:[2]}
+ const data=[{event:{id:3,commands:3,trigger:0,distance:1},index:0,pages:[{trigger:0,conditions:{variableValid:true,variableId:4,variableValue:1},list:[
+  {code:111,parameters:[0,22,0]},{code:122,indent:1,parameters:[4,4,0,0,2]}]}]},
+  {event:{id:4,commands:1,distance:5,trigger:1,destination:{map_id:2}},index:0,pages:[{trigger:1,conditions:{},list:[{code:201,parameters:[0,2]}]}]}]
+ const p=analyze(1,data,state,m,[],[],focus)
+ assert.equal(targets(1,p.events,m,p.goalMaps)[0].id,4)
+})
+test('resolve active story arms before expanding huge dormant calls, while unknown predicates stay opaque',()=>{
+ const {storyPath}=require('./mission.js')
+ const c=(code,indent,...parameters)=>({code,indent,parameters})
+ const list=[c(111,0,1,7,0,55,0),c(117,1,1),c(0,1),c(412,0),
+    c(111,0,1,7,0,3,0),c(101,1),c(122,1,7,7,0,0,4),c(0,1),c(412,0),c(117,0,1)]
+ const state={vars:{7:3},flags:{},actors:[],items:{},self:{}}
+ const story=new Set([7])
+ const a=storyPath(list,state,story)
+ assert.ok(a.match)
+ assert.equal(a.commands.filter(x=>x.code===117).length,1)
+ assert.equal(storyPath([c(111,0,12,'x'),...list.map(x=>({...x,indent:x.indent+1})),c(412,0)],state,story).match,false)
+ const data=[{event:{id:3,commands:list.length,trigger:1,distance:5},index:0,pages:[{conditions:{},trigger:1,list}]}]
+ const big=[null,{list:Array(4200).fill(c(108,0))}]
+ const p=analyze(8,data,state,{maps:{},visits:{}},[],big,{story,storyPath})
+ assert.equal(targets(8,p.events,{maps:{},visits:{}})[0].reason,'milestone')
+})
+test('display-only cache/layer prefixes retain live story arms but any extra script remains opaque',()=>{
+ const {storyPath}=require('./mission.js')
+ const c=(code,indent,...parameters)=>({code,indent,parameters})
+ const cache="Galv.CACHE.load('pictures', 'Hero-smile'); "
+ const prefix=[c(355,0,cache),c(655,0,cache),c(356,0,'LAYER 70 1 Room-name 0 0 255 5 0 0 0'),c(356,0,'LAYER REFRESH')]
+ const gate=[c(111,0,1,5,0,1,0),c(122,1,5,5,0,0,2),c(0,1),c(412,0)]
+ const check=rows=>storyPath(rows.concat(gate),{vars:{5:1},flags:{}},new Set([5])).match
+ assert.equal(check(prefix),true)
+ for (const row of [c(355,0,cache+'x()'),c(655,0,'change()'),c(356,0,'LAYER REFRESH; x()'),c(356,0,'quest add')])
+    assert.equal(check([...prefix,row]),false)
+})

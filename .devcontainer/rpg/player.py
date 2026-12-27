@@ -26,7 +26,8 @@ def asset(root, url):
         return None
     name = unquote(urlsplit(url).path[1:])
     parts = name.split('/')
-    if name != 'index.html' and not (parts[0] in ROOTS and Path(name).suffix.lower() in SUFFIXES):
+    live2d = parts[0]=='img' and Path(name).suffix.lower()=='.moc3'
+    if not live2d and name != 'index.html' and not (parts[0] in ROOTS and Path(name).suffix.lower() in SUFFIXES):
         return None
     path = root
     try:
@@ -236,10 +237,10 @@ def select_game():
 def show_error(message):
     if os.name == 'nt':
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, message, 'Hermes RPG 7', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, 'Hermes RPG 8', 0x10)
     else:
         from tkinter import messagebox
-        messagebox.showerror('Hermes RPG 7', message)
+        messagebox.showerror('Hermes RPG 8', message)
 
 
 def main():
@@ -248,17 +249,24 @@ def main():
     parser.add_argument('--resume', action='store_true',help='Reopen the last selected game')
     parser.add_argument('--plugin', type=Path, default=HERE/'MV_AI_Bridge.js')
     args = parser.parse_args()
-    home = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'v7'
+    home = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'HermesRPG' / 'v8'
     with instance_lock(home) as owner:
         if owner:
             run_game(args, home)
 
 
+def older_profiles(home):
+    for name in {'v8': ('v7', 'v6'), 'v7': ('v6',)}.get(home.name, ()):
+        yield home.parent / name
+
+
 def last_game(home):
     last=home/'last-game.txt'
     try:
-        if not last.exists() and home.name=='v7':
-            last=home.parent/'v6'/'last-game.txt'
+        for previous in older_profiles(home):
+            if last.exists():
+                break
+            last=previous/'last-game.txt'
         if not last.exists():
             # Read a legacy location on first use, never its save/profile files.
             last=home.parent/'last-game.txt'
@@ -302,11 +310,15 @@ def profile_key(root):
 
 def seed_profile(home, root):
     """One-time copy of one offline game, never the whole browser profile."""
-    previous = home.parent / 'v6'
     key = profile_key(root)
     target = home / 'profiles' / key
-    source = previous / 'profiles' / key / 'Default' / 'Local Storage' / 'leveldb'
-    if home.name != 'v7' or target.exists() or not source.is_dir():
+    if target.exists():
+        return
+    for previous in older_profiles(home):
+        source = previous / 'profiles' / key / 'Default' / 'Local Storage' / 'leveldb'
+        if source.is_dir():
+            break
+    else:
         return
     if source.resolve() != source.absolute() or target.resolve() != target.absolute():
         raise ValueError('Unexpected profile link')
@@ -314,7 +326,7 @@ def seed_profile(home, root):
         raise ValueError('Profile inside game')
     with instance_lock(previous) as idle:
         if not idle:
-            raise BlockingIOError('Close v6 first')
+            raise BlockingIOError('Close previous version first')
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             stage = Path(temp) / 'profile'
@@ -343,7 +355,7 @@ def run_game(args, home):
         try:
             seed_profile(home, game_root(args.game))
         except BlockingIOError:
-            show_error('סגרו את גרסה 6 כדי להעביר עותק של השמירה.')
+            show_error('סגרו את הגרסה הקודמת כדי להעביר עותק של השמירה.')
             return
         with launch(args.game, args.plugin, profiles) as page:
             with tempfile.NamedTemporaryFile(dir=profiles.parent, mode='w', encoding='utf-8',delete=False) as temp:

@@ -59,6 +59,12 @@ function selectTask(l,rows,map,stage) {
     return selected
 }
 function observeOutcome(l,now) {
+    const inventory=taskId(JSON.stringify(now.items))
+    if (l.inventory!==undefined && l.inventory!==inventory) {
+        l.misses={}
+        l.legs=[]
+    }
+    l.inventory=inventory
     const gains=[]
     for (const [k,v] of Object.entries(now.proof)) {
         if (l.initialized && v>(l.high[k]??0)) gains.push(k)
@@ -86,7 +92,7 @@ function observeOutcome(l,now) {
         markMiss(l,p)
     }
     if (!moved && p.to && effect!=='milestone' && effect!=='unchanged') markMiss(l,p)
-    const result={map:p.map,id:p.id,to:now.map,stage:p.stage,mission:p.mission,effect,turn:l.turn}
+    const result={map:p.map,id:p.id,to:now.map,stage:p.stage,mission:p.mission,effect,turn:l.turn,inventory,page:p.page}
     l.outcomes.push(result)
     if (l.outcomes.length>64) l.outcomes.shift()
     return {...result,gains}
@@ -95,7 +101,7 @@ function excludedEvents(l,map,stage,mission) {
     const blocked=new Set()
     for (const e of l.outcomes.slice(-10)) {
         if (e.map!==map || e.stage!==stage || e.mission!==mission) continue
-        if (e.effect==='unchanged') blocked.add(e.id)
+        if (e.effect==='unchanged' && e.inventory===l.inventory) blocked.add(e.id)
         if (e.to!==map && l.outcomes.slice(-10).filter(x=>x.stage===stage && x.map===map && x.to===e.to && x.id===e.id).length>=2)
             blocked.add(e.id)
     }
@@ -141,3 +147,53 @@ function approachHints(raw,selected,cues) {
     }
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports.agenda=agenda
+
+// Follow only deterministic numeric IF arms in the live page. A common
+// event, script or earlier write can invalidate the observation. Never
+// interpret such code, or infer the effects of a branch after a jump.
+function storyPath(list,state,story) {
+    const commands=[], frames=[]
+    let match=false, uncertain=false
+    if (list.length>8192) return {commands:[],match}
+    for (const c of list) {
+        const level=c.indent||0
+        if (c.code===411 && frames.at(-1)?.level===level) {
+            const top=frames.at(-1)
+            top.active=top.parent && top.test===false
+            top.stage=false
+            continue
+        }
+        if (c.code===412 && frames.at(-1)?.level===level) {
+            frames.pop()
+            continue
+        }
+        const parent=!frames.length || frames.at(-1).active
+        if (c.code===111) {
+            const [kind,key,type,value,op]=c.parameters
+            let test=null
+            if (parent && !uncertain) {
+                if (kind===0) test=!!state.flags[key]===(type===0)
+                if (kind===1 && type===0 && Number.isFinite(value)) {
+                    const v=state.vars[key]??0
+                    test=[v===value,v>=value,v<=value,v>value,v<value,v!==value][op]??null
+                }
+            }
+            frames.push({level,parent,test,active:parent && test===true,
+                stage:kind===1 && test===true && op===0 && story.has(key)})
+            continue
+        }
+        if (!parent) continue
+        if (!uncertain && frames.some(f=>f.stage) && [101,102,117,121,122,126,201].includes(c.code)) match=true
+        commands.push(c)
+        if ([115,119,113,201].includes(c.code)) break
+        // Recognize only literal graphics preloads. Check every continuation
+        // line, including after a recognized call, without evaluating scripts.
+        if (c.code===355 || c.code===655) {
+            if (!/^\s*Galv\.CACHE\.load\('pictures',\s*'[\w .-]+'\);?\s*$/.test(c.parameters[0])) uncertain=true
+        } else if (c.code===356) {
+            if (!/^LAYER (?:REFRESH|\d+ \d+ [\w.-]+(?: -?\d+){7})$/i.test(c.parameters[0])) uncertain=true
+        } else if ([102,112,117,121,122,123,357].includes(c.code)) uncertain=true
+    }
+    return {commands,match}
+}
+if (typeof module!=='undefined' && typeof window==='undefined') module.exports.storyPath=storyPath

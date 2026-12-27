@@ -17,3 +17,13 @@ class PageRules(unittest.TestCase):
                 if(n !== $gameVariables.value(c.variableId))return false
             }""")
             self.assertTrue(engine_rules(root)['negativeExact'])
+
+    def test_live2d_only_in_images(self):
+        from player import asset,ORIGIN
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            for sub in ('img/l2d','data','save'):
+                path=root/sub/'Model.moc3'
+                path.parent.mkdir(parents=True)
+                path.touch()
+                self.assertEqual(asset(root,ORIGIN+'/'+sub+'/Model.moc3'),path if sub.startswith('img/') else None)

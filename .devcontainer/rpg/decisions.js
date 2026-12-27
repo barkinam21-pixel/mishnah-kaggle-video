@@ -166,14 +166,14 @@ function purityChoice(labels,prefs,branches,switches,prompt='') {
     const hits=[]
     for (const [i,commands] of branches.entries()) {
         const name=normalized(labels[i])
-        if (!commands || serious.test(name) || COSTLY.test(name) ||
+        if (!commands || commands.some(c=>c.code===401 && (serious.test(c.parameters[0]) || COSTLY.test(c.parameters[0]))) || serious.test(name) || COSTLY.test(name) ||
             (prefs.avoid||[]).some(v=>[name,'@'+category(name)].includes(normalized(v)))) continue
         const flags=commands.filter(c=>c.code===121)
         if (flags.length!==1 || commands.some(c=>![0,101,401,108,408,121,231,235,230,250].includes(c.code))) continue
         const [id,last,mode]=flags[0].parameters
         if (id!==last || mode!==0 || (flags[0].indent??1)!==1 || !Number.isSafeInteger(id)) continue
         const label=switches[id]||''
-        if (/(?:^|\s)(?:purity|טוהר)$/iu.test(label) && !/lose|lost|corrupt|lack|decrease|remove|not |no |אובדן/iu.test(label))
+        if (/(?:^|\s)(?:purity|טוהר)$/iu.test(label) && !/lose|lost|corrupt|lack|decrease|reduce|lower|less|erase|negative|bad|drop|remove|not |no |אובדן/iu.test(label))
             hits.push(i)
     }
     return hits.length===1?hits[0]:null

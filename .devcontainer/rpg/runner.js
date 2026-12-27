@@ -344,7 +344,8 @@ async function savePausedPosition(turn) {
             if (!saving && !pending && !window.__MV_AI_BRIDGE__?.job() && stable(s) && $gamePlayer.canMove()) {
                 if (!$gameSystem.isSaveEnabled() ||
                     (s.player.x===memory.position[1] && s.player.y===memory.position[2] &&
-                     !progressed(memory.facts,facts(),memory.tasks))) {
+                     !progressed(memory.facts,facts(),memory.tasks) &&
+                     memory.evidence===evidenceKey(objectiveEvidence(facts(),$dataSystem,$gameSystem)))) {
                     status.textContent='נעצר'
                     return
                 }
@@ -376,6 +377,7 @@ async function writeCheckpoint(s) {
     // MZ serializes immediately but finishes the write asynchronously.
     // A parallel map event can change the state before that promise resolves.
     const snapshot = {slot, items:inventory(), facts:facts(), version:$dataSystem.versionId,
+        evidence:evidenceKey(objectiveEvidence(facts(),$dataSystem,$gameSystem)),
         position:[$gameMap.mapId(),$gamePlayer.x,$gamePlayer.y]}
     const result = await DataManager.saveGame(slot)
     if (result === false) throw Error('save')
@@ -452,6 +454,7 @@ function currentMission(state,raw) {
     const ledger=missionLedger(memory)
     const focus={optional:missionRoute([],infos).optional,cues:new Set(),explore:phone>0 || texts.length>0}
     focus.rules=pageRules
+    focus.storyPath=storyPath
     focus.story=new Set($dataSystem.variables.flatMap((name,i)=>/\b(?:story|quest|prog|mission|progress)\b/i.test(name)?[i]:[]))
     const proof=objectiveEvidence(state,$dataSystem,system)
     focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock]))
@@ -498,6 +501,11 @@ function currentMission(state,raw) {
     }
     focus.goals??=[]
     focus.blocked=excludedEvents(ledger,map,focus.stage,focus.mission)
+    for (const e of raw) {
+        if (!focus.blocked.has(e.event.id)) continue
+        const previous=ledger.outcomes.findLast(x=>x.map===map && x.id===e.event.id)
+        if (previous && previous.page!==undefined && previous.page!==e.index) focus.blocked.delete(e.event.id)
+    }
     focus.worldGoals??=focus.goals.filter(n=>n!==$gameMap.mapId())
     return focus
 }
@@ -764,7 +772,7 @@ async function tick() {
                 detour=null
                 pendingTarget={map:s.map.id,id:target.id}
                 const before=observeTask(lastFacts,s.map.id)
-                missionLedger(memory).pending={...pendingTarget,to:target.to,mission:focusNow.mission,stage:focusNow.stage,
+                missionLedger(memory).pending={...pendingTarget,to:target.to,page:target.page,mission:focusNow.mission,stage:focusNow.stage,
                     items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
