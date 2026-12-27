@@ -289,3 +289,24 @@ function phoneAgenda(rows,infos,destinations,hour) {
     return result
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports.phoneAgenda=phoneAgenda
+
+function meetingPlan(task,map,clock,raw,flags,common) {
+    const inside=task.goals.filter(id=>!task.world.includes(id))
+    const entrance=inside.length && task.world.includes(map)
+    const goals=entrance ? inside : task.goals
+    const world=task.goals.includes(map) ? [] : task.world
+    let event
+    if (goals.includes(map) && clock && /\bafter\b.{0,35}\b(?:lesson|class)\b/i.test(task.text)) {
+        const lessons=raw.filter(({event:e,pages,index})=>{
+            const p=pages[index]
+            if (!p || !e.commands || e.hazard || ![0,1].includes(e.trigger)) return false
+            const c=p.conditions
+            return ['switch1','switch2'].some(k=>c[k+'Valid'] && flags[c[k+'Id']]===clock) &&
+                p.list.some(a=>a.code===102 && a.parameters[0]?.some?.(v=>/^pay attention$/i.test(v))) &&
+                p.list.some(a=>a.code===117 && !a.indent && /^advance time period$/i.test(common?.[a.parameters[0]]?.name))
+        })
+        if (lessons.length===1) event=lessons[0].event.id
+    }
+    return {...task,goals,world,event:event??task.event}
+}
+if (typeof module!=='undefined' && typeof window==='undefined') module.exports.meetingPlan=meetingPlan

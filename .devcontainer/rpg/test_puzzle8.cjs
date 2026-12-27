@@ -40,3 +40,19 @@ test('replanning to a firing position does not inherit a failed walk-to-target o
  assert.equal(verifyLeg(l,{...t,mode:'aim'},now),false)
  assert.equal(verifyLeg(l,t,now),true)
 })
+test('a stale local switch is not a fresh hit and unavailable targets do not erase a journal task',()=>{
+ const {puzzlePlan}=require('./puzzle.js')
+ const {state,labels,common,config,data}=fixture()
+ const plan={goals:[18],mission:'delivery',cues:new Set(),optional:[],stage:'A'}
+ const ctx={preferences:{},$dataSystem:{switches:labels},window:{Yanfly:{Param:{BCEList:{r:1}}},
+    Input:{keyMapper:{82:'r'}},PluginManager:{parameters:()=>config},$dataCommonEvents:common},
+    indexData:[{id:1,map:8,pages:[{unlocks:[1]}]}]}
+ const vm=require('node:vm')
+ vm.runInNewContext(require('node:fs').readFileSync(__dirname+'/puzzle.js','utf8'),ctx)
+ ctx.puzzlePlan(state,7,[],plan)
+ assert.equal(plan.mission,'delivery')
+ state.self['7,4,A']=true
+ ctx.puzzlePlan(state,7,data,plan)
+ assert.equal(plan.puzzle,undefined)
+ assert.equal(verifiedHit({map:7,id:4,initial:true},state),false)
+})

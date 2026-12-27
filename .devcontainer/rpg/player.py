@@ -73,7 +73,11 @@ def catalog(root):
                     if type(v) in (int,bool) or (k=='selfSwitchCh' and v in ('A','B','C','D'))}
         commands=[]
         for c in page['list']:
-            if c['code'] in (117,121,122,126,129,201,301,302,355,356,357):
+            if c['code']==108 and c['parameters']==['<projEffect:1>']:
+                commands.append(dict(code=108,indent=int(c['indent']),parameters=[1]))
+            elif c['code']==356 and c['parameters'] and str(c['parameters'][0]).strip().lower()=='worldmap':
+                commands.append(dict(code=356,indent=int(c['indent']),parameters=[1]))
+            elif c['code'] in (117,121,122,126,129,201,301,302,355,356,357):
                 commands.append(dict(code=c['code'],indent=int(c['indent']),
                                      parameters=[v if type(v) is int and abs(v)<2**31 else None
                                                  for v in c['parameters'][:5]]))
@@ -100,7 +104,7 @@ def catalog(root):
                 if not event or type(event['id']) is not int:
                     continue
                 pages=[page_info(p) for p in event['pages']]
-                if any(c['code'] in (117,121,122,126,129,201) for p in pages for c in p['list']):
+                if any(c['code'] in (108,117,121,122,126,129,201,356) for p in pages for c in p['list']):
                     events.append(dict(id=event['id'],pages=pages))
             size=len(json.dumps(events))
             if size<=budget and events:

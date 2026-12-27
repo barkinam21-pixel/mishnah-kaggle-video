@@ -26,7 +26,7 @@ function projectileTarget(raw) {
     return candidates.length===1?candidates[0].event:null
 }
 function verifiedHit(shot,state) {
-    return state.self[[shot.map,shot.id,'A'].join(',')]===true
+    return !shot.initial && state.self[[shot.map,shot.id,'A'].join(',')]===true
 }
 if (typeof module!=='undefined' && typeof window==='undefined')
     module.exports={projectileTool,projectileTarget,verifiedHit}
@@ -37,8 +37,10 @@ function puzzlePlan(state,map,raw,focus) {
         window.Yanfly?.Param?.BCEList,window.Input?.keyMapper,window.PluginManager?.parameters?.('GALV_MapProjectiles'))
     if (!tool) return
     const target=projectileTarget(raw)
-    const sites=indexData.filter(e=>!focus.optional.includes(e.map) &&
-        e.pages.some(p=>p.unlocks?.includes(tool.item))).map(e=>e.map)
+    if (target && state.self[[map,target.id,'A'].join(',')]) return
+    const sites=indexData.filter(e=>e.map!==map && !focus.optional.includes(e.map) &&
+        e.pages.some(p=>p.marker) && !state.self[[e.map,e.id,'A'].join(',')] &&
+        e.pages.findLast(p=>p.gates.every(g=>passed(g,state)))?.marker).map(e=>e.map)
     if (!target && !sites.length) return
     focus.stage+='/puzzle/'+tool.item
     focus.mission='puzzle/'+tool.item
@@ -81,7 +83,9 @@ async function puzzleInput(puzzle,ledger,point,id) {
     status.textContent=tool.armed?'חידה · בחירת המטרה המסומנת':'חידה · כניסה למצב כיוון'
     record('plan',{map:id,id:target.id,reason:action})
     if (tool.armed) {
-        ledger.shot={map:id,id:target.id}
+        const initial=$gameSelfSwitches.value([id,target.id,'A'])
+        if (initial) return
+        ledger.shot={map:id,id:target.id,initial}
         const canvas=Graphics._canvas
         canvas.dispatchEvent(new MouseEvent('mousemove',point))
         canvas.dispatchEvent(new MouseEvent('mousedown',{...point,buttons:1}))

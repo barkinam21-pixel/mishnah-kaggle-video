@@ -130,10 +130,14 @@ function atlas(catalog,common,rules) {
         for (const event of events) {
             const pages=event.pages.map(page=>{
                 const gates=conditions(page,map,event.id,rules)
+                if (page.trigger===0 && page.list.some(c=>c.code===108 && c.parameters[0]===1))
+                    return {gates,marker:true}
                 const unlocks=page.trigger===0 && !page.list.some(c=>[301,302].includes(c.code)) ?
                     page.list.filter(c=>!c.indent && c.code===121 && c.parameters[0]===c.parameters[1] &&
                         c.parameters[2]===0 && Number.isInteger(c.parameters[0])).map(c=>c.parameters[0]) : []
                 const list=expand(page.list,common)
+                if ([0,1,2].includes(page.trigger) && list.length===1 && list[0].code===356 &&
+                    list[0].parameters[0]===1 && !list[0].indent) return {gates,world:true}
                 if (![0,1,2].includes(page.trigger) ||
                     list.some(c=>[301,302,355,356,357].includes(c.code))) return {gates,unlocks}
                 const door=directDoor(list)
@@ -147,7 +151,7 @@ function atlas(catalog,common,rules) {
                 return {gates,unlocks,to:door?.map_id,variable:door?.variable,gives:effects(list),
                     next:advances ? [gate[1],gate[3]] : null}
             })
-            if (pages.some(p=>p.to || p.variable || p.gives?.length || p.unlocks?.length)) result.push({map,id:event.id,pages})
+            if (pages.some(p=>p.marker || p.world || p.to || p.variable || p.gives?.length || p.unlocks?.length)) result.push({map,id:event.id,pages})
         }
     }
     return result
@@ -276,8 +280,14 @@ function analyze(map, data, state, memory, indexData=[], common=[], focus={}) {
     // A previously blocked live exit may reopen after another map or quest.
     // Only rescan dormant maps, never override active observations here.
     for (const entry of indexData) {
-        if (entry.map===map || !memory.maps?.[entry.map]) continue
+        if (entry.map===map || optional.has(entry.map)) continue
+        if (!memory.maps?.[entry.map] && !entry.pages.some(p=>p.marker || p.world)) continue
         const active=entry.pages.findLast(p=>p.gates.every(g=>passed(g,state)))
+        // A WorldMap command opens a UI. Plan through it, but never record
+        // an observed edge until the ordinary menu actually transfers us.
+        if (active?.world && focus.worldGoals?.length) {
+            routes[entry.map]=[...new Set([...(routes[entry.map]||[]),...focus.worldGoals.filter(id=>!optional.has(id))])]
+        }
         const to=active?.variable ? state.vars[active.variable] : active?.to
         if (to && !optional.has(to) && !(routes[entry.map]||[]).includes(to))
             routes[entry.map]=[...(routes[entry.map]||[]),to]

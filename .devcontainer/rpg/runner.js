@@ -510,6 +510,7 @@ function currentMission(state,raw) {
         if (!selected && preferences.auto!==false && !preferences.avoid?.includes('@wait'))
             selected=selectTask(ledger,rest,map,focus.stage)
         focus.contact=selected?.contact
+        if (selected?.contact) selected=meetingPlan(selected,map,clock,raw,flags,window.$dataCommonEvents)
         if (selected?.event && selected.goals.includes(map)) focus.cues.add(selected.event)
         focus.goals=selected?.goals||[]
         focus.worldGoals=(selected?.world||[]).filter(n=>n!==map)

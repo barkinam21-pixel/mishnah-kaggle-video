@@ -353,3 +353,44 @@ test('integrated contact planning picks a different visible person over sleep an
  assert.equal(get({3:true}).contact,1)
  assert.equal(get({2:true,5:false}).people.length,1)
 })
+test('leave a rest menu without spending time when safe, never consent to skipping the week',()=>{
+ const {decide}=require('./decisions.js')
+ const labels=['Rest','Skip to Weekend','Nevermind']
+ const pick=(exit=[],prefs={})=>decide(labels,prefs,'',[[{code:117,parameters:[7]}],[{code:112,parameters:[]}],exit]).index
+ assert.equal(pick(),2)
+ assert.equal(pick([{code:121,parameters:[1,1,0]}]),null)
+ assert.equal(pick([],{auto:false}),null)
+ assert.equal(pick([],{avoid:['Nevermind']}),null)
+})
+test('route from an interior to a known active world map entrance without inventing a door',()=>{
+ const {atlas}=require('./planner.js')
+ const page=(code,parameters,conditions={})=>({conditions,list:[{code,parameters,indent:0}],trigger:1})
+ const index=atlas({2:[{id:1,pages:[page(201,[0,3])]}],3:[{id:2,pages:[page(356,[1],{switch1Valid:true,switch1Id:8})]}]})
+ const m={maps:{1:1,2:1,3:1},visits:{},graph:{2:[3],3:[]}}
+ const data=[4,2].map(n=>({event:{id:n,commands:1,trigger:1,distance:n===4?1:7},index:0,pages:[page(201,[0,n])]}))
+ const go=flags=>{
+  const plan=analyze(1,data,{vars:{},items:{},flags},m,index,[],{goals:[5],worldGoals:[5],explore:true})
+  return targets(1,plan.events,m,plan.goalMaps)[0]
+ }
+ assert.equal(go({8:true}).id,2)
+ assert.equal(go({8:true}).reason,'route')
+ assert.equal(go({}).id,4)
+ assert.deepEqual(m.graph[3],[])
+})
+test('turning off a required switch is not a quest action',()=>{
+ const {decide}=require('./decisions.js')
+ assert.equal(decide(['Talk','Mystery'],{},'',[[],[{code:121,parameters:[5,5,1]}]],new Set(),new Set(['flag/5'])).index,0)
+})
+test('distinguish a campus entrance from an inside meeting and identify the scheduled lesson',()=>{
+ const {meetingPlan}=require('./mission.js')
+ const meeting={world:[11],goals:[11,7],text:'Find the guide after the gym lesson'}
+ const raw=[{event:{id:4,trigger:1,commands:100},index:0,pages:[{conditions:{switch1Valid:true,switch1Id:3},
+   list:[{code:102,parameters:[['Pay attention','Read']]},{code:117,parameters:[5],indent:0}]}]}]
+ const common={5:{name:'Advance Time Period'}}
+ const get=(map,clock,rows=raw)=>meetingPlan(meeting,map,clock,rows,['','','','Morning'],common)
+ assert.deepEqual(get(11,'Morning').goals,[7])
+ assert.equal(get(7,'Morning').event,4)
+ assert.equal(get(7,'Noon').event,undefined)
+ assert.equal(get(7,'Morning',[...raw,...raw]).event,undefined)
+ assert.deepEqual(get(10,'Morning').world,[11])
+})

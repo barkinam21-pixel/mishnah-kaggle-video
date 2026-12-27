@@ -55,6 +55,7 @@ function collectEffect(effect, c) {
             effect.items.push([p[0], p[1] === 1 ? -Math.max(1, p[2] === 0 ? (p[3] || 1) : 1) : (p[2] === 0 ? (p[3] || 1) : 1)])
             break
         case 121:   // switches: [start, end, value]
+            if (p[2]!==0) break
             for (let id = p[0]; Number.isSafeInteger(id) && id <= p[1] && id-p[0]<128; id++) effect.flags.push(id)
             break
         case 129: if (p[1] === 1) effect.party = true; break   // party member removal
@@ -194,6 +195,13 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
             effects[i]?.every(c=>[0,108,115,408].includes(c.code)) ? [i]:[])
         return preferences.auto!==false && exits.length===1 && !avoid.includes('@travel') ?
             {index:exits[0],reason:'יציאה ממעבר חוזר או מחדר זיכרונות'} : manual('נדרשת בדיקה של היציאה')
+    }
+    // A bed menu must not spend a whole day or week while exploring.
+    if (names.includes('rest') && names.some(n=>/^skip to (?:the )?(?:weekend|next day)$/.test(n))) {
+        const exits=names.flatMap((n,i)=>/^(?:never ?mind|cancel|back)$/.test(n) &&
+            !attempts.includes(i) && !avoid.includes(n) && effects[i]?.every(c=>[0,108,408].includes(c.code))?[i]:[])
+        return preferences.auto!==false && exits.length===1 ?
+            {index:exits[0],reason:'חזרה למפגשים בלי לדלג על זמן'} : manual('אין יציאה בטוחה מתפריט המנוחה')
     }
     const options=[]
     for (const [i,name] of names.entries()) {
