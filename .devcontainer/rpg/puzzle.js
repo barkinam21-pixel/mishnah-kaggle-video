@@ -21,8 +21,7 @@ function projectileTool(state,labels,common,keys,mapper,config) {
 }
 function projectileTarget(raw) {
     const candidates=raw.filter(({event,pages,index})=>!event.hazard && event.trigger===0 &&
-        pages[index]?.list.some(c=>c.code===108 && /^<projEffect:1>$/i.test(c.parameters[0])) &&
-        pages.slice(index+1).some(p=>p.conditions?.selfSwitchValid && p.conditions.selfSwitchCh==='A'))
+        pages[index]?.list.some(c=>c.code===108 && /^<projEffect:1>$/i.test(c.parameters[0])))
     return candidates.length===1?candidates[0].event:null
 }
 function verifiedHit(shot,state) {

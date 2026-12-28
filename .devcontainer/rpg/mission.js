@@ -117,6 +117,13 @@ function observeOutcome(l,now) {
         p.passage && Math.abs(p.x-now.x)+Math.abs(p.y-now.y)>1?'passage':
         p.items && p.items!==JSON.stringify(now.items)?'inventory':
         p.clock && p.clock!==now.clock?'clock':p.gates && p.gates!==now.gates?'condition':'unchanged'
+    if (l.followUp?.map===p.map && (p.id===l.followUp.id || moved)) delete l.followUp
+    if (!moved && p.dialogue && !p.to && (effect==='inventory' || effect==='condition')) {
+        const who=l.lastExchange
+        if (who && who.map!==now.map && l.turn-who.turn<=10 && (effect==='inventory' || who.item))
+            l.followUp={map:who.map,id:who.id,turn:l.turn}
+        l.lastExchange={map:now.map,id:p.id,turn:l.turn,item:effect==='inventory'}
+    }
     if (effect==='unchanged') {
         l.noEffect++
         markMiss(l,p)
@@ -329,3 +336,20 @@ function meetingPlan(task,map,clock,raw,flags,common) {
     return {...task,goals,world,event:event??task.event}
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports.meetingPlan=meetingPlan
+
+// A handoff is a navigation hypothesis, never proof of completing a task.
+// A changed conversation followed by a changed exchange elsewhere can
+// justify retracing a known route once. Expire it at arrival or timeout.
+function followUp(l,map,raw=[]) {
+    const goal=l.followUp
+    if (!goal) return
+    const here=goal.map===map
+    const speaker=here && raw.some(({event,pages,index})=>event.id===goal.id && !event.hazard &&
+        event.trigger===0 && !event.destination && pages[index]?.list.some(c=>[101,102].includes(c.code)))
+    if ((here && !speaker) || l.turn-goal.turn>8) {
+        delete l.followUp
+        return
+    }
+    return {key:['return',goal.map,goal.id,goal.turn].join('/'),goals:[goal.map],world:[],text:'',event:here?goal.id:undefined}
+}
+if(typeof module!=='undefined' && typeof window==='undefined') module.exports.followUp=followUp

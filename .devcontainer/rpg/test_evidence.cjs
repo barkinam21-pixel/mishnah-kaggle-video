@@ -121,10 +121,10 @@ test('a new high uses the actual prior value, autonomous gains need no landing o
  assert.deepEqual(see(7).changes,[['v104',2,7]])
  const {proofTrace}=require('./evidence.js')
  assert.equal(proofTrace(l,see(8)),undefined)
- l.landing={to:4,stage:'A',turn:2}
+ l.landing={to:4,stage:'A',turn:2,marker:'quest',contact:104}
  l.turn=3
  assert.equal(proofTrace(l,{map:9,stage:'A'}),undefined)
- assert.equal(proofTrace(l,{map:4,stage:'A',id:2,effect:'milestone'}).to,4)
+ assert.equal(proofTrace(l,{map:4,stage:'A',id:2,effect:'milestone',gains:['v104']}).to,4)
 })
 test('a slow world scene never resends confirmation or follows cancellation with travel',async()=>{
  const src=require('node:fs').readFileSync(__dirname+'/runner.js','utf8')
@@ -162,4 +162,108 @@ test('a verified neutral cancel is preferable to a costly side branch, serious p
  assert.equal(choose('Options',{auto:false}),null)
  effects[1]=[{code:121,parameters:[1,1,0]}]
  assert.equal(choose('Options'),null)
+})
+test('live planner never touches inactive page contents or takes a door from the wrong page',()=>{
+ const {activeRows,rememberActive}=require('./planner.js')
+ const dormant=()=>{throw Error('read dormant page')}
+ const p={trigger:0,conditions:{},list:[{code:121,parameters:[43,43,0],indent:0}]}
+ const pages=[null,p,null]
+ Object.defineProperty(pages,0,{get:dormant})
+ Object.defineProperty(pages,2,{get:dormant})
+ const lookup=id=>({event:()=>({pages}),_pageIndex:id===3?-1:1})
+ const rows=activeRows([{id:1,trigger:0,commands:1,destination:{active:false,map_id:31}},{id:3}],lookup)
+ assert.equal(rows.length,1)
+ assert.equal(rows[0].index,1)
+ assert.equal(rows[0].pages[0],undefined)
+ assert.equal(rows[0].pages.length,2)
+ assert.equal(rows[0].event.destination,null)
+ const m={tasks:{'2/3':{pending:[[['flag',43,true]]]}},exitHints:['unlock/43/1/1']}
+ const idx=rememberActive(m,1,rows,[],{})
+ assert.deepEqual(idx[0].pages[0].gives,['flag/43'])
+ assert.deepEqual(m.tasks,{})
+ assert.deepEqual(m.exitHints,[])
+ assert.equal(rememberActive(m,2,[],[],{}).length,1)
+ assert.equal(rememberActive(m,1,[],[],{}).length,0)
+})
+test('active map memory contains bounded numeric evidence, not page scripts or dialogue',()=>{
+ const {rememberActive}=require('./planner.js')
+ const m={},p={trigger:1,conditions:{},list:[{code:101,parameters:['private']},{code:201,parameters:[0,3]}]}
+ for(let i=1;i<=80;i++)rememberActive(m,i,[{event:{id:2},index:0,pages:[p]}],[],{})
+ assert.ok(rememberActive(m,80,[],[],{}).length<=48)
+ assert.ok(!JSON.stringify(m).includes('private'))
+})
+test('world travel through an interlude records the actual landing, retaining the following local meeting',()=>{
+ const {traceTransit,verifyTrip,proofTrace}=require('./evidence.js')
+ const l={turn:3,trip:{from:13,to:8,marker:'quest',contact:102,stage:'A',turn:2}}
+ for (const map of [13,304,304,8]) traceTransit(l,map)
+ const report=verifyTrip(l,8,[['v110',0,1]])
+ assert.deepEqual(report.via,[304])
+ assert.equal(report.ok,true)
+ assert.equal(report.actual,8)
+ assert.equal(l.trip,undefined)
+ assert.equal(proofTrace(l,{map:13,id:2,stage:'A',effect:'milestone'}),undefined)
+ l.turn++
+ assert.equal(proofTrace(l,{map:8,id:11,stage:'B',effect:'milestone',gains:['v102']}).to,8)
+ assert.equal(proofTrace(l,{map:8,id:11,stage:'B',effect:'milestone',gains:['v111']}),undefined)
+ l.trip={from:8,to:9,turn:4}
+ assert.equal(verifyTrip(l,4,[]).ok,false)
+ assert.equal(l.landing,undefined)
+})
+test('period outcomes can only confirm the intended hour, outside quest proof',()=>{
+ const {verifyPeriod}=require('./evidence.js')
+ const l={period:{hour:'Noon',map:13,key:81},milestones:0}
+ const r=verifyPeriod(l,'Afternoon',13,[])
+ assert.equal(r.ok,true)
+ assert.equal(l.milestones,0)
+ assert.equal(l.period,undefined)
+ l.period={hour:'Morning',map:13,key:81}
+ assert.equal(verifyPeriod(l,'Evening',13,[]).ok,false)
+})
+test('an observed change at a new speaker prompts one return to a prior quest giver, never on movement alone',()=>{
+ const {followUp}=require('./mission.js')
+ const l=missionLedger({})
+ const state={items:{},proof:{},map:1,gates:'a'}
+ observeOutcome(l,state)
+ function act(map,id,after,dialogue=true){
+   l.pending={map,id,dialogue,gates:state.gates,items:JSON.stringify(state.items)}
+   Object.assign(state,after)
+   return observeOutcome(l,state)
+ }
+ act(1,10,{gates:'b'})
+ act(1,4,{map:2},false)
+ act(2,3,{map:3},false)
+ assert.equal(followUp(l,3),undefined)
+ act(3,8,{items:{2:1}})
+ assert.equal(followUp(l,3).goals[0],1)
+ act(3,3,{map:2},false)
+ const saved=JSON.parse(JSON.stringify(l))
+ assert.equal(followUp(saved,2).goals[0],1)
+ act(2,4,{map:1},false)
+ const raw=[{event:{id:10,trigger:0},pages:[{list:[{code:101}]}],index:0}]
+ assert.equal(followUp(l,1,raw).event,10)
+ assert.equal(followUp(JSON.parse(JSON.stringify(l)),1),undefined)
+ act(1,10,{items:{}})
+ assert.equal(followUp(l,1).goals[0],3)
+ act(1,4,{map:3},false)
+ act(3,12,{gates:'c'})
+ assert.equal(followUp(l,3).goals[0],1)
+ l.turn+=12
+ assert.equal(followUp(l,3),undefined)
+})
+test('two quest icons at a single pointer preserve the requested meeting, blank icons never inherit an identity',()=>{
+ const icons=[{kind:'quest',contact:1,confidence:1},{kind:'quest',contact:2,confidence:1}]
+ const pick=markers=>rankWorld([{id:8,markers}],13,[8],{},[],[],2)
+ assert.equal(pick(icons).marker.contact,2)
+ assert.equal(pick([{kind:'blank',contact:null,confidence:1}]).marker.contact,null)
+})
+test('native end-of-list does not hide a world exit in a previously visited room',()=>{
+ const {rememberActive}=require('./planner.js')
+ const page={conditions:{},trigger:1,list:[{code:356,parameters:['WorldMap']},{code:0,parameters:[]}]}
+ const m={}
+ rememberActive(m,57,[{event:{id:1},pages:[page],index:0}],[],{})
+ assert.equal(rememberActive(m,13,[],[],{})[0].pages[0].world,true)
+})
+test('a blank icon has no specific contact to claim an unrelated milestone',()=>{
+ const l={turn:2,landing:{marker:'blank',to:8,stage:'A',turn:1}}
+ assert.equal(require('./evidence.js').proofTrace(l,{map:8,id:3,stage:'A',effect:'milestone',gains:['v102']}),undefined)
 })

@@ -49,13 +49,14 @@ function readWorld(scene,width,height) {
     }
     return rows
 }
-function rankWorld(rows,current,goals,seen,blocked,unavailable=[]) {
+function rankWorld(rows,current,goals,seen,blocked,unavailable=[],requested=0) {
     const candidates=[]
     for (const r of rows) {
         if (r.id===current || blocked.includes(r.id) || (seen[r.id]||0)>=2) continue
         const i=goals.indexOf(r.id)
         if (i<0 && seen[r.id]) continue
-        const marker=r.markers.find(m=>m.kind==='quest' && !unavailable.includes(m.contact))||r.markers.find(m=>m.kind==='blank')
+        const active=r.markers.filter(m=>m.kind==='quest' && !unavailable.includes(m.contact))
+        const marker=active.find(m=>m.contact===requested)||active[0]||r.markers.find(m=>m.kind==='blank')
         if (i<0 && !marker) continue
         candidates.push({...r,marker,score:(marker?60*marker.confidence:0)+(i<0?0:95-i)-(seen[r.id]||0)*75})
     }
@@ -158,9 +159,36 @@ function periodKey({hour,later,flags,actors,labels,keys,mapper,common,prefs}) {
 }
 if(typeof module!=='undefined' && typeof window==='undefined') module.exports.periodKey=periodKey
 
+// Keep the short observed sequence of cutscene maps separate from actual
+// landings. Only a settled map can confirm the requested destination.
+function traceTransit(l,map) {
+    for (const trip of [l?.trip,l?.period]) {
+        if (!trip || !Number.isInteger(map) || map<1 || map===(trip.from??trip.map) || map===trip.to) continue
+        const via=trip.via ||= []
+        if (via.at(-1)!==map && via.length<8) via.push(map)
+    }
+}
+function verifyTrip(l,actual,changes) {
+    const trip=l.trip
+    delete l.trip
+    delete l.landing
+    const ok=trip.to===actual && actual!==trip.from
+    if (ok) l.landing={...trip,turn:l.turn}
+    return {...trip,actual,ok,changes}
+}
+function verifyPeriod(l,after,actual,changes) {
+    const {hour:before,...other}=l.period
+    delete l.period
+    const expected={Morning:'Noon',Noon:'Afternoon',Afternoon:'Evening'}[before]
+    return {...other,before,after,actual,ok:!!expected && expected===after,changes}
+}
 function proofTrace(l,result) {
     const t=l.landing
-    if (t && result.id && result.stage && result.stage===t.stage && t.to===result.map &&
-        result.effect==='milestone' && l.turn>t.turn && l.turn-t.turn<=5) return t
+    if (!t || !result.id || !result.stage || t.to!==result.map ||
+        result.effect!=='milestone' || l.turn<=t.turn || l.turn-t.turn>5) return
+    // Another quest can advance en route. Link the new stage only for
+    // a verified change of the person identified by the visible marker.
+    if (t.marker==='quest' && t.contact && result.gains?.includes('v'+t.contact)) return t
 }
-if(typeof module!=='undefined' && typeof window==='undefined') module.exports.proofTrace=proofTrace
+if(typeof module!=='undefined' && typeof window==='undefined')
+    Object.assign(module.exports,{traceTransit,verifyTrip,verifyPeriod,proofTrace})

@@ -87,6 +87,7 @@ def drive(page, resume):
     last_change = time.monotonic()
     deadline = last_change + 480
     previous = -1
+    diagnosed = False
     while time.monotonic() < deadline:
         page.wait_for_timeout(150)
         report = page.evaluate("""resume => {
@@ -110,6 +111,11 @@ def drive(page, resume):
         if report['steps']!=previous:
             previous=report['steps']
             last_change=time.monotonic()
+        if not diagnosed and resume and report['running'] and report['monitor']['phase']=='RECOVER' and report['monitor']['delay']>=1500:
+            flags=page.evaluate('() => [1,2,3,4,5].map(i=>$gameSwitches.value(i))')
+            if not flags[3]:
+                diagnosed=True
+                emit(stalled=flags, recent=[e for e in log if e['event'] in ['plan','outcome','transfer','replan']][-14:])
         if time.monotonic()-last_change>90:
             raise TimeoutError(ascii(log[-6:]))
         assert not errors and len(log) < 190 and report['steps'] < 60, ascii((errors, log[-6:]))
@@ -130,7 +136,7 @@ def drive(page, resume):
     if resume:
         assert len([e for e in log if e.get('reason')=='no_legal_target'])>=2
         assert report['monitor']['delay']>=1500
-    assert not state['job'] and not any(e['event'] == 'error' for e in log)
+    assert not state['job'] and not any(e['event'] == 'error' for e in log), [e for e in log if e['event']=='error']
     assert state['flags'] == [True, resume, resume, resume, False]
     assert (state['map'], state['parcel']) == ((1, 0) if resume else (3, 1))
     return state, log

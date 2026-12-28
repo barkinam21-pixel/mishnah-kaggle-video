@@ -420,11 +420,7 @@ function failed(map,target,reason) {
     record('replan',{map,id:target.id,reason})
 }
 function routeEvents(events) {
-    return events.flatMap(event=>{
-        const ev=$gameMap.event(event.id)
-        if (!ev || ev._erased || !ev.event()) return []
-        return [{event,pages:ev.event().pages,index:ev._pageIndex}]
-    })
+    return activeRows(events,id=>$gameMap.event(id))
 }
 // The bridge avoids encounters. Other touch exits can also intercept a route.
 // In that case constrain one straight leg at a time, then observe the map again.
@@ -532,6 +528,11 @@ function currentMission(state,raw) {
             const fallback=unlocks.filter(t=>!t.goals.includes(map) || !exhausted.includes(t.event))
             fallback.push(...continuations(indexData,state,focus.story,focus.optional,world,map,exhausted))
             selected=selectTask(ledger,fallback,map,focus.stage)
+        }
+        if (!selected && !available.length && !later.length && !texts.length) {
+            const task=followUp(ledger,map,raw)
+            if (task && !focus.optional.includes(task.goals[0]))
+                selected=selectTask(ledger,[task],map,focus.stage)
         }
         const rest=now.filter(r=>r.rest && r.goals.length)
         if (!selected && preferences.auto!==false && !preferences.avoid?.includes('@wait'))
@@ -650,7 +651,10 @@ async function handleWorld() {
     const seen=memory.worldTrips[stage] ||= {}
     const blocked=rows.filter(r=>preferences.avoid?.some(a=>normalized(a)===normalized(String(scene._locations[r.index].Title))) ||
         focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.map!==o.to && o.to===r.id && o.stage===stage).length>=2).map(r=>r.id)
-    const row=rankWorld(rows,$gameMap.mapId(),focusNow.worldGoals||[],seen,blocked,focusNow.unavailable)
+    const people=$gameSystem._relationshipData
+    const requested=focusNow.contact && Array.isArray(people) ?
+        people.findIndex(p=>Number(p?.variableId)===focusNow.contact)+1 : 0
+    const row=rankWorld(rows,$gameMap.mapId(),focusNow.worldGoals||[],seen,blocked,focusNow.unavailable,requested)
     if (!row) return cancel('no_world_goal')
     const point=worldPoint(row)
     if (!point) return cancel('pointer_covered')
@@ -703,6 +707,7 @@ async function tick() {
             record('scene',{scene:s.scene,map:lastMap})
         }
         monitor.heartbeat=performance.now()
+        if (s.scene==='map') traceTransit(memory.autopilot,s.map?.id)
         const position=[s.scene,s.map?.id,s.player?.x,s.player?.y].join('/')
         if (monitor.position!==position) {
             monitor.position=position
@@ -795,27 +800,18 @@ async function tick() {
             monitor.phase='VERIFY'
             const verified=observeOutcome(ledger,observation)
             if (newMap) delete ledger.landing
-            if (ledger.period) {
-                const old=ledger.period
-                evidence('period',{before:old.hour,after:observation.clock,ok:old.hour!==observation.clock})
-                delete ledger.period
-            }
-            if (ledger.trip) {
-                const {from,to,marker}=ledger.trip
-                const ok=to===id && id!==from
-                evidence('travel',{from,to,actual:id,marker,ok})
-                if (ok) {
-                    monitor.confirmed++
-                    ledger.landing={...ledger.trip,turn:ledger.turn}
-                }
-                delete ledger.trip
+            if (ledger.period) evidence('period',verifyPeriod(ledger,observation.clock,id,verified.changes))
+            const travel=ledger.trip && verifyTrip(ledger,id,verified.changes)
+            if (travel) {
+                evidence('travel',travel)
+                if (travel.ok) monitor.confirmed++
             }
             if (verified.gains.length) {
                 monitor.quest=performance.now()
                 monitor.visits++
                 evidence('proof',{changes:verified.changes,map:id,eventId:verified.id,mission:verified.mission,
                     via:proofTrace(ledger,verified)})
-                delete ledger.landing
+                if (!travel) delete ledger.landing
             }
             if (verified.id && verified.effect!=='transfer') evidence('action',{map:verified.map,id:verified.id,effect:verified.effect})
             if (verified.effect==='passage') memory.failed={}
@@ -849,12 +845,8 @@ async function tick() {
             if (!info?.ok) return recover('observation_failed',1800)
             const currentFacts=facts()
             if (!stable(observe()) || $gameMap.mapId()!==id || progressed(state,currentFacts,memory.tasks)) return
-            if (!indexData) {
-                indexData=atlas(catalog,window.$dataCommonEvents||[],pageRules)
-                catalog=null
-                record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
-            }
             const raw=routeEvents(info.effect.events)
+            indexData=rememberActive(memory,id,raw,window.$dataCommonEvents||[],pageRules)
             monitor.phase='ORIENT'
             const priorStage=focusNow?.stage
             focusNow=currentMission(currentFacts,raw)
@@ -910,7 +902,7 @@ async function tick() {
                 if (focusNow.periodKey && ledger.periodStage!==focusNow.stage && !ledger.shot &&
                     stable(observe()) && $gameMap.mapId()===id && $gamePlayer.canMove() && turn===epoch) {
                     ledger.periodStage=focusNow.stage
-                    ledger.period={hour:observation.clock}
+                    ledger.period={hour:observation.clock,map:id,key:focusNow.periodKey}
                     monitor.phase='ACT'
                     evidence('wait',{hour:observation.clock,key:focusNow.periodKey})
                     await pulseKey(focusNow.periodKey)
@@ -1015,7 +1007,7 @@ async function tick() {
                 pendingTarget={map:s.map.id,id:target.id}
                 const before=observeTask(lastFacts,s.map.id)
                 missionLedger(memory).pending={...pendingTarget,to:target.to,page:target.page,mission:focusNow.mission,stage:focusNow.stage,
-                    contact:focusNow.contact,action:target.reason,passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
+                    contact:focusNow.contact,dialogue:target.dialogue,action:target.reason,passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
         memory.steps++

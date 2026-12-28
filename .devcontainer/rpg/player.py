@@ -158,7 +158,8 @@ def launch(folder, plugin, profiles, headless=False):
     from playwright.sync_api import sync_playwright
     root = game_root(folder)
     source = script(plugin,engine_rules(root))
-    maps = catalog(root)
+    # Never preload unseen event pages. The live engine provides the active page.
+    maps = {}
     profile = profiles / profile_key(root)
     if (profile.resolve().is_relative_to(root) or profile.resolve().is_relative_to(folder.resolve())
             or root.is_relative_to(profile.resolve()) or profile.is_symlink()

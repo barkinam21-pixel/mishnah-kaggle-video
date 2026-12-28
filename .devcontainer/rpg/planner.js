@@ -447,7 +447,7 @@ function targets(map, events, memory, goals=new Set()) {
             - (to && memory.from === to ? 25 : 0)
             - (to ? Math.min(memory.maps[to] || 0,10) * 4 : 0)
             - tries * 80 - Math.min(e.distance,1000) / 100
-        result.push({key, id:e.id, passage:e.passage,page:e.pageIndex, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
+        result.push({key, id:e.id, dialogue:e.codes.includes(101)||e.codes.includes(102),passage:e.passage,page:e.pageIndex, score, to, reason:escape?'exit':e.milestone?'milestone':e.cue?'objective':explicit?'route':e.world?'world':e.needed?'supply':returnPath?'return':'explore',action:touch?'go_to':'talk_to',
             args:touch ? {x:e.x, y:e.y} : {event_id:e.id}})
     }
     return result.sort((a,b) => b.score - a.score || a.id - b.id)
@@ -563,3 +563,45 @@ function recoverTarget(map,events,memory,focus) {
     if (used.length>48) used.shift()
     return {...target,reason:'detour'}
 }
+
+// Keep the engine's actual page number for history and cooldowns, but never
+// pass another page to the route planner. A bridge destination is only a hint.
+function activeRows(events,lookup) {
+    return events.flatMap(event=>{
+        const ev=lookup(event.id),index=ev?._pageIndex
+        if (!ev || ev._erased || !Number.isInteger(index) || index<0) return []
+        const page=ev.event()?.pages?.[index]
+        if (!page) return []
+        const pages=[]
+        pages[index]=page
+        return [{event:{...event,destination:event.destination?.active===false?null:event.destination},pages,index}]
+    })
+}
+
+// Rebuild numeric route summaries only from the page the engine selected.
+// Legacy profiles contain inferred future requirements. Drop those predictions
+// once on migration, preserving actual trips, failed attempts and objectives.
+function rememberActive(memory,map,rows,common,rules) {
+    if (!memory.observedPages) {
+        memory.tasks={}
+        memory.exitHints=[]
+        memory.observedPages=[]
+    }
+    const events=rows.map(({event,pages,index})=>{
+        const p=pages[index]
+        const list=p.list.map(c=>{
+            if (c.code===356 && /^worldmap$/i.test(c.parameters[0])) return {...c,parameters:[1]}
+            if (c.code===108 && /^<projEffect:1>$/i.test(c.parameters[0])) return {...c,parameters:[1]}
+            return c
+        })
+        while (list.at(-1)?.code===0) list.pop()
+        return {id:event.id,pages:[{trigger:p.trigger,conditions:p.conditions,list}]}
+    })
+    const current=atlas({[map]:events},common,rules)
+    const rowsByMap=memory.observedPages.filter(row=>row.map!==map)
+    if (current.length) rowsByMap.push({map,entries:current.slice(0,128)})
+    memory.observedPages=rowsByMap.slice(-48)
+    return memory.observedPages.flatMap(row=>row.entries)
+}
+if (typeof module!=='undefined' && typeof window==='undefined')
+    Object.assign(module.exports,{activeRows,rememberActive})
