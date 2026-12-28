@@ -196,8 +196,10 @@ function supplies(index,map,state,memory,wanted,events) {
 
 function eventKey(map,e) {
     const phase=(e.milestone || e.cue || e.world || e.passage) && e.focus?.stage
+    const intent=e.focus?.mission || ''
     return [map,e.cluster || e.id,e.pageIndex,...(e.held || [])].join('/')+
         (phase ? '/stage/'+phase : '')+
+        (intent ? '/intent/'+intent : '')+
         (e.destination?.map_id ? '/door' : '')
 }
 
@@ -428,7 +430,8 @@ function targets(map, events, memory, goals=new Set()) {
         if (!escape && tries >= (returnPath ? 4 : to ? 2 : 1)) continue
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
-        const skill=memory.autopilot?.skills?.[[map,e.id,to||0].join('/')]
+        const skillKey=[map,e.id,to||0,...(focus.mission?[focus.mission]:[])].join('/')
+        const skill=memory.autopilot?.skills?.[skillKey]
         const learned=skill && skill.page===e.pageIndex ? Math.max(-80,Math.min(45,15*skill.success-30*skill.failure)) : 0
         const score = learned+(e.balloon ? 70 : 0)
             + (e.milestone?1850:0) + (escape?2500:0) + (explicit?2200:0) + (e.cue?2000:0)
@@ -551,15 +554,16 @@ function recoverTarget(map,events,memory,focus) {
     const here=distance(map,frontier,graph)
     if (!Number.isFinite(here)) return
     const used=memory.detours ||= []
+    const intent=[focus.stage,focus.mission||''].join(':')
     const candidates=events.filter(e=>{
         const to=e.destination?.map_id
         const reversed=memory.trail?.at(-1)?.from===to && memory.trail?.some(t=>t.stage===focus.stage && t.from===map && t.to===to)
         return to && !reversed && !optional.has(to) && distance(to,frontier,graph)<here &&
-            !used.includes([focus.stage,map,to].join('/'))
+            !used.includes([intent,map,to].join('/'))
     })
     const target=targets(map,candidates,{...memory,visits:{},edges:{},trail:[]},frontier)[0]
     if (!target) return
-    used.push([focus.stage,map,target.to].join('/'))
+    used.push([intent,map,target.to].join('/'))
     if (used.length>48) used.shift()
     return {...target,reason:'detour'}
 }
