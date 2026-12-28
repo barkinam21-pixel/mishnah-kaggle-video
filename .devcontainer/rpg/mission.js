@@ -39,12 +39,18 @@ function verifyLeg(l,target,now) {
     return a.filter(x=>x===signature).length>=3
 }
 function failureKey(stage,mission) { return stage+':'+mission }
+function recoveryTick(l) {
+    l.recovery=(l.recovery||0)+1
+    l.backoff=Math.min(6,(l.backoff||0)+1)
+    return Math.min(30000,750*2**(l.backoff-1))
+}
+function opportunity(l) {return l.turn+(l.recovery||0)}
 function markMiss(l,target) {
     if (!target?.mission) return
     const k=failureKey(target.stage,target.mission)
     const row=l.misses[k] ||= {count:0,until:0}
     if (++row.count>=2) {
-        row.until=l.turn+8
+        row.until=opportunity(l)+8
         l.rotations++
         row.count=0
         if (l.active===target.mission) l.active=null
@@ -55,7 +61,7 @@ function deferTask(l,focus) {
     if (!focus.mission || l.active!==focus.mission || l.stage!==focus.stage) return false
     // With no legal action the turn counter cannot advance. Rotate immediately
     // instead of waiting for a second action result that will never arrive.
-    l.misses[failureKey(focus.stage,focus.mission)]={count:0,until:l.turn+8}
+    l.misses[failureKey(focus.stage,focus.mission)]={count:0,until:opportunity(l)+8}
     if (Object.keys(l.misses).length>48) delete l.misses[Object.keys(l.misses)[0]]
     l.rotations++
     l.active=null
@@ -63,7 +69,7 @@ function deferTask(l,focus) {
 }
 function selectTask(l,rows,map,stage) {
     if (l.stage!==stage) {l.active=null;l.stage=stage}
-    const available=rows.filter(t=>!(l.misses[failureKey(stage,t.key)]?.until>l.turn))
+    const available=rows.filter(t=>!(l.misses[failureKey(stage,t.key)]?.until>opportunity(l)))
     const selected=available.find(t=>t.key===l.active) || socialOrder(l,available,map)[0]
     l.active=selected?.key||null
     return selected
@@ -75,22 +81,26 @@ function observeOutcome(l,now) {
         l.legs=[]
     }
     l.inventory=inventory
-    const gains=[]
+    const gains=[],changes=[]
     for (const [k,v] of Object.entries(now.proof)) {
-        if (l.initialized && v>(l.high[k]??0)) gains.push(k)
+        if (l.initialized && v>(l.high[k]??0)) {
+            gains.push(k)
+            changes.push([k,l.high[k]??0,v])
+        }
         l.high[k]=Math.max(l.high[k]||0,v)
     }
     l.initialized=true
     l.milestones+=gains.length
     l.objectives+=gains.filter(k=>k.startsWith('q')).length
     if (gains.length) {
+        l.backoff=0
         l.misses={}
         l.active=null
         l.legs=[]
     }
     const p=l.pending
     delete l.pending
-    if (!p) return {gains}
+    if (!p) return {gains,changes}
     l.turn++
     const moved=now.map!==p.map
     if (moved) l.transfers++
@@ -111,10 +121,18 @@ function observeOutcome(l,now) {
         markMiss(l,p)
     }
     if (!moved && p.to && effect!=='milestone' && effect!=='unchanged') markMiss(l,p)
+    const skills=l.skills ||= {}
+    const signature=[p.map,p.id,p.to||0].join('/')
+    const skill=skills[signature] ||= {success:0,failure:0}
+    const ok=p.to ? p.to===now.map : gains.length || ['inventory','passage','clock'].includes(effect)
+    if(ok) skill.success++
+    else if(effect==='unchanged' || p.to) skill.failure++
+    Object.assign(skill,{stage:p.stage,page:p.page,action:p.action,effect,observed:now.map,changes,turn:l.turn})
+    if(Object.keys(skills).length>96) delete skills[Object.keys(skills)[0]]
     const result={map:p.map,id:p.id,to:now.map,stage:p.stage,mission:p.mission,effect,turn:l.turn,inventory,page:p.page}
     l.outcomes.push(result)
     if (l.outcomes.length>64) l.outcomes.shift()
-    return {...result,gains}
+    return {...result,gains,changes}
 }
 function excludedEvents(l,map,stage,mission) {
     const blocked=new Set()
@@ -127,7 +145,7 @@ function excludedEvents(l,map,stage,mission) {
     return blocked
 }
 if (typeof module!=='undefined' && typeof window==='undefined')
-    module.exports={missionLedger,observeOutcome,deferTask,selectTask,verifyLeg,objectiveEvidence,taskClock,excludedEvents}
+    module.exports={recoveryTick,missionLedger,observeOutcome,deferTask,selectTask,verifyLeg,objectiveEvidence,taskClock,excludedEvents}
 
 function agenda(texts,locations,infos,destinations,hour) {
     const match=typeof missionRoute==='function'?missionRoute:require('./planner.js').missionRoute
@@ -159,7 +177,7 @@ function approachHints(raw,selected,cues) {
     const ignore=new Set('the and door room event exit cutscene home outside inside school with day morning night her him girl teacher talk speak'.split(' '))
     for (const {event,pages,index} of raw) {
         const page=pages[index]
-        if (!page || page.trigger!==0 || event.destination || event.hazard) continue
+        if (!page || page.trigger!==0 || (event.destination && event.destination.active!==false) || event.hazard) continue
         const title=$gameMap.event(event.id)?.event()?.name||''
         const aliases=words(title)
         if (aliases.some(a=>!ignore.has(a) && tokens.has(a))) cues.add(event.id)
@@ -240,7 +258,7 @@ function contacts(relations,state) {
 function socialOrder(l,rows,map) {
     const score=t=>{
         const age=l.turn-(l.contacts?.[t.contact]??-100)
-        return (t.rest?-1000:0)+(t.goals.includes(map)?10:0)+(t.clue?5:0)
+        return (t.journal?45:0)+(t.marker?32:0)+(t.rest?-1000:0)+(t.goals.includes(map)?10:0)+(t.clue?5:0)
             -(t.contact && age<6?(6-age)*12:0)
     }
     return [...rows].sort((a,b)=>score(b)-score(a))
@@ -276,7 +294,7 @@ if (typeof module!=='undefined' && typeof window==='undefined')
 function phoneAgenda(rows,infos,destinations,hour) {
     const result={now:[],later:[]}
     for (const c of rows) {
-        if (!c.note) continue
+        if (!c.note && !c.loc) continue
         const locations=new Map()
         if (c.loc) locations.set(c.note,c.loc)
         const plan=agenda([c.note],locations,infos,destinations,hour)

@@ -22,7 +22,7 @@ class LocalPipe {
     }
     send(text) {
         const packet = JSON.parse(text)
-        if (packet.t === 'reply' && pending && pending.id === packet.id)
+        if (packet.t==='reply' && pending && pending.id===packet.id && this===pipe)
             pending.done(packet.result)
     }
     close() {
@@ -35,10 +35,10 @@ class LocalPipe {
 function call(action, args = {}) {
     if (!running || pipe?.readyState !== 1 || pending) return Promise.resolve(null)
     return new Promise(resolve => {
-        const id = ++seq
+        const id = ++seq, owner=pipe
         const timer = setTimeout(() => {
             record('replan',{reason:'bridge_timeout'})
-            pipe.close()
+            if (pending?.id===id && pipe===owner) owner.close()
         }, 18000)
         pending = {id, done(result) {
             clearTimeout(timer)
@@ -203,7 +203,6 @@ button.onclick = () => {
         status.textContent = 'מתחבר למשחק'
         button.textContent = 'השהיה'
         stuck = 0
-        lastProgress = Date.now()
         record('resume')
     }
 }
@@ -411,7 +410,7 @@ async function restore(saved) {
     record('load',{slot:saved.slot, map:$gameMap.mapId(), steps:saved.steps, items:inventory()})
 }
 
-let stuck = 0, lastProgress = Date.now(), previousCommand
+let stuck = 0, previousCommand
 function failed(map,target,reason) {
     const key=map+'/'+target.id+'/'+target.key
     const failures=memory.failed ||= {}
@@ -443,10 +442,9 @@ function currentMission(state,raw) {
     const phone=flags.findIndex(s=>/^phone collected$/i.test(s))
     const needPhone=phone>0 && !state.flags[phone]
     const relations=needPhone?[]:system?._relationshipData
-    let texts=[]
-    try { texts=readMissions(system,window.$dataQuests,[],state.vars,state.flags) }
-    catch { record('replan',{reason:'journal_format'}) }
     const people=contacts(relations,state)
+    const feed=phoneEvidence(system,people)
+    const texts=feed.visible.map(row=>row.text)
     const active=name=>state.flags[flags.indexOf(name)]
     const map=$gameMap.mapId(), clock=currentHour(state)
     const ledger=missionLedger(memory)
@@ -455,7 +453,17 @@ function currentMission(state,raw) {
     focus.storyPath=storyPath
     focus.story=new Set($dataSystem.variables.flatMap((name,i)=>/\b(?:story|quest|prog|mission|progress)\b/i.test(name)?[i]:[]))
     const proof=objectiveEvidence(state,$dataSystem,system)
-    focus.stage=taskId(JSON.stringify([needPhone,proof,texts,clock,people.map(c=>[c.id,c.level])]))
+    const day=state.vars[$dataSystem.variables.findIndex(n=>/^day of week$/i.test(n))]||0
+    focus.stage=taskId(JSON.stringify([needPhone,proof,feed.visible.map(r=>[r.key,r.text]),clock,day,state.items,
+        feed.messages.map(r=>r.id),people.map(c=>[c.id,c.level,c.loc,c.note])]))
+    if (ledger.info!==focus.stage) {
+        ledger.info=focus.stage
+        ledger.backoff=0
+        const previous=ledger.inbox||[]
+        for (const msg of feed.messages) if (msg.text && !previous.includes(msg.id))
+            learnClue(ledger,msg.text,infos,null,clock)
+        ledger.inbox=feed.messages.map(r=>r.id)
+    }
     focus.mission=needPhone?'phone':''
     if (needPhone) {
         const goal='flag/'+phone
@@ -475,14 +483,24 @@ function currentMission(state,raw) {
             } catch {}
         }
         const world=destinations.map(d=>d.id)
-        const cacheKey=taskId(JSON.stringify([texts,people,clock]))
+        const cacheKey=focus.stage
         if (agendaCache?.key!==cacheKey) {
-            const quests=agenda(texts,new Map(),infos,destinations,clock)
+            const quests=journalAgenda(feed,infos,destinations,clock)
             const phone=phoneAgenda(people,infos,destinations,clock)
             agendaCache={key:cacheKey,now:[...quests.now,...phone.now],later:[...quests.later,...phone.later]}
         }
         const {now,later}=agendaCache
+        const unavailable=new Set([...later,...now.filter(r=>r.rest)].map(r=>r.contact).filter(Boolean))
+        focus.unavailable=(Array.isArray(relations)?relations:[]).flatMap((r,i)=>unavailable.has(Number(r?.variableId))?[i+1]:[])
+        focus.periodKey=periodKey({hour:clock,later,flags:state.flags,actors:state.actors,labels:flags,
+            keys:window.Yanfly?.Param?.BCEList,mapper:window.Input?.keyMapper,common:window.$dataCommonEvents,prefs:preferences})
         const available=now.filter(r=>!r.rest && r.goals.length)
+        const markers=markerTasks(ledger,focus.stage,people,relations)
+        for (const marker of markers) {
+            const aligned=marker.contact && available.find(t=>t.contact===marker.contact && t.goals.includes(marker.goals[0]))
+            if (aligned) available[available.indexOf(aligned)]={...aligned,marker:marker.marker}
+            else if (!marker.contact || !unavailable.has(marker.contact)) available.push(marker)
+        }
         available.push(...dialogueTasks(ledger,clock,world))
         const unlocks=unlockTasks(raw,state,map,memory,indexData,focus.optional,pageRules,world)
         // Returning to a blocked door before meeting the person on this map
@@ -499,6 +517,15 @@ function currentMission(state,raw) {
         }
         const school=schoolMorning && destinations.find(d=>/^school$/i.test(d.title) && !memory.maps[d.id])
         if (school) available.push({key:'school',goals:[school.id],world:[school.id],text:''})
+        const landing=ledger.landing
+        if (landing?.stage===focus.stage && landing.to===map && ledger.turn-landing.turn<4) {
+            const here=available.find(t=>t.marker && t.goals.includes(map) &&
+                (landing.contact ? t.contact===landing.contact : t.marker===landing.marker))
+            if (here && !(ledger.misses[focus.stage+':'+here.key]?.until>opportunity(ledger))) {
+                ledger.active=here.key
+                focus.local=true
+            }
+        }
         let selected=selectTask(ledger,available,map,focus.stage)
         if (!selected) {
             const exhausted=raw.filter(r=>exhaustedHere(r.event.id)).map(r=>r.event.id)
@@ -510,6 +537,7 @@ function currentMission(state,raw) {
         if (!selected && preferences.auto!==false && !preferences.avoid?.includes('@wait'))
             selected=selectTask(ledger,rest,map,focus.stage)
         focus.contact=selected?.contact
+        focus.marker=selected?.marker
         if (selected?.contact) selected=meetingPlan(selected,map,clock,raw,flags,window.$dataCommonEvents)
         if (selected?.event && selected.goals.includes(map)) focus.cues.add(selected.event)
         focus.goals=selected?.goals||[]
@@ -539,57 +567,126 @@ function currentMission(state,raw) {
 }
 
 let focusNow,worldHandled,detour,agendaCache
-function handleWorld() {
+const monitor={phase:'OBSERVE',heartbeat:0,physical:0,information:0,quest:0,recoveries:0,retries:0,delay:0,
+    history:[],visits:0,confirmed:0}
+function evidence(event,data) {
+    const a=monitor.history
+    a.push({event,...data})
+    if (a.length>32) a.shift()
+}
+function recover(reason,delay=650) {
+    monitor.phase='RECOVER'
+    monitor.delay=delay
+    monitor.recoveries++
+    record('recover',{reason})
+    status.textContent='בודק מסלול חלופי ורמזים חדשים'
+}
+function leaveMenu(win) {
+    if (!win?.active || !win.visible || !win.isOpen?.() || !win.isCancelEnabled?.() ||
+        !win.isHandled?.('cancel') || typeof win.processCancel!=='function') return false
+    if (seenMenus.has(win)) return false
+    seenMenus.add(win)
+    win.processCancel()
+    recover('menu_cancel')
+    return true
+}
+const seenMenus=new WeakSet()
+function bridgeReady() {
+    if (!running || busy || saving) return false
+    if (pipe?.readyState===0) pipe.open()
+    if (pipe?.readyState!==1 || !pipe.onmessage) {
+        recover('bridge_reconnect',1200)
+        return false
+    }
+    return true
+}
+function worldPoint(row) {
+    const box=Graphics._canvas.getBoundingClientRect()
+    const clientX=box.left+row.x*box.width/Graphics.width
+    const clientY=box.top+row.y*box.height/Graphics.height
+    if (panel.contains(document.elementFromPoint(clientX,clientY))) return null
+    return {clientX,clientY,button:0,bubbles:true,cancelable:true}
+}
+async function handleWorld() {
     const scene=SceneManager._scene
     if (scene?.constructor?.name!=='Scene_Worldmap' || !Array.isArray(scene._locations)) {
         worldHandled=null
         return false
     }
-    if (Date.now()-lastProgress>60000) {pause('מפת העולם לא הגיבה בזמן');return true}
-    const started=SceneManager.isCurrentSceneStarted?.() ?? scene.isStarted?.()
-    if (worldHandled===scene || !started || SceneManager.isSceneChanging() || scene.isBusy?.()) return true
-    const goals=focusNow?.worldGoals||[]
-    if (!focusNow) {pause('נדרשת בחירת יעד במפה');return true}
+    const turn=epoch
+    if (worldHandled?.scene!==scene) worldHandled={scene,since:performance.now()}
+    const w=worldHandled,elapsed=performance.now()-w.since
+    if (w.sent && elapsed<8000 || SceneManager.isSceneChanging()) return true
+    const cancel=async reason=>{
+        if (!w.cancelled) {
+            w.cancelled=true
+            await pulseKey(27)
+        }
+        recover(reason,1400)
+        return true
+    }
+    if (elapsed>9000) return cancel('world_timeout')
+    if (!focusNow || !scene.isStarted?.() && !SceneManager.isCurrentSceneStarted?.() ||
+        scene.isBusy?.() || elapsed<400) return true
+    if (preferences.auto===false) return pause('הבחירה האוטומטית כבויה')||true
+    if (preferences.avoid?.includes('@travel')) return cancel('travel_excluded')
+    const rows=readWorld(scene,Graphics.width,Graphics.height)
+    if (elapsed<2500 && (!rows.length || scene._charCurLocs?.some(s=>s.visible && !s.bitmap?.isReady?.()))) return true
+    const ledger=missionLedger(memory)
+    const stage=focusNow.stage
+    const markers=rows.flatMap(r=>r.markers.map(m=>({...m,map:r.id}))).slice(0,60)
+    if (!w.observed) {
+        ledger.world={stage,markers}
+        evidence('markers',{markers})
+        w.observed=true
+    }
     const trips=memory.worldTrips ||= {}
-    if (Object.keys(trips).length>20) memory.worldTrips={ [focusNow.stage]: trips[focusNow.stage]||{} }
-    const seen=memory.worldTrips[focusNow.stage] ||= {}
-    const origin=scene._locations.findIndex(x=>Number(x['Map Transfer ID'])===$gameMap.mapId())
-    const i=worldIndex(scene._locations,scene._locSprites,origin,goals,seen)
-    if (i<0 || !scene._locSprites[i].parent || typeof scene.mapTravel!=='function' ||
-        typeof scene.updateMarker!=='function' || preferences.auto===false ||
-        preferences.avoid?.includes('@travel')) {
-        if (typeof scene.closeScene==='function' && preferences.auto!==false) {
-            worldHandled=scene
-            record('recover',{reason:'no_world_goal'})
-            scene.closeScene()
-        } else pause('מפת העולם · אין יעד זמין מאומת')
+    if (Object.keys(trips).length>20) memory.worldTrips={ [stage]:trips[stage]||{} }
+    const seen=memory.worldTrips[stage] ||= {}
+    const blocked=rows.filter(r=>preferences.avoid?.some(a=>normalized(a)===normalized(String(scene._locations[r.index].Title))) ||
+        focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.to===r.id && o.stage===stage).length>=2).map(r=>r.id)
+    const row=rankWorld(rows,$gameMap.mapId(),focusNow.worldGoals||[],seen,blocked,focusNow.unavailable)
+    if (!row) return cancel('no_world_goal')
+    const point=worldPoint(row)
+    if (!point) return cancel('pointer_covered')
+    // Let the plugin update its own selection using pointer input. Some
+    // versions skip hidden pointers but index the unfiltered data on OK.
+    if (w.hover!==row.id) {
+        w.hover=row.id
+        Graphics._canvas.dispatchEvent(new MouseEvent('mousemove',point))
+        await call('wait',{until:'ms',ms:180})
         return true
     }
-    const entry=scene._locations[i]
-    const to=Number(entry['Map Transfer ID'])
-    if (missionLedger(memory).pending) memory.autopilot.pending.to=to
-    if (preferences.avoid?.some(s=>normalized(s)===normalized(String(entry.Title)))) {
-        pause('יעד שסומן להימנעות')
+    if (turn!==epoch || SceneManager._scene!==scene || !running) return true
+    const cursor=scene._playerLocSprite
+    if (Number(scene._locations[scene._playerLoc]?.['Map Transfer ID'])!==row.id ||
+        !cursor || +cursor.x!==+scene._locSprites[row.sprite].x || +cursor.y!==+scene._locSprites[row.sprite].y) {
+        if (elapsed<1700) return true
+        seen[row.id]=2
+        evidence('rejected',{to:row.id,reason:'selection_mismatch'})
         return true
     }
-    worldHandled=scene
-    scene._playerLoc=i
-    scene.updateMarker()
-    if (scene._playerLoc!==i || SceneManager._scene!==scene) return true
-    seen[to]=(seen[to]||0)+1
-    record('world',{to})
-    scene.mapTravel()
+    w.sent=true
+    const from=$gameMap.mapId()
+    if (ledger.pending) ledger.pending.to=row.id
+    const contact=Number($gameSystem._relationshipData?.[row.marker?.contact-1]?.variableId)||undefined
+    ledger.trip={from,to:row.id,stage,marker:row.marker?.kind||'hint',contact,turn:ledger.turn}
+    seen[row.id]=(seen[row.id]||0)+1
+    record('world',{to:row.id,kind:ledger.trip.marker})
+    evidence('requested',{to:row.id,kind:ledger.trip.marker})
+    await pulseKey(13)
     return true
 }
-
 let indexData
 async function tick() {
-    if (!running || busy || saving || pipe?.readyState !== 1 || !pipe.onmessage) return
+    if (!bridgeReady()) return
+    monitor.phase='OBSERVE'
+    monitor.delay=0
     const turn = epoch
-    if (handleWorld()) return
+    if (await handleWorld()) return
     const s = observe()
     if (!s) {
-        if (Date.now()-lastProgress>120000) pause('ממתין לסיום טעינת המשחק. לחצו המשך כשהמפה מוכנה.')
+        recover('loading',1000)
         return
     }
     busy = true
@@ -599,13 +696,18 @@ async function tick() {
             lastMap = s.map?.id
             record('scene',{scene:s.scene,map:lastMap})
         }
-        if (Date.now() - lastProgress > 90000) return pause('אין התקדמות. אפשר לשחק ידנית ולהמשיך.')
+        monitor.heartbeat=performance.now()
+        const position=[s.scene,s.map?.id,s.player?.x,s.player?.y].join('/')
+        if (monitor.position!==position) {
+            monitor.position=position
+            monitor.physical=performance.now()
+        }
         let action, args = {}, target
         const choices = activeChoice(s)
         if (s.scene==='map' && !s.message && !choices?.length) {
             const win=mapCommand()
-            if (win===ambiguousMenu) return pause('כמה תפריטים פתוחים. בחרו במשחק ולחצו המשך.')
-            if (win) return offerMenu(win)
+            if (win===ambiguousMenu) return recover('ambiguous_menu',2500)
+            if (win) return leaveMenu(win) || offerMenu(win)
         }
         if (s.scene === 'title') {
             if (loaded) return
@@ -627,7 +729,7 @@ async function tick() {
                 loaded=true
                 return
             }
-            if (!win._list?.some(x => x.symbol === 'newGame' && x.enabled)) return pause('נדרשת פתיחה ידנית')
+            if (!win._list?.some(x => x.symbol === 'newGame' && x.enabled)) return recover('title_not_ready',2000)
             action = 'title'
             args = {action:'new'}
         } else if (choices?.length) {
@@ -666,7 +768,6 @@ async function tick() {
                     delete ledger.shot
                     record('outcome',{map:id,id:shot.id,effect:'puzzle_hit'})
                     memory.failed={}
-                    lastProgress=Date.now()
                 } else if ((shot.waits=(shot.waits||0)+1)<=10) {
                     await call('wait',{until:'ms',ms:300})
                     return
@@ -676,7 +777,31 @@ async function tick() {
                 }
             }
             const observation=observeTask(state,id)
+            monitor.phase='VERIFY'
             const verified=observeOutcome(ledger,observation)
+            if (ledger.period) {
+                const old=ledger.period
+                evidence('period',{before:old.hour,after:observation.clock,ok:old.hour!==observation.clock})
+                delete ledger.period
+            }
+            if (ledger.trip) {
+                const {from,to,marker}=ledger.trip
+                const ok=to===id && id!==from
+                evidence('travel',{from,to,actual:id,marker,ok})
+                if (ok) {
+                    monitor.confirmed++
+                    ledger.landing={...ledger.trip,turn:ledger.turn}
+                }
+                delete ledger.trip
+            }
+            if (verified.gains.length) {
+                monitor.quest=performance.now()
+                monitor.visits++
+                evidence('proof',{changes:verified.changes,map:id,eventId:verified.id,mission:verified.mission,
+                    via:ledger.landing?.stage===verified.stage && ledger.turn-ledger.landing.turn<=5 ? ledger.landing : undefined})
+                delete ledger.landing
+            }
+            if (verified.id && verified.effect!=='transfer') evidence('action',{map:verified.map,id:verified.id,effect:verified.effect})
             if (verified.effect==='passage') memory.failed={}
             if (verified.effect || verified.gains.length) record('outcome',verified)
             if (verified.gains.length) {
@@ -704,7 +829,8 @@ async function tick() {
             if (newMap || verified.gains.length || progressed(memory.facts,state,memory.tasks) || Date.now()-lastSave > 30*60*1000) await checkpoint(s)
             if (turn !== epoch || !stable(observe())) return
             const info = await call('list_events')
-            if (turn !== epoch || !info?.ok) return
+            if (turn!==epoch) return
+            if (!info?.ok) return recover('observation_failed',1800)
             const currentFacts=facts()
             if (!stable(observe()) || $gameMap.mapId()!==id || progressed(state,currentFacts,memory.tasks)) return
             if (!indexData) {
@@ -713,7 +839,11 @@ async function tick() {
                 record('atlas',{events:indexData.length,maps:new Set(indexData.map(e=>e.map)).size})
             }
             const raw=routeEvents(info.effect.events)
+            monitor.phase='ORIENT'
+            const priorStage=focusNow?.stage
             focusNow=currentMission(currentFacts,raw)
+            if (priorStage!==focusNow.stage) monitor.information=performance.now()
+            monitor.phase='PLAN'
             memory.stage=focusNow.stage
             const plan=analyze(id,raw,currentFacts,memory,indexData,window.$dataCommonEvents||[],focusNow)
             routeGoals=plan.goalMaps
@@ -731,7 +861,10 @@ async function tick() {
                     dy:Math.floor(Graphics.height/($gameMap.tileHeight()*2))-1}
                 if (tool.armed) return pause('המטרה לא נראית במצב כיוון')
             }
-            target = targets(id,plan.events,memory,plan.goalMaps)[0]
+            const legal=targets(id,plan.events,memory,plan.goalMaps)
+            target = focusNow.local ? legal.find(t=>!t.to && !t.passage && ['objective','milestone','supply'].includes(t.reason)) ||
+                legal.find(t=>t.action==='talk_to' && !t.to && t.reason!=='world' && plan.events.find(e=>e.id===t.id)?.codes.includes(101)) : null
+            target ||= legal[0]
             if (target || detour?.map!==id || detour.stage!==focusNow.stage ||
                 !plan.events.some(e=>e.id===detour?.target.id && eventKey(id,e)===detour.target.key) ||
                 (memory.failed?.[id+'/'+detour.target.id+'/'+detour.target.key]||0)>=2) detour=null
@@ -756,8 +889,25 @@ async function tick() {
                     record('recover',{reason:'goal_exhausted',map:id})
                     return
                 }
-                await checkpoint(s)
-                if (turn === epoch) pause('אין יעד חדש במפה. אפשר לעבור ידנית ולהמשיך.')
+                if (focusNow.periodKey && ledger.periodStage!==focusNow.stage && !ledger.shot &&
+                    stable(observe()) && $gameMap.mapId()===id && $gamePlayer.canMove() && turn===epoch) {
+                    ledger.periodStage=focusNow.stage
+                    ledger.period={hour:observation.clock}
+                    monitor.phase='ACT'
+                    evidence('wait',{hour:observation.clock,key:focusNow.periodKey})
+                    await pulseKey(focusNow.periodKey)
+                    await sleep(700)
+                    return
+                }
+                const delay=recoveryTick(ledger)
+                if (monitor.lastIdle!==focusNow.stage || Date.now()-lastSave>1800000) {
+                    await checkpoint(s)
+                    monitor.lastIdle=focusNow.stage
+                }
+                if (turn===epoch) {
+                    agendaCache=null
+                    recover('no_legal_target',delay)
+                }
                 return
             }
             const current = observe()
@@ -794,7 +944,13 @@ async function tick() {
             action = leg ? 'walk' : target.action
             args = {...(leg || target.args), avoid_hazard:1}
         } else if (['shop','gameover','save','load','menu','name'].includes(s.scene)) {
-            return pause('נדרשת פעולה ידנית במשחק')
+            {
+                const scene=SceneManager._scene
+                const win=scene?._windowLayer?.children?.find(w=>w.active && w.visible && w.isOpen?.() && w.isCancelEnabled?.())
+                if (win && leaveMenu(win)) return
+                if (s.scene==='gameover' || s.scene==='name') return pause('נדרש אישור לפני החלפת משחק או שם')
+                return recover('waiting_menu',2500)
+            }
         } else return
         const label = {walk:'ניווט',go_to:'ניווט',talk_to:'אינטראקציה',title:'משחק חדש',advance:'שיחה',battle:'קרב',select:'בחירה'}[action]
         const why={milestone:'שלב במשימה',detour:'מסלול חלופי',objective:'משימה',route:'בדרך ליעד',exit:'יציאה',supply:'דרישה למשימה',world:'מפת העולם',return:'חזרה ליעד'}
@@ -808,16 +964,17 @@ async function tick() {
             record('recover',{reason:'repeated_leg',id:target.id})
             return
         }
-        if (stuck > 3) return pause('זוהתה חזרה על אותה פעולה')
+        if (stuck > 3) return recover('repeat_suppressed',4000)
+        monitor.phase='ACT'
         const win = action==='select' && decisionWindow()
         const callback = win && $gameMessage._choiceCallback
         let result
         if (action==='select') {
             if (!confirmChoice(win,callback,choices,args.index))
-                return pause('הבחירה השתנתה. נדרשת בדיקה.')
+                return recover('choice_changed')
             singleChoice=null
             if (callback===$gameMessage._choiceCallback && win===decisionWindow())
-                return pause('המשחק לא אישר את הבחירה.')
+                return recover('choice_not_acknowledged',1600)
             const attempts=choiceContexts.get(callback)?.attempts
             if (attempts && !attempts.includes(args.index)) attempts.push(args.index)
             result={ok:true,status:'done',state:observe()}
@@ -838,31 +995,36 @@ async function tick() {
                 pendingTarget={map:s.map.id,id:target.id}
                 const before=observeTask(lastFacts,s.map.id)
                 missionLedger(memory).pending={...pendingTarget,to:target.to,page:target.page,mission:focusNow.mission,stage:focusNow.stage,
-                    contact:focusNow.contact,passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
+                    contact:focusNow.contact,action:target.reason,passage:target.passage,x:s.player.x,y:s.player.y,items:JSON.stringify(before.items),clock:before.clock,gates:before.gates}
             } else failed(s.map.id,target,result.reason||result.status)
         }
         memory.steps++
         record('action',{action,id:target?.id,status:result.status,reason:result.reason,
             map:result.state?.map?.id,x:result.state?.player?.x,y:result.state?.player?.y})
-        if (result.ok && !stuck) lastProgress = Date.now()
-        if (!result.ok && !target && !win && !(action==='advance' && result.status==='partial')) return pause('פעולה לא הושלמה. נדרשת בדיקה במשחק.')
+        monitor.phase='VERIFY'
+        if (!result.ok && !target && !win && !(action==='advance' && result.status==='partial')) return recover('action_not_verified',1500)
         await sleep(170)
     } catch (error) {
         record('error',{kind:error.name,line:error.stack?.match(/<anonymous>:(\d+)/)?.[1]})
-        if (turn === epoch) pause('הפעולה נכשלה. השמירה הקודמת נשמרה.')
+        if (turn===epoch) {
+            if (['save','load','snapshot','position','inventory','version'].includes(error.message) ||
+                ['QuotaExceededError','SecurityError'].includes(error.name))
+                return pause('שמירה או טעינה לא אומתה. נשמר הגיבוי הקודם.')
+            recover('transient_error',Math.min(20000,1000*++monitor.retries))
+        }
     } finally {
         busy = false
     }
 }
 
-window.hermesRPG = {report:() => ({running,busy:busy||saving||!!settling,log:log.slice(),steps:memory.steps,
+window.hermesRPG = {report:() => ({running,monitor:{...monitor,history:monitor.history.slice()},busy:busy||saving||!!settling,log:log.slice(),steps:memory.steps,
     metrics:memory.autopilot && {milestones:memory.autopilot.milestones,objectives:memory.autopilot.objectives,
         puzzleHits:memory.autopilot.hits||0,rotations:memory.autopilot.rotations,transfers:memory.autopilot.transfers,noEffect:memory.autopilot.noEffect},
     maps:{...memory.maps},pending:Object.values(memory.tasks||{}),slot:memory.slot, facts:lastFacts})}
 button.click()
 async function schedule() {
     try { await tick() }
-    catch { pause('שגיאה בקריאת מצב המשחק') }
-    setTimeout(schedule,running?250:750)
+    catch { recover('read_failed',2000) }
+    setTimeout(schedule,running?monitor.delay||250:750)
 }
 schedule()

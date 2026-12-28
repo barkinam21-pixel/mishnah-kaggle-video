@@ -145,9 +145,10 @@ def script(plugin,rules=None):
     decisions = (HERE/'decisions.js').read_text(encoding='utf-8')
     access = (HERE/'access.js').read_text(encoding='utf-8')
     travel = (HERE/'travel.js').read_text(encoding='utf-8')
+    evidence = (HERE/'evidence.js').read_text(encoding='utf-8')
     puzzle = (HERE/'puzzle.js').read_text(encoding='utf-8')
     mission = (HERE/'mission.js').read_text(encoding='utf-8')
-    runner = 'const pageRules='+json.dumps(rules or {})+';\n' + puzzle + '\n' + mission + '\n' + travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
+    runner = 'const pageRules='+json.dumps(rules or {})+';\n' + evidence + '\n' + puzzle + '\n' + mission + '\n' + travel + '\n' + decisions + '\n' + runner.replace('// ACCESS_MODULE',access)
     return ('(catalog) => {\n' + planner + '\n' + runner +
             '\n;(function(WebSocket){\n' + bridge.decode('utf-8') + '\n})(LocalPipe)\n}')
 

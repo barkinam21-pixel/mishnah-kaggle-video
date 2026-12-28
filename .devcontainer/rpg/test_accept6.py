@@ -98,6 +98,12 @@ def drive(page, resume):
                 r.log.slice(parcel+1).some(e=>e.action==='walk' && e.status==='done') &&
                 __MV_AI_BRIDGE__.state().settled && !__MV_AI_BRIDGE__.job())
                 document.querySelector('#toggle').click();
+            // After delivery the completed fixture has no legal actions.
+            // Require two observations separated by backoff while still running.
+            if (resume && r.running && window.$gameSwitches?.value(4) &&
+                r.monitor?.phase==='RECOVER' && r.monitor.delay>=1500 &&
+                r.log.filter(e=>e.reason==='no_legal_target').length>=2 && !r.busy)
+                document.querySelector('#toggle').click();
             return r;
         }""", resume)
         log = report['log']
@@ -121,6 +127,9 @@ def drive(page, resume):
     })""")
     emit(session='restore' if resume else 'start', **state, steps=report['steps'],
          narration=[e for e in log if e['event'] == 'reading'], last=log[-3:])
+    if resume:
+        assert len([e for e in log if e.get('reason')=='no_legal_target'])>=2
+        assert report['monitor']['delay']>=1500
     assert not state['job'] and not any(e['event'] == 'error' for e in log)
     assert state['flags'] == [True, resume, resume, resume, False]
     assert (state['map'], state['parcel']) == ((1, 0) if resume else (3, 1))

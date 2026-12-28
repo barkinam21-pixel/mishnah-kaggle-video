@@ -195,7 +195,7 @@ function supplies(index,map,state,memory,wanted,events) {
 }
 
 function eventKey(map,e) {
-    const phase=(e.milestone || e.cue || e.world) && e.focus?.stage
+    const phase=(e.milestone || e.cue || e.world || e.passage) && e.focus?.stage
     return [map,e.cluster || e.id,e.pageIndex,...(e.held || [])].join('/')+
         (phase ? '/stage/'+phase : '')+
         (e.destination?.map_id ? '/door' : '')
@@ -428,7 +428,9 @@ function targets(map, events, memory, goals=new Set()) {
         if (!escape && tries >= (returnPath ? 4 : to ? 2 : 1)) continue
         // Prefer current quest conditions and rewards over generic conversations.
         // A page with conditional transfers can be a dialogue, not a door.
-        const score = (e.balloon ? 70 : 0)
+        const skill=memory.autopilot?.skills?.[[map,e.id,to||0].join('/')]
+        const learned=skill && skill.page===e.pageIndex ? Math.max(-80,Math.min(45,15*skill.success-30*skill.failure)) : 0
+        const score = learned+(e.balloon ? 70 : 0)
             + (e.milestone?1850:0) + (escape?2500:0) + (explicit?2200:0) + (e.cue?2000:0)
             + (e.world && focus.worldGoals?.length ? 1300 : 0)
             - (spent?1200:0)
@@ -523,14 +525,13 @@ function worldIndex(entries,sprites,current,goals,visits) {
     if (!Array.isArray(entries) || !Array.isArray(sprites)) return -1
     let best=-1, rank=Infinity
     for (const [i,entry] of entries.entries()) {
-        const icon=sprites[i]
-        if (!entry || !icon?.visible || icon.worldVisible===false || icon.opacity===0 || i===current) continue
-        // This plugin omits hidden locations from its icon array. Check the
-        // actual coordinates rather than assuming the two arrays align.
-        if (entries.length!==sprites.length || entry['X Location']!=null) {
-            if (Number(entry['X Location'])!==Number(icon.x) ||
-                Number(entry['Y Location'])!==Number(icon.y)) continue
-        }
+        if (!entry || i===current) continue
+        const same=e=>e && +e['X Location']===+entry['X Location'] && +e['Y Location']===+entry['Y Location']
+        const located=entry['X Location']!=null && entry['Y Location']!=null
+        if (located && entries.filter(same).length!==1) continue
+        const icon=located?sprites.find(s=>s && +s.x===+entry['X Location'] && +s.y===+entry['Y Location']):
+            entries.length===sprites.length?sprites[i]:null
+        if (!icon?.visible || icon.worldVisible===false || icon.opacity===0) continue
         if (!['ID','X','Y'].every(k=>/^\d{1,5}$/.test(entry['Map Transfer '+k]))) continue
         const id=Number(entry['Map Transfer ID'])
         if (!id || (entry['Hide Condition'] && !icon.parent)) continue
@@ -541,16 +542,19 @@ function worldIndex(entries,sprites,current,goals,visits) {
 }
 
 // If the current room is exhausted, go back through a known door only
-// when the observed graph has a shorter path to an unexplored destination.
+// on a shorter path to a current objective or an unexplored destination.
 function recoverTarget(map,events,memory,focus) {
     const graph=memory.graph||{}, optional=new Set(focus.optional||[])
-    const frontier=new Set(Object.values(graph).flat().filter(n=>n!==map && !optional.has(n) && !memory.maps[n]))
+    const requested=new Set((focus.goals||[]).filter(n=>n!==map && !optional.has(n)))
+    const frontier=Number.isFinite(distance(map,requested,graph)) ? requested :
+        new Set(Object.values(graph).flat().filter(n=>n!==map && !optional.has(n) && !memory.maps[n]))
     const here=distance(map,frontier,graph)
     if (!Number.isFinite(here)) return
     const used=memory.detours ||= []
     const candidates=events.filter(e=>{
         const to=e.destination?.map_id
-        return to && !optional.has(to) && distance(to,frontier,graph)<here &&
+        const reversed=memory.trail?.at(-1)?.from===to && memory.trail?.some(t=>t.stage===focus.stage && t.from===map && t.to===to)
+        return to && !reversed && !optional.has(to) && distance(to,frontier,graph)<here &&
             !used.includes([focus.stage,map,to].join('/'))
     })
     const target=targets(map,candidates,{...memory,visits:{},edges:{},trail:[]},frontier)[0]
