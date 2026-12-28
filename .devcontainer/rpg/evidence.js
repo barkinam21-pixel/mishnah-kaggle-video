@@ -146,10 +146,21 @@ function markerTasks(ledger,stage,people,relations) {
 function periodKey({hour,later,flags,actors,labels,keys,mapper,common,prefs}) {
     if (prefs.auto===false || prefs.avoid?.some(v=>/^@wait$|\b(?:skip|wait|sleep)\b|להמתין|להעביר זמן/i.test(v))) return
     const next={Morning:'noon',Noon:'afternoon',Afternoon:'evening'}[hour]
-    if (!next || !later.some(r=>!r.rest && r.goals.length && r.text.toLowerCase().match(/\b(?:morning|noon|afternoon|evening|night)\b/g)?.includes(next))) return
+    if (!next || !later.some(r=>{
+        if (r.rest || !r.goals.length || /\b(not|no|never|avoid|don't|don’t|can't|if|maybe|or|tomorrow|yesterday|next day|weekend)\b|[?]|אל ת|מחר/iu.test(r.text)) return false
+        const times=r.text.toLowerCase().match(/\b(morning|noon|afternoon|evening|night)\b/g)
+        return times?.length===1 && times[0]===next && /\b(meet|speak|talk|go to|find|visit|come|return|class)\b/i.test(r.text)
+    })) return
     if (!flags[labels.indexOf('Allow Time Skip')] || flags[labels.indexOf('In Memory')] ||
         flags[labels.indexOf('Enter Otherworld')] || actors?.some(id=>id===2||id===3)) return
     for(const [code,key] of Object.entries(mapper||{}))
         if (+code>=65 && +code<=90 && common?.[keys?.[key]]?.name==='Advance Day Period Button Click') return +code
 }
 if(typeof module!=='undefined' && typeof window==='undefined') module.exports.periodKey=periodKey
+
+function proofTrace(l,result) {
+    const t=l.landing
+    if (t && result.id && result.stage && result.stage===t.stage && t.to===result.map &&
+        result.effect==='milestone' && l.turn>t.turn && l.turn-t.turn<=5) return t
+}
+if(typeof module!=='undefined' && typeof window==='undefined') module.exports.proofTrace=proofTrace

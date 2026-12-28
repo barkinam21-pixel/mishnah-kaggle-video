@@ -85,10 +85,11 @@ function observeOutcome(l,now) {
     for (const [k,v] of Object.entries(now.proof)) {
         if (l.initialized && v>(l.high[k]??0)) {
             gains.push(k)
-            changes.push([k,l.high[k]??0,v])
+            changes.push([k,l.previous ? (l.previous[k]??0) : (l.high[k]??0),v])
         }
         l.high[k]=Math.max(l.high[k]||0,v)
     }
+    l.previous={...now.proof}
     l.initialized=true
     l.milestones+=gains.length
     l.objectives+=gains.filter(k=>k.startsWith('q')).length

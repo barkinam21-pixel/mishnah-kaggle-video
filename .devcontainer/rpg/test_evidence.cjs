@@ -105,7 +105,7 @@ test('only a real next-period appointment with a known legal input permits time 
    labels:['','Allow Time Skip','In Memory','Enter Otherworld'],keys:{q:9},mapper:{81:'q'},
    common:{9:{name:'Advance Day Period Button Click'}},prefs:{}}
  assert.equal(periodKey(ctx),81)
- for(const patch of [{hour:'Afternoon'},{flags:{1:true,2:true}},{actors:[2]},{prefs:{avoid:['@wait']}},
+ for(const patch of [{later:[{text:'Do not go to School tomorrow afternoon.',goals:[1]}]},{hour:'Afternoon'},{flags:{1:true,2:true}},{actors:[2]},{prefs:{avoid:['@wait']}},
   {keys:{}},{later:[]},{prefs:{auto:false}},{flags:{}},{later:[{text:'Meet in the morning',goals:[4]}]}])
     assert.equal(periodKey({...ctx,...patch}),undefined)
 })
@@ -113,4 +113,31 @@ test('a contact without a note can still provide a visible location',()=>{
  const {phoneAgenda}=require('./mission.js')
  const agenda=phoneAgenda([{name:'Ana',id:44,level:2,note:'',loc:'Library'}],[null,{name:'Library'}],[],'Noon')
  assert.deepEqual(agenda.now[0].goals,[1])
+})
+test('a new high uses the actual prior value, autonomous gains need no landing or pending input',()=>{
+ const l=missionLedger({})
+ const see=v=>observeOutcome(l,{map:4,items:{},proof:{v104:v}})
+ see(5); see(2)
+ assert.deepEqual(see(7).changes,[['v104',2,7]])
+ const {proofTrace}=require('./evidence.js')
+ assert.equal(proofTrace(l,see(8)),undefined)
+ l.landing={to:4,stage:'A',turn:2}
+ l.turn=3
+ assert.equal(proofTrace(l,{map:9,stage:'A'}),undefined)
+ assert.equal(proofTrace(l,{map:4,stage:'A',id:2,effect:'milestone'}).to,4)
+})
+test('a slow world scene never resends confirmation or follows cancellation with travel',async()=>{
+ const src=require('node:fs').readFileSync(__dirname+'/runner.js','utf8')
+ const scene={constructor:{name:'Scene_Worldmap'},_locations:[]}
+ const g={monitor:{},SceneManager:{_scene:scene,isSceneChanging:()=>false},performance:{now:()=>8500},epoch:3,
+    recover(){},pulseKey(){throw Error('unexpected input')}}
+ require('node:vm').runInNewContext(src.slice(src.indexOf('async function handleWorld'),src.indexOf('let indexData')),g)
+ for(const mode of ['sent','cancelled']) {
+     g.worldHandled={scene,since:0,[mode]:true,sentAt:100}
+     assert.equal(await g.handleWorld(),true)
+ }
+})
+test('assembled modules never credit narration, a valid command or a prompt to the retired progress timer',()=>{
+ for(const file of ['runner','access','mission','puzzle','travel','planner','decisions','evidence'])
+     assert.equal(/\blastProgress\b/.test(require('node:fs').readFileSync(__dirname+'/'+file+'.js','utf8')),false,file)
 })

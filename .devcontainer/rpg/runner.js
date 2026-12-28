@@ -616,7 +616,12 @@ async function handleWorld() {
     const turn=epoch
     if (worldHandled?.scene!==scene) worldHandled={scene,since:performance.now()}
     const w=worldHandled,elapsed=performance.now()-w.since
-    if (w.sent && elapsed<8000 || SceneManager.isSceneChanging()) return true
+    if (SceneManager.isSceneChanging()) return true
+    // A late OK must never be followed by a second, different OK.
+    if (w.cancelled || (w.sent && performance.now()-w.sentAt<15000)) {
+        monitor.delay=500
+        return true
+    }
     const cancel=async reason=>{
         if (!w.cancelled) {
             w.cancelled=true
@@ -644,7 +649,7 @@ async function handleWorld() {
     if (Object.keys(trips).length>20) memory.worldTrips={ [stage]:trips[stage]||{} }
     const seen=memory.worldTrips[stage] ||= {}
     const blocked=rows.filter(r=>preferences.avoid?.some(a=>normalized(a)===normalized(String(scene._locations[r.index].Title))) ||
-        focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.to===r.id && o.stage===stage).length>=2).map(r=>r.id)
+        focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.map!==o.to && o.to===r.id && o.stage===stage).length>=2).map(r=>r.id)
     const row=rankWorld(rows,$gameMap.mapId(),focusNow.worldGoals||[],seen,blocked,focusNow.unavailable)
     if (!row) return cancel('no_world_goal')
     const point=worldPoint(row)
@@ -667,6 +672,7 @@ async function handleWorld() {
         return true
     }
     w.sent=true
+    w.sentAt=performance.now()
     const from=$gameMap.mapId()
     if (ledger.pending) ledger.pending.to=row.id
     const contact=Number($gameSystem._relationshipData?.[row.marker?.contact-1]?.variableId)||undefined
@@ -779,6 +785,7 @@ async function tick() {
             const observation=observeTask(state,id)
             monitor.phase='VERIFY'
             const verified=observeOutcome(ledger,observation)
+            if (newMap) delete ledger.landing
             if (ledger.period) {
                 const old=ledger.period
                 evidence('period',{before:old.hour,after:observation.clock,ok:old.hour!==observation.clock})
@@ -798,7 +805,7 @@ async function tick() {
                 monitor.quest=performance.now()
                 monitor.visits++
                 evidence('proof',{changes:verified.changes,map:id,eventId:verified.id,mission:verified.mission,
-                    via:ledger.landing?.stage===verified.stage && ledger.turn-ledger.landing.turn<=5 ? ledger.landing : undefined})
+                    via:proofTrace(ledger,verified)})
                 delete ledger.landing
             }
             if (verified.id && verified.effect!=='transfer') evidence('action',{map:verified.map,id:verified.id,effect:verified.effect})

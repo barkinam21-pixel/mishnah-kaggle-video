@@ -194,7 +194,6 @@ async function speakPage(s,turn) {
         else delete win.isTriggered
     }
     memory.steps++
-    lastProgress=Date.now()
     record('page',{map:s.map?.id})
 }
 async function readPrompt(s,choices,turn) {
@@ -205,7 +204,6 @@ async function readPrompt(s,choices,turn) {
         if (turn!==epoch || !running || callback!==$gameMessage._choiceCallback ||
             JSON.stringify(activeChoice(observe()))!==JSON.stringify(choices) || !decisionWindow()) return false
         lastPage=callback
-        lastProgress=Date.now()
     }
     return true
 }
