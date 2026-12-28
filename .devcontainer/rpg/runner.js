@@ -479,7 +479,7 @@ function currentMission(state,raw) {
             } catch {}
         }
         const world=destinations.map(d=>d.id)
-        const cacheKey=focus.stage
+        const cacheKey=[focus.stage,ledger.hints||0].join('/')
         if (agendaCache?.key!==cacheKey) {
             const quests=journalAgenda(feed,infos,destinations,clock)
             const phone=phoneAgenda(people,infos,destinations,clock)
@@ -522,17 +522,19 @@ function currentMission(state,raw) {
                 focus.local=true
             }
         }
-        let selected=selectTask(ledger,available,map,focus.stage)
+        const returning=followUp(ledger,map,raw)
+        let selected
+        if (returning && !focus.optional.includes(returning.goals[0]) &&
+            !(ledger.misses[focus.stage+':'+returning.key]?.until>opportunity(ledger))) {
+            ledger.active=returning.key
+            selected=returning
+        }
+        selected ||= selectTask(ledger,available,map,focus.stage)
         if (!selected) {
             const exhausted=raw.filter(r=>exhaustedHere(r.event.id)).map(r=>r.event.id)
             const fallback=unlocks.filter(t=>!t.goals.includes(map) || !exhausted.includes(t.event))
             fallback.push(...continuations(indexData,state,focus.story,focus.optional,world,map,exhausted))
             selected=selectTask(ledger,fallback,map,focus.stage)
-        }
-        if (!selected && !available.length && !later.length && !texts.length) {
-            const task=followUp(ledger,map,raw)
-            if (task && !focus.optional.includes(task.goals[0]))
-                selected=selectTask(ledger,[task],map,focus.stage)
         }
         const rest=now.filter(r=>r.rest && r.goals.length)
         if (!selected && preferences.auto!==false && !preferences.avoid?.includes('@wait'))
@@ -647,10 +649,12 @@ async function handleWorld() {
         w.observed=true
     }
     const trips=memory.worldTrips ||= {}
-    if (Object.keys(trips).length>20) memory.worldTrips={ [stage]:trips[stage]||{} }
-    const seen=memory.worldTrips[stage] ||= {}
+    const tripKey=[stage,focusNow.mission||''].join('/')
+    if (Object.keys(trips).length>20) memory.worldTrips={ [tripKey]:trips[tripKey]||{} }
+    const seen=memory.worldTrips[tripKey] ||= {}
     const blocked=rows.filter(r=>preferences.avoid?.some(a=>normalized(a)===normalized(String(scene._locations[r.index].Title))) ||
-        focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.map!==o.to && o.to===r.id && o.stage===stage).length>=2).map(r=>r.id)
+        focusNow.optional?.includes(r.id) || ledger.outcomes.slice(-8).filter(o=>o.map!==o.to && o.to===r.id &&
+            o.stage===stage && o.mission===focusNow.mission).length>=2).map(r=>r.id)
     const people=$gameSystem._relationshipData
     const requested=focusNow.contact && Array.isArray(people) ?
         people.findIndex(p=>Number(p?.variableId)===focusNow.contact)+1 : 0
@@ -690,6 +694,11 @@ async function handleWorld() {
 let indexData
 async function tick() {
     if (!bridgeReady()) return
+    if (memoryPressure(performance.memory)) {
+        pause('נעצר בבטחה · לחץ זיכרון')
+        if (memory.position) await savePausedPosition(epoch)
+        return
+    }
     monitor.phase='OBSERVE'
     monitor.delay=0
     const turn = epoch
@@ -875,13 +884,13 @@ async function tick() {
             target = focusNow.local ? legal.find(t=>!t.to && !t.passage && ['objective','milestone','supply'].includes(t.reason)) ||
                 legal.find(t=>t.action==='talk_to' && !t.to && t.reason!=='world' && plan.events.find(e=>e.id===t.id)?.codes.includes(101)) : null
             target ||= legal[0]
-            if (target || detour?.map!==id || detour.stage!==focusNow.stage ||
+            if (target || detour?.map!==id || detour.stage!==focusNow.stage || detour.mission!==focusNow.mission ||
                 !plan.events.some(e=>e.id===detour?.target.id && eventKey(id,e)===detour.target.key) ||
                 (memory.failed?.[id+'/'+detour.target.id+'/'+detour.target.key]||0)>=2) detour=null
             if (!target) {
                 target=detour?.target || recoverTarget(id,plan.events,memory,focusNow)
                 if (target && !detour) {
-                    detour={target,map:id,stage:focusNow.stage}
+                    detour={target,map:id,stage:focusNow.stage,mission:focusNow.mission}
                     record('recover',{reason:'unexplored_route',map:id,to:target.to})
                 }
             }
@@ -922,7 +931,8 @@ async function tick() {
             }
             const current = observe()
             if (!stable(current) || current.map.id !== id || current.player.x !== s.player.x || current.player.y !== s.player.y) return
-            if (verifyLeg(ledger,{id:target.id,stage:focusNow.stage,mode:focusNow.puzzle?.target.id===target.id?'aim':null},observation)) {
+            if (verifyLeg(ledger,{id:target.id,stage:focusNow.stage,mission:focusNow.mission,
+                mode:focusNow.puzzle?.target.id===target.id?'aim':null},observation)) {
                 failed(id,target,'unreachable')
                 markMiss(ledger,focusNow)
                 record('recover',{reason:'oscillation',map:id,id:target.id})
