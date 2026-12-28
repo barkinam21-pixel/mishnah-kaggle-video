@@ -713,7 +713,12 @@ async function tick() {
         if (s.scene==='map' && !s.message && !choices?.length) {
             const win=mapCommand()
             if (win===ambiguousMenu) return recover('ambiguous_menu',2500)
-            if (win) return leaveMenu(win) || offerMenu(win)
+            if (win) {
+                if (leaveMenu(win)) return
+                if (seenMenus.has(win)) return recover('menu_exit_pending',1800)
+                record('risk',{reason:'unverified_plugin_commands'})
+                return offerMenu(win)
+            }
         }
         if (s.scene === 'title') {
             if (loaded) return
@@ -748,7 +753,11 @@ async function tick() {
             action = 'select'
             args = {index}
         } else if (s.message) {
-            if (s.message.waiting_for !== 'ok') return pause('נדרשת בחירה במשחק')
+            if (s.message.waiting_for !== 'ok') {
+                if (!['item','number'].includes(s.message.waiting_for)) return recover('prompt_loading')
+                record('risk',{reason:'unknown_input_effect',type:s.message.waiting_for})
+                return pause('נדרש אישור לבחירת חפץ או מספר')
+            }
             await speakPage(s,turn)
             return
         } else if (s.scene === 'battle') {
@@ -778,8 +787,8 @@ async function tick() {
                     await call('wait',{until:'ms',ms:300})
                     return
                 } else {
-                    delete ledger.shot
-                    return pause('לא זוהתה פגיעה במטרה. הפעולה לא תישלח פעמיים.')
+                    missPuzzle(ledger,{map:id,x:s.player.x,y:s.player.y},focusNow?.stage,shot.id)
+                    return recover('puzzle_hit_unconfirmed',1600)
                 }
             }
             const observation=observeTask(state,id)
@@ -857,7 +866,8 @@ async function tick() {
             routeNeeds=plan.missing
             if (focusNow.puzzle) {
                 const {target:event,tool}=focusNow.puzzle
-                const point=aimPoint(event,tool)
+                const missed=blockedPuzzle(ledger,observation,focusNow.stage,event.id)
+                const point=!missed && aimPoint(event,tool)
                 if (point) {
                     if (!stable(observe()) || id!==$gameMap.mapId() || turn!==epoch || !$gamePlayer.canMove()) return
                     return await puzzleInput(focusNow.puzzle,ledger,point,id)
@@ -866,7 +876,8 @@ async function tick() {
                 if (marked) marked.aim={range:tool.range-1,
                     dx:Math.floor(Graphics.width/($gameMap.tileWidth()*2))-1,
                     dy:Math.floor(Graphics.height/($gameMap.tileHeight()*2))-1}
-                if (tool.armed) return pause('המטרה לא נראית במצב כיוון')
+                if (missed) focusNow.blocked.add(event.id)
+                if (tool.armed) return recover('aim_target_unavailable',recoveryTick(ledger))
             }
             const legal=targets(id,plan.events,memory,plan.goalMaps)
             target = focusNow.local ? legal.find(t=>!t.to && !t.passage && ['objective','milestone','supply'].includes(t.reason)) ||
@@ -934,8 +945,10 @@ async function tick() {
                 if (['route','objective'].includes(target.reason)) markMiss(ledger,focusNow)
                 return
             }
-            if (focusNow.puzzle?.target.id===target.id && !leg)
-                return pause('אין נקודת לחיצה מאומתת בחידה')
+            if (focusNow.puzzle?.target.id===target.id && !leg) {
+                missPuzzle(ledger,observation,focusNow.stage,target.id)
+                return recover('puzzle_no_hitbox')
+            }
             if (leg?.vehicle) {
                 const {action:operation,vehicle}=leg
                 status.textContent=operation==='board' ? 'עלייה לכלי תחבורה' : 'ירידה מכלי תחבורה'

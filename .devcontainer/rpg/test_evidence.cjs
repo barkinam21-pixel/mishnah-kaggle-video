@@ -141,3 +141,25 @@ test('assembled modules never credit narration, a valid command or a prompt to t
  for(const file of ['runner','access','mission','puzzle','travel','planner','decisions','evidence'])
      assert.equal(/\blastProgress\b/.test(require('node:fs').readFileSync(__dirname+'/'+file+'.js','utf8')),false,file)
 })
+test('unverified puzzle input cools down until a new position or stage, never repeats the same shot',()=>{
+ const {missPuzzle,blockedPuzzle}=require('./puzzle.js')
+ const l={turn:2,puzzleAttempt:{key:'4/2',action:'throw'}}
+ const at={map:4,x:9,y:6}
+ missPuzzle(l,at,'A',2)
+ assert.equal(blockedPuzzle(l,at,'A',2),true)
+ assert.equal(blockedPuzzle(l,{...at,x:10},'A',2),false)
+ assert.equal(blockedPuzzle(l,at,'B',2),false)
+ assert.equal(blockedPuzzle(l,at,'A',4),false)
+ assert.equal(l.puzzleAttempt,undefined)
+})
+test('a verified neutral cancel is preferable to a costly side branch, serious prompts never auto-dismiss',()=>{
+ const {decide}=require('./decisions.js')
+ const labels=['Buy','Cancel'],effects=[[{code:125,parameters:[1,0,1]}],[]]
+ const choose=(prompt,prefs={})=>decide(labels,prefs,prompt,effects).index
+ assert.equal(choose('Options'),1)
+ assert.equal(choose('Permanent decision'),null)
+ assert.equal(choose('Options',{avoid:['cancel']}),null)
+ assert.equal(choose('Options',{auto:false}),null)
+ effects[1]=[{code:121,parameters:[1,1,0]}]
+ assert.equal(choose('Options'),null)
+})

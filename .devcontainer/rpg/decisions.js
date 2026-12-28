@@ -237,6 +237,11 @@ function decide(labels,preferences,prompt,effects,goals=new Set(),wanted=new Set
         options.push({index:i,score,reason:rank>=0?'העדפה אישית':'פעולה שגרתית'})
     }
     options.sort((a,b)=>b.score-a.score)
+    if (!options.length && preferences.auto!==false && /^(?:options|menu|אפשרויות|תפריט)$/iu.test(normalized(prompt))) {
+        const exits=names.flatMap((name,i)=>/^(?:cancel|back|go back|never ?mind|ביטול|חזרה)$/iu.test(name) &&
+            !attempts.includes(i) && !avoid.includes(name) && effects[i]?.every(c=>[0,108,408].includes(c.code))?[i]:[])
+        if (exits.length===1) return {index:exits[0],reason:'חזרה בטוחה מתפריט ללא שינוי'}
+    }
     return options[0] || manual(attempts.length?'השיחה חזרה על עצמה':'נדרשת החלטה שלך')
 }
 if (typeof module!=='undefined' && typeof window==='undefined') module.exports={decide,choiceEffects,instruction,purityChoice}

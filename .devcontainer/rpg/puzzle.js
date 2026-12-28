@@ -76,7 +76,8 @@ async function puzzleInput(puzzle,ledger,point,id) {
     const action=tool.armed?'throw':'aim'
     if (ledger.puzzleAttempt?.key===k && ledger.puzzleAttempt.action===action &&
         ledger.puzzleAttempt.turn===ledger.turn) {
-        pause('המשחק לא אישר את הפעולה בחידה')
+        missPuzzle(ledger,{map:id,x:$gamePlayer.x,y:$gamePlayer.y},focusNow.stage,target.id)
+        recover('puzzle_unconfirmed',1800)
         return
     }
     ledger.puzzleAttempt={key:k,turn:ledger.turn,action}
@@ -95,3 +96,17 @@ async function puzzleInput(puzzle,ledger,point,id) {
     memory.steps++
     await call('wait',{until:'ms',ms:450})
 }
+
+function attemptKey(at,stage,id) {return [stage,at.map,id,at.x,at.y].join('/')}
+function missPuzzle(l,at,stage,id) {
+    const blocked=l.puzzleMisses ||= []
+    blocked.push(attemptKey(at,stage,id))
+    if (blocked.length>16) blocked.shift()
+    delete l.puzzleAttempt
+    delete l.shot
+}
+function blockedPuzzle(l,at,stage,id) {
+    return !!l.puzzleMisses?.includes(attemptKey(at,stage,id))
+}
+if(typeof module!=='undefined' && typeof window==='undefined')
+    Object.assign(module.exports,{missPuzzle,blockedPuzzle})
