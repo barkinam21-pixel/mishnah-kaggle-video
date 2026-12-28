@@ -3,7 +3,7 @@
 // the native save. Never persist journal text, speech, or a pending UI action.
 function missionLedger(memory) {
     return memory.autopilot ||= {turn:0, tick:0, high:{}, milestones:0, objectives:0,
-        misses:{}, outcomes:[], legs:[], rotations:0, noEffect:0, transfers:0}
+        misses:{}, outcomes:[], legs:[], rotations:0, noEffect:0, transfers:0, hints:0}
 }
 function taskId(text) {
     let n=0
@@ -32,7 +32,7 @@ function evidenceKey(proof) {
     return taskId(JSON.stringify(proof))
 }
 function verifyLeg(l,target,now) {
-    const signature=[now.map,now.x,now.y,target.id,target.stage,...(target.mode?[target.mode]:[])].join('/')
+    const signature=[now.map,now.x,now.y,target.id,target.stage,target.mission||'',...(target.mode?[target.mode]:[])].join('/')
     const a=l.legs
     a.push(signature)
     if (a.length>12) a.shift()
@@ -126,11 +126,12 @@ function observeOutcome(l,now) {
     }
     if (effect==='unchanged') {
         l.noEffect++
+        l.hints=(l.hints||0)+1
         markMiss(l,p)
     }
     if (!moved && p.to && effect!=='milestone' && effect!=='unchanged') markMiss(l,p)
     const skills=l.skills ||= {}
-    const signature=[p.map,p.id,p.to||0].join('/')
+    const signature=[p.map,p.id,p.to||0,...(p.mission?[p.mission]:[])].join('/')
     const skill=skills[signature] ||= {success:0,failure:0}
     const ok=p.to ? p.to===now.map : gains.length || ['inventory','passage','clock'].includes(effect)
     if(ok) skill.success++
@@ -147,13 +148,20 @@ function excludedEvents(l,map,stage,mission) {
     for (const e of l.outcomes.slice(-10)) {
         if (e.map!==map || e.stage!==stage || e.mission!==mission) continue
         if (e.effect==='unchanged' && e.inventory===l.inventory) blocked.add(e.id)
-        if (e.to!==map && l.outcomes.slice(-10).filter(x=>x.stage===stage && x.map===map && x.to===e.to && x.id===e.id).length>=2)
+        if (e.to!==map && l.outcomes.slice(-10).filter(x=>x.stage===stage && x.mission===mission &&
+            x.map===map && x.to===e.to && x.id===e.id).length>=2)
             blocked.add(e.id)
     }
     return blocked
 }
 if (typeof module!=='undefined' && typeof window==='undefined')
     module.exports={recoveryTick,missionLedger,observeOutcome,deferTask,selectTask,verifyLeg,objectiveEvidence,taskClock,excludedEvents}
+
+function memoryPressure(heap,ratio=0.9) {
+    const used=Number(heap?.usedJSHeapSize),limit=Number(heap?.jsHeapSizeLimit)
+    return used>0 && limit>0 && used/limit>=ratio
+}
+if (typeof module!=='undefined' && typeof window==='undefined') module.exports.memoryPressure=memoryPressure
 
 function agenda(texts,locations,infos,destinations,hour) {
     const match=typeof missionRoute==='function'?missionRoute:require('./planner.js').missionRoute
