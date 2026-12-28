@@ -28,6 +28,35 @@ test('an exhausted goal rotates across reload and a changed prerequisite enables
  assert.equal(selectTask(saved,rows,7,'Q').key,'b')
  assert.equal(selectTask(saved,rows,7,'R').key,'a')
 })
+test('one exhausted quest intent cannot consume a different visible quest at the same event',()=>{
+ const state={vars:{},flags:{},items:{},self:{}}
+ const memory={visits:{},maps:{}},l=missionLedger(memory)
+ const rows=[{key:'q1',goals:[7],journal:true},{key:'q2',goals:[7],journal:true}]
+ const raw=[{event:{id:12,commands:1,trigger:0,x:4,y:4,distance:1},index:0,
+  pages:[{conditions:{},trigger:0,list:[{code:101,parameters:[]}]}]}]
+ const select=(mission)=>{
+  const focus={stage:'Q',mission,cues:new Set([12])}
+  const plan=analyze(7,raw,state,memory,[],[],focus)
+  return targets(7,plan.events,memory,plan.goalMaps)[0]
+ }
+ observeOutcome(l,observation())
+ assert.equal(selectTask(l,rows,7,'Q').key,'q1')
+ const first=select('q1')
+ memory.visits[first.key]=1
+ l.pending={...step,id:12,key:first.key,mission:'q1',stage:'Q'}
+ assert.equal(observeOutcome(l,observation()).effect,'unchanged')
+ assert.equal(require('./mission.js').deferTask(l,{mission:'q1',stage:'Q'}),true)
+ assert.equal(selectTask(l,rows,7,'Q').key,'q2')
+ const second=select('q2')
+ assert.ok(second,'a visible remaining quest must retain a legal interaction')
+ assert.notEqual(second.key,first.key,'quest intents must have independent action history')
+ l.pending={...step,id:12,key:second.key,mission:'q2',stage:'Q'}
+ const verified=observeOutcome(l,observation({proof:{v102:4}}))
+ assert.deepEqual(verified.gains,['v102'])
+ assert.equal(verified.effect,'milestone')
+ assert.equal(l.milestones,1)
+ assert.equal(l.active,null)
+})
 test('break a two-tile movement oscillation even without an identical adjacent command',()=>{
  const l=missionLedger({})
  let blocked=false
@@ -345,13 +374,26 @@ test('integrated contact planning picks a different visible person over sleep an
     ]},memory:{},indexData:[],pageRules:{},preferences:{auto:true}}
  game.window=game
  vm.runInNewContext(source('evidence')+'\n'+source('puzzle')+'\n'+source('planner')+'\n'+source('mission')+'\nlet agendaCache;\n'+current,game)
- const get=flags=>game.currentMission({flags:{1:true,4:true,5:true,...flags},vars:{1:2,2:105}},[])
+ const get=(flags,raw=[])=>game.currentMission({flags:{1:true,4:true,5:true,...flags},vars:{1:2,2:105}},raw)
  const noon=get({2:true})
  assert.equal(noon.contact,2)
  assert.equal(noon.goals[0],2)
  assert.equal(noon.people[1].hearts,1)
+ const ledger=game.missionLedger(game.memory)
+ ledger.turn=12
+ ledger.followUp={map:1,id:4,turn:ledger.turn}
+ const raw=[{event:{id:4,trigger:0,hazard:false,destination:null},pages:[{list:[{code:101}]}],index:0}]
+ const returning=get({2:true},raw)
+ assert.equal(returning.mission,'return/1/4/12')
+ assert.deepEqual(Array.from(returning.goals),[1])
  assert.equal(get({3:true}).contact,1)
  assert.equal(get({2:true,5:false}).people.length,1)
+})
+test('memory pressure has a bounded threshold and stays inert without browser heap evidence',()=>{
+ const {memoryPressure}=require('./mission.js')
+ assert.equal(memoryPressure(),false)
+ assert.equal(memoryPressure({usedJSHeapSize:89,jsHeapSizeLimit:100}),false)
+ assert.equal(memoryPressure({usedJSHeapSize:90,jsHeapSizeLimit:100}),true)
 })
 test('leave a rest menu without spending time when safe, never consent to skipping the week',()=>{
  const {decide}=require('./decisions.js')
