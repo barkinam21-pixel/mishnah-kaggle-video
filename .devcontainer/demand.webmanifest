@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "name": "Hermes · סביבת ניסיון פרטית",
+  "short_name": "Hermes Demo",
+  "lang": "he",
+  "dir": "rtl",
+  "background_color": "#f6f8f5",
+  "theme_color": "#102123",
+  "icons": [
+    {"src": "/demo192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/demo512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
